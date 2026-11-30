@@ -116,7 +116,7 @@ repos:
     hooks:
       - id: actionlint
   - repo: https://github.com/reteps/dockerfmt
-    rev: 5c9b576cff2b0f3c323785ed9aa86838d1ae2228 # frozen: v0.5.4
+    rev: b60349d5a7f50e3cae9df1419dacaca0263147f8 # frozen: v1.0.0
     hooks:
       - id: dockerfmt
         args:
