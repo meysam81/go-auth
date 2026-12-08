@@ -208,14 +208,16 @@ rest it must trust.
 1. **Stores are passed per call, never held.** Every function that touches state
    takes its store as an argument, so the application passes one bound to its own
    transaction: a new credential, the sessions it revokes, the audit row and the
-   outbound notice commit together or not at all. The library never opens,
-   commits or assumes a transaction. Two writes must persist even when a
-   `Finish` fails, so neither may ride a transaction the application rolls back
-   on failure: the flow `Take` (pass a `FlowStore` outside it, or a rolled-back
-   failure leaves the flow reusable) and `MarkCloneSuspected` (commit it, or give
-   it a store of its own, before rolling back, or the clone is forgotten). The
-   same holds for the revoke a `session` `Verify` writes when it finds a
-   session's stamp gone (§6.13).
+   outbound notice commit together or not at all, but for the writes below that
+   must persist when the call fails. The library never opens, commits or
+   assumes a transaction. Two writes must persist even when a `Finish` fails,
+   so neither may ride a transaction the application rolls back on failure:
+   the flow `Take` (pass a `FlowStore` outside it, or a rolled-back failure
+   leaves the flow reusable) and `MarkCloneSuspected` (commit it, or give it a
+   store of its own, before rolling back, or the clone is forgotten). The same
+   holds for the revoke a `session` `Verify` writes when it finds a session's
+   stamp gone (§6.13), and for a revocation or purge whose audit event fails
+   to log (§6.8).
 2. **Every invariant that needs atomicity is one named store method, and the
    library calls it itself.** Its contract states the SQL shape and the
    concurrency guarantee, and a conformance suite races it. G1's:
@@ -476,13 +478,15 @@ attack:
    new mark or recorded use, until the application clears the mark after the
    owner confirms, or deletes the credential. While marked it proves no
    session either: the session stamp reader leaves it out, so a session it
-   minted ends at its next request while the mark stands. When the application
-   clears the mark it revokes every session family of the subject but the one
-   making the request, which the marked credential cannot have minted because
-   its sessions are refused while the mark stands, so none the credential
-   minted survives (§6.13). The error is a `*CloneSuspectedError` naming the
-   subject and the credential, with `New` set when this ceremony set the mark.
-   A canonical DER ECDSA signature is required.
+   minted ends at its next request while the mark stands. To clear the mark,
+   the application first revokes every session family of the subject, the
+   requester's included, and clears the mark only once that revoke succeeded;
+   a failed revoke leaves the mark standing and the clear fails. So no session
+   the marked credential minted, or that rode a request across the mark,
+   survives the clear, and the clearing device signs in again (§6.13). The
+   error is a `*CloneSuspectedError` naming the subject and the credential,
+   with `New` set when this ceremony set the mark. A canonical DER ECDSA
+   signature is required.
 9. `RecordAssertion` must apply; `applied=false` fails the ceremony. A failed
    write is never a pass.
 
@@ -708,13 +712,17 @@ wrappers (F-22, F-34).
   refuses a nil one, whether a nil interface or a typed nil pointer; an
   application that wants no events passes `audit.Discard`, by name. A `Logger`
   returns an error, and an error fails the call that emitted the event, as an
-  infrastructure failure, so an event is never silently lost. A nil-tolerant
-  logger would let optional wiring decide whether security events exist (§1),
-  and a silent default is the blinded observability of F-22 and F-34. In the
-  alpha.4 slice that covers `session`, `keyproof` and the `httpmw` origin
-  guards. `webauthn` gains its required logger in the breaking batch (§2): a new
-  required argument is an incompatible change. The logger is a constructor
-  argument, never a method on a published interface (§4.2 rule 5).
+  infrastructure failure, so an event is never silently lost. A revocation (a
+  `session` `Revoke`, revoking a subject's families, a purge) is written before
+  its event and stands when `Log` fails: the call still returns the error, and
+  the application must not roll the revocation back for it, as for a flow's
+  `Take` (§4.2 rule 1). A nil-tolerant logger would let optional wiring decide
+  whether security events exist (§1), and a silent default is the blinded
+  observability of F-22 and F-34. In the alpha.4 slice that covers `session`,
+  `keyproof` and the `httpmw` origin guards. `webauthn` gains its required
+  logger in the breaking batch (§2): a new required argument is an
+  incompatible change. The logger is a constructor argument, never a method on
+  a published interface (§4.2 rule 5).
 - **Who supplies what.** A primitive emits what only it knows (method, subject
   ID, credential ID, outcome) with the caller's `ctx`. Request facts (IP
   address, user agent, request ID) are put on `ctx` by the application's own
@@ -967,13 +975,14 @@ this profile.
   its SQL shape: `Create` (a pending family; family ID and digest unique),
   `Activate` (pending to active, once, before the pending deadline), `Get` (by
   family), `Lookup` (by digest, compared as bytes), `Revoke` (one family of one
-  subject) and `RevokeSubject` (every pending or active family of a subject but
-  one). Three capabilities are separate interfaces (§4.2 rule 5): `Toucher`
-  records the last visit and never moves it backwards; `Lister` lists a
-  subject's active, unexpired families, without digests, for a device list;
-  `Purger` erases a subject. Without `Toucher`, idle time runs from creation,
-  which only shortens sessions; without `Lister` or `Purger`, the matching call
-  answers that the store lacks the capability.
+  subject) and `RevokeSubject` (every pending or active family of a subject,
+  or every one but a family it is told to keep). Three capabilities are
+  separate interfaces (§4.2 rule 5): `Toucher` records the last visit and
+  never moves it backwards; `Lister` lists a subject's active, unexpired
+  families, without digests, for a device list; `Purger` erases a subject.
+  Without `Toucher`, idle time runs from creation, which only shortens
+  sessions; without `Lister` or `Purger`, the matching call answers that the
+  store lacks the capability.
 - **Revocation is a required, named choice.** The only mode is `LiveSessions`:
   every request reads its family's row, so a revoke takes effect at the next
   request. The zero value is refused, so if a mode that trades revocation delay
@@ -1035,15 +1044,17 @@ this profile.
   for a flow's `Take`, §4.2 rule 1), so a session refused while its stamp was
   gone stays ended if the credential comes back. A session that made no
   request while a clone mark stood would outlive its clearing, so an
-  application that clears a mark revokes, as it does, every session family of
-  the subject but the one making the request, which the marked credential
-  cannot have minted because its sessions are refused while the mark stands:
-  no session that credential minted survives, and it may sign in again. An
-  empty list is a stamp gone: `Verify` refuses and revokes the family, and
-  `Mint` refuses. A reader error in `Verify` is an infrastructure failure that
-  matches no sentinel, answered as a server error. A stamp has a kind as well
-  as a digest so that stamps of different kinds of credential never collide: a
-  passkey and a key proof both stamp an ID and a public key, framed alike.
+  application that clears a mark first revokes every session family of the
+  subject, keeping none, the requester's included, and clears the mark only
+  once that revoke succeeded; a failed revoke leaves the mark standing and the
+  clear fails. No session the marked credential minted, or that rode a
+  request across the mark, survives the clear; the clearing device signs in
+  again, and so may the credential. An empty list is a stamp gone: `Verify`
+  refuses and revokes the family, and `Mint` refuses. A reader error in
+  `Verify` is an infrastructure failure that matches no sentinel, answered as
+  a server error. A stamp has a kind as well as a digest so that stamps of
+  different kinds of credential never collide: a passkey and a key proof both
+  stamp an ID and a public key, framed alike.
 - **Re-authentication changes the token.** The store has no rotation: `Mint`
   with a family to replace creates a new one, ends the old one when it is the
   subject's own and still live, and returns the new ID with the one it ended.
@@ -1086,17 +1097,19 @@ public key.
   way: a signature for one purpose or origin is never one for another.
 - **Challenges** are 32 random bytes held in `store.FlowStore`, single use, for
   five minutes (usable until then, not at it), bound to their purpose and,
-  optionally, to a subject. Issuing one takes no lookup ID, so it answers
-  alike whether or not any key exists; it writes a flow, so the application
-  rate-limits it. `Begin(ctx, flows, c, purpose, subject)` names the ceremony
-  `c`, a `Ceremony` (a string type): one of `Register`, `Replace`, `SignIn` and
-  `StepUp`. An unknown ceremony is an error and writes nothing. Each ceremony
-  writes a flow of its own kind and its finish takes only that kind, as
-  `webauthn` does: the `Register` and `Replace` finishes take only their own,
-  and the `SignIn` finish takes the sign-in kind when the `Expect` names no
-  subject and the step-up kind when it names one. So a challenge issued for one
-  ceremony never completes another, whatever purposes the application gives
-  them.
+  except for a sign-in, to a subject. Issuing one takes no lookup ID, so it
+  answers alike whether or not any key exists; it writes a flow, so the
+  application rate-limits it. `Begin(ctx, flows, c, purpose, subject)` names
+  the ceremony `c`, a `Ceremony` (a string type): one of `Register`,
+  `Replace`, `SignIn` and `StepUp`. An unknown ceremony is an error and writes
+  nothing, and so is `SignIn` with a subject, or `Register`, `Replace` or
+  `StepUp` without one.
+  Each ceremony writes a flow of its own kind and its finish takes only that
+  kind, as `webauthn` does: the `Register` and `Replace` finishes take only
+  their own, and the `SignIn` finish takes the sign-in kind when the `Expect`
+  names no subject and the step-up kind when it names one. So a challenge
+  issued for one ceremony never completes another, whatever purposes the
+  application gives them.
 - **Every finish takes the caller's `Expect`**, as `webauthn` does: the purpose
   always, and the subject for a step-up, a registration and a replacement. The
   flow's purpose and subject must equal the `Expect`'s exactly, as `webauthn`
@@ -1352,8 +1365,9 @@ with the G2 and G3 passes of those areas.
     session was minted under and is compared at mint and on every request
     through a reader the application supplies, so replacing or removing a
     credential ends its sessions at their next request, and marking it
-    clone-suspected ends them too (clearing the mark revokes the subject's
-    other families), while the library still owns no list of credentials
+    clone-suspected ends them too (clearing the mark first revokes every family
+    of the subject, the requester's included, and a failed revoke leaves the
+    mark standing), while the library still owns no list of credentials
     (§6.13).
 21. **Session revocation is subject-scoped.** `Revoke` takes the subject with
     the family ID and ends nothing of another subject's, answering it as an
