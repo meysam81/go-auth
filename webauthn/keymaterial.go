@@ -63,7 +63,7 @@ func carriesKeyMaterial(response []byte) (bool, error) {
 		}
 		seen = true
 		if !isObject(value) {
-			return false, nil // null, or a value go-webauthn refuses to decode
+			return false, nil // a value that is not an object
 		}
 		return anyMember(value, isKeyMaterial)
 	})
