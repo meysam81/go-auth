@@ -428,15 +428,15 @@ var errNoChallenge = errors.New("authtest: options carry no challenge; pass the 
 
 // keyMaterial is the output PRFResults and HMACGetSecret report: 32 bytes,
 // fixed because no test needs them secret.
-var keyMaterial = bytes.Repeat([]byte{0x6b}, 32)
+const keyMaterial = "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
 
 // reportKeyMaterial adds to out the key material the configuration reports.
 func (a *Authenticator) reportKeyMaterial(out *clientExtensionResultsJSON) {
 	if a.cfg.PRFResults {
-		out.PRF = &prfOutputsJSON{Enabled: true, Results: prfValuesJSON{First: b64(keyMaterial)}}
+		out.PRF = &prfOutputsJSON{Enabled: true, Results: prfValuesJSON{First: b64([]byte(keyMaterial))}}
 	}
 	if a.cfg.HMACGetSecret {
-		out.HMACGetSecret = &hmacGetSecretJSON{Output1: b64(keyMaterial)}
+		out.HMACGetSecret = &hmacGetSecretJSON{Output1: b64([]byte(keyMaterial))}
 	}
 }
 

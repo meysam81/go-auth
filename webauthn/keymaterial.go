@@ -12,14 +12,18 @@ import (
 // key material: a prf object whose results is not null, or an hmacGetSecret
 // that is not null. A client may keep that output as an encryption key of its
 // own, so a server must never receive it; every Finish refuses it, whatever
-// go-webauthn's unsolicited-output policy would decide. Names match
-// case-insensitively, as encoding/json binds them, and every occurrence of a
-// duplicated name counts, so neither a spelling nor a duplicate the decoder
-// merges or overwrites hides the output. A prf without results is left to the
-// policy.
+// go-webauthn's unsolicited-output policy would decide. Names are decoded,
+// escapes included, and match under Unicode simple case folding
+// (strings.EqualFold), the rule encoding/json uses to bind a name to a field;
+// every occurrence of a duplicated name counts, so neither a spelling nor a
+// duplicate the decoder merges or overwrites hides the output. Only the
+// top-level clientExtensionResults member is read: go-webauthn reads extension
+// outputs from nowhere else. A prf without results is left to the policy.
 //
 // The response must be exactly one JSON object: bytes the guard cannot read
-// as one are refused too, never answered "no key material".
+// as one are refused too, never answered "no key material". An error names
+// the kind of token it met, never the token, so no response byte reaches a
+// log line.
 func refuseKeyMaterial(response []byte) error {
 	found, err := carriesKeyMaterial(response)
 	switch {
@@ -39,7 +43,7 @@ func carriesKeyMaterial(response []byte) (bool, error) {
 	}
 	return anyMember(response, func(name string, value json.RawMessage) (bool, error) {
 		if !strings.EqualFold(name, "clientExtensionResults") || !isObject(value) {
-			return false, nil // null, or a value go-webauthn refuses to decode
+			return false, nil // another member, or a value that is not an object
 		}
 		return anyMember(value, isKeyMaterial)
 	})
@@ -76,7 +80,7 @@ func anyMember(object []byte, found func(name string, value json.RawMessage) (bo
 		}
 		name, ok := tok.(string)
 		if !ok {
-			return false, fmt.Errorf("member name %v is not a string", tok)
+			return false, fmt.Errorf("member name of type %T is not a string", tok)
 		}
 		var value json.RawMessage
 		if err := dec.Decode(&value); err != nil {
@@ -90,14 +94,15 @@ func anyMember(object []byte, found func(name string, value json.RawMessage) (bo
 }
 
 // expectDelim reads the next token and fails unless it is want. A truncated
-// input is an error here, even where the decoder reports it as io.EOF.
+// input is an error here, even where the decoder reports it as io.EOF. The
+// error names the token's type, never its value, which is the client's.
 func expectDelim(dec *json.Decoder, want json.Delim) error {
 	tok, err := dec.Token()
 	if err != nil {
 		return err
 	}
 	if tok != want {
-		return fmt.Errorf("found %v where %v belongs", tok, want)
+		return fmt.Errorf("found a token of type %T where %v belongs", tok, want)
 	}
 	return nil
 }
@@ -109,10 +114,9 @@ func isObject(value json.RawMessage) bool {
 }
 
 // isNull reports whether value, one JSON value, is null. An empty value is
-// what a decoder may leave for null.
+// not null, so it never answers "no key material".
 func isNull(value json.RawMessage) bool {
-	v := bytes.Trim(value, jsonSpace)
-	return len(v) == 0 || bytes.Equal(v, []byte("null"))
+	return bytes.Equal(bytes.Trim(value, jsonSpace), []byte("null"))
 }
 
 const jsonSpace = " \t\r\n"

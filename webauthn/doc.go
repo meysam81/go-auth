@@ -10,10 +10,20 @@
 // material: PRF results (prf.results) or hmac-secret output (hmacGetSecret).
 // A client may keep that output as an encryption key of its own, so a server
 // must never receive it, whatever go-webauthn's unsolicited-output policy
-// would decide; names match case-insensitively and every duplicated name
-// counts. PublicKeyCredential.toJSON() includes the results, so a client that
-// evaluates the prf extension must remove them before it posts the response.
-// Such a response is ErrInvalidCredentials, and it consumes the flow.
+// would decide. Names match under Unicode simple case folding
+// (strings.EqualFold), the rule encoding/json uses to bind names, and every
+// duplicated name counts. Only the top-level clientExtensionResults member is
+// inspected: key material anywhere else in the response is ignored by
+// go-webauthn and never stored. Such a response is ErrInvalidCredentials, and
+// it consumes the flow, unless it is over 64 KiB, which is refused before the
+// flow is read.
+//
+// No ceremony requests the prf or hmac-secret extension, and every Finish
+// refuses extension output it did not request, so a response holding a prf or
+// hmacGetSecret member is refused even when the member carries no key
+// material. PublicKeyCredential.toJSON() includes both, so a client that
+// evaluates either extension must delete the prf and hmacGetSecret members
+// from clientExtensionResults before it posts the response.
 //
 // Every verification failure matches exactly one of ErrInvalidCredentials,
 // ErrUnknownCredential and ErrCloneSuspected; branch on those with errors.Is.

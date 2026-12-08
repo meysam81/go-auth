@@ -2,8 +2,10 @@ package webauthn
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -47,7 +49,10 @@ var KeyMaterialCases = []KeyMaterialCase{
 	{"prf results", `"clientExtensionResults":{"prf":{"enabled":true,"results":{"first":"` + keyOutput + `"}}}`, true},
 	{"prf in capitals", `"clientExtensionResults":{"PRF":{"results":{"first":"` + keyOutput + `"}}}`, true},
 	{"results capitalized", `"clientExtensionResults":{"prf":{"Results":{"first":"` + keyOutput + `"}}}`, true},
-	{"prf escaped", `"clientExtensionResults":{"prf":{"results":{"first":"` + keyOutput + `"}}}`, true},
+	{"prf escaped", `"clientExtensionResults":{"\u0070rf":{"results":{"first":"` + keyOutput + `"}}}`, true},
+	{"results escaped", `"clientExtensionResults":{"prf":{"re\u0073ults":{"first":"` + keyOutput + `"}}}`, true},
+	{"hmacGetSecret escaped", `"clientExtensionResults":{"hmacGet\u0053ecret":{"output1":"` + keyOutput + `"}}`, true},
+	{"clientExtensionResults escaped", `"\u0063lientExtensionResults":{"prf":{"results":{"first":"` + keyOutput + `"}}}`, true},
 	{"results with a long s", `"clientExtensionResults":{"prf":{"reſults":{"first":"` + keyOutput + `"}}}`, true},
 	{"results present and empty", `"clientExtensionResults":{"prf":{"results":{}}}`, true},
 	{"prf twice, results in the first", `"clientExtensionResults":{"prf":{"results":{"first":"` + keyOutput + `"}},"prf":{"enabled":true}}`, true},
@@ -146,5 +151,60 @@ func TestRefuseKeyMaterial_UnreadableRefused(t *testing.T) {
 			t.Parallel()
 			requireInvalidOnly(t, refuseKeyMaterial([]byte(c.in)))
 		})
+	}
+}
+
+// Every case named "escaped" spells a name with a JSON unicode escape
+// (backslash, u, four hex digits), so the guard is shown reading decoded
+// names. An editor or tool that decodes the escape while writing this file
+// would silently turn the case into a plain spelling.
+func TestKeyMaterialCases_EscapedNamesCarryEscapes(t *testing.T) {
+	t.Parallel()
+	escape := "\x5cu00"
+	n := 0
+	for _, c := range KeyMaterialCases {
+		if !strings.Contains(c.Name, "escaped") {
+			continue
+		}
+		n++
+		if !strings.Contains(c.Member, escape) {
+			t.Errorf("case %q carries no JSON unicode escape: %s", c.Name, c.Member)
+		}
+	}
+	if n < 4 {
+		t.Errorf("%d escaped cases, want one per name: clientExtensionResults, prf, results, hmacGetSecret", n)
+	}
+}
+
+// An error the guard builds from a token names the token's type, never its
+// value: a body that is one JSON string must not put attacker text, a newline
+// above all, into a log line.
+func TestRefuseKeyMaterial_ErrorTextCarriesNoInput(t *testing.T) {
+	t.Parallel()
+	const marker = "FORGED-LOG-LINE"
+	body, err := json.Marshal("x\n" + marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = refuseKeyMaterial(body)
+	requireInvalidOnly(t, err)
+	if msg := err.Error(); strings.ContainsAny(msg, "\r\n") || strings.Contains(msg, marker) {
+		t.Fatalf("error text carries the body: %q", msg)
+	}
+}
+
+// An empty value is never read as null, so it can never answer "no key
+// material".
+func TestRefuseKeyMaterial_EmptyValueIsNotNull(t *testing.T) {
+	t.Parallel()
+	for _, v := range []string{"", " ", "\t\r\n"} {
+		if isNull(json.RawMessage(v)) {
+			t.Errorf("isNull(%q) = true, want false", v)
+		}
+	}
+	for _, v := range []string{"null", " null\n"} {
+		if !isNull(json.RawMessage(v)) {
+			t.Errorf("isNull(%q) = false, want true", v)
+		}
 	}
 }

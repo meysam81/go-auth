@@ -2,6 +2,7 @@ package webauthn_test
 
 import (
 	"encoding/json"
+	"maps"
 	"reflect"
 	"testing"
 
@@ -71,22 +72,31 @@ var keyMaterialOutputs = []struct {
 	{"hmac-secret output", func(c *authtest.AuthenticatorConfig) { c.HMACGetSecret = true }},
 }
 
-// withoutKeyMaterial removes the prf and hmacGetSecret outputs from resp's
-// clientExtensionResults, as a client must before it posts a response.
-func withoutKeyMaterial(t *testing.T, resp []byte) []byte {
+// editOutputs decodes resp's clientExtensionResults, lets edit change its
+// members, and encodes the result.
+func editOutputs(t *testing.T, resp []byte, edit func(map[string]json.RawMessage)) []byte {
 	t.Helper()
 	return editJSON(t, resp, func(top map[string]json.RawMessage) {
-		var outputs map[string]json.RawMessage
+		outputs := map[string]json.RawMessage{}
 		if err := json.Unmarshal(top["clientExtensionResults"], &outputs); err != nil {
 			t.Fatalf("decode clientExtensionResults: %v", err)
 		}
-		delete(outputs, "prf")
-		delete(outputs, "hmacGetSecret")
+		edit(outputs)
 		b, err := json.Marshal(outputs)
 		if err != nil {
 			t.Fatalf("encode clientExtensionResults: %v", err)
 		}
 		top["clientExtensionResults"] = b
+	})
+}
+
+// withoutKeyMaterial deletes the prf and hmacGetSecret members from resp's
+// clientExtensionResults, as a client must before it posts a response.
+func withoutKeyMaterial(t *testing.T, resp []byte) []byte {
+	t.Helper()
+	return editOutputs(t, resp, func(outputs map[string]json.RawMessage) {
+		delete(outputs, "prf")
+		delete(outputs, "hmacGetSecret")
 	})
 }
 
@@ -195,5 +205,41 @@ func TestFinishPasskey_KeyMaterialUnderAnySpellingRefused(t *testing.T) {
 				t.Fatalf("a response the guard passes was refused under the ignore policy: %v", err)
 			}
 		})
+	}
+}
+
+// The package documentation tells a client to delete the prf and
+// hmacGetSecret members before it posts a response, not only the key material
+// in them: every Finish refuses a response holding either member, even one
+// that carries no key material, because no ceremony requests either extension
+// and every Finish refuses output it did not request. This pins that
+// instruction to the configuration New builds.
+func TestFinish_PRFOrHMACMemberWithoutKeyMaterialRefused(t *testing.T) {
+	t.Parallel()
+	members := []string{
+		`{"prf":{"enabled":true}}`,
+		`{"prf":{"results":null}}`,
+		`{"hmacGetSecret":null}`,
+	}
+	for _, p := range finishPaths {
+		for _, member := range members {
+			t.Run(p.name+"/"+member, func(t *testing.T) {
+				t.Parallel()
+				h := newHarness(t, nil)
+				a := newAuthenticator(t, p.cfg)
+				if p.prepare != nil {
+					p.prepare(t, h, a)
+				}
+				resp, finish := p.answer(t, h, a)
+				var add map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(member), &add); err != nil {
+					t.Fatal(err)
+				}
+				resp = editOutputs(t, resp, func(outputs map[string]json.RawMessage) {
+					maps.Copy(outputs, add)
+				})
+				requireOnly(t, finish(resp), webauthn.ErrInvalidCredentials)
+			})
+		}
 	}
 }
