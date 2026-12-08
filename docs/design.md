@@ -121,12 +121,12 @@ One module at the repository root. The phase is the delivery order.
 The alpha.4 slice ships ahead of the remaining G2 and G3 work: the `webauthn`
 key-material guard (§6.2), `keyring` (§6.12), `audit` (§6.8), `attempt` (§6.6),
 the cookie writer, origin guards and client address of `httpmw` (§6.9), the
-single-cookie profile of `session` (§6.13) and `keyproof` (§6.14). It adds API
-and changes none, except that every `Finish` now refuses PRF or hmac-secret
-output that alpha.3 accepted (§6.2) and `amr.Standard()` no longer classifies
-`swk` (§6.1; decision 17). The breaking batch waits for later, declared
-with `!` when it ships: `store.FlowStore` taking `now`, the `authtest` split
-(one sub-package per suite, §4.2) and a required logger in `webauthn` (§6.8).
+single-cookie profile of `session` (§6.13) and `keyproof` (§6.14) with its `amr`
+method `pop` (§6.1). It adds API and changes none, except that every `Finish`
+now refuses PRF or hmac-secret output that alpha.3 accepted (§6.2; decision 17).
+The breaking batch waits for later, declared with `!` when it ships:
+`store.FlowStore` taking `now`, the `authtest` split (one sub-package per suite,
+§4.2) and a required logger in `webauthn` (§6.8).
 
 The boundary is enforced by `.golangci.yml`, not by discipline. `depguard` runs
 in strict mode with an allow-list of the standard library and the modules the
@@ -339,14 +339,15 @@ which classifications may hold a session. The verdict is derived from the
 methods every time it is needed, never stored: Kratos's GHSA-wc43-73w7-x2f5 was a
 stored "available level" going stale.
 
-The library issues or interprets `pwd`, `otp`, `hwk` (a WebAuthn assertion from a
-credential that is not backup-eligible), `swk` (backup-eligible) and `mfa` (the
-assertion itself verified the user). A `Policy` maps each method to a `Factor`
-(class `Knowledge`, `Possession` or `Federated`, and whether it is
-phishing-resistant); `Standard()` classifies `pwd`, `otp` and `hwk`, and the
-application extends a copy with its own (`swk`, a recovery code, an emailed
-code, a federated login). `Satisfies(methods, requirement)` answers
-`AnyFactor`, `MultiFactor` or `PhishingResistant`.
+The library issues or interprets `pwd`, `otp`, `hwk` (a WebAuthn assertion from
+a credential that is not backup-eligible), `swk` (backup-eligible), `pop` (a key
+proof, §6.14) and `mfa` (the assertion itself verified the user). A `Policy`
+maps each method to a `Factor` (class `Knowledge`, `Possession` or `Federated`,
+and whether it is phishing-resistant); `Standard()` classifies `pwd`, `otp`,
+`hwk` and `swk`, and the application extends a copy with its own (`pop`, a
+recovery code, an emailed code, a federated login).
+`Satisfies(methods, requirement)` answers `AnyFactor`, `MultiFactor` or
+`PhishingResistant`.
 
 - A method absent from the policy counts for nothing, and so does an undefined
   requirement: unknown is never a pass.
@@ -355,23 +356,22 @@ code, a federated login). `Satisfies(methods, requirement)` answers
   plus a federated login proves nothing about a device the user holds. Whether a
   federated login alone vouches for more is the application's call, outside
   `Satisfies`.
-- `mfa` counts only beside `hwk` or `swk` from the same assertion, and only
-  when that method is classified `Possession`: `{hwk, mfa}` is multi-factor (a
-  user-verifying authenticator is a multi-factor cryptographic authenticator in
-  NIST SP 800-63B-4), and so is `{swk, mfa}` under a policy that classifies
-  `swk`; `{mfa}` alone is nothing.
+- `mfa` counts only beside `hwk` or `swk` from the same assertion: `{swk, mfa}`
+  is multi-factor (a user-verifying authenticator is a multi-factor
+  cryptographic authenticator in NIST SP 800-63B-4); `{mfa}` alone is nothing.
 - `hwk` versus `swk` comes from the backup-eligibility flag the authenticator
   asserts. Neither says the key is hardware the verifier checked, so `amr` claims
   no AAL3; an attestation policy (later) can.
-- **`swk` is outside `Standard()`.** A synced passkey and a key proof (§6.14)
-  are both `swk`, and a key the client derives from a secret the user types is
+- **`pop` is new in alpha.4 and outside `Standard()`.** `keyproof` issues RFC
+  8176 `pop`, proof of possession of a key, which says nothing of hardware or
+  software (§6.14). A key the client derives from a secret the user types is
   knowledge, not possession, and not phishing-resistant: a phishing page can
-  collect the secret and derive the same key. Classed as `Possession`, `swk`
-  would make a password plus such a key two factors. So `swk` counts toward no
-  factor until the application classifies it, knowing where its `swk` comes
-  from (fail closed). An application whose only `swk` is a WebAuthn assertion
-  can classify it as a phishing-resistant `Possession` method, as `Standard()`
-  did before this release.
+  collect the secret and derive the same key. Classed as `Possession`, `pop`
+  would make a password plus such a key two factors. So a key-proof sign-in
+  counts toward no factor until the application classifies `pop`, knowing where
+  its keys come from (fail closed). `swk` keeps its meaning, a WebAuthn
+  assertion from a backup-eligible credential, and `Standard()` classifies it as
+  before.
 - Freshness is a separate question from strength: `Fresh(authTime, within, now)`
   answers "recent enough for a settings change". Kratos once conflated the two
   and it was a reported vulnerability.
@@ -970,9 +970,9 @@ this profile.
   a flow's `Take`, §4.2 rule 1), so a session refused while its stamp was gone
   stays ended if the credential comes back. An empty list refuses; a reader
   error in `Verify` is an infrastructure failure that matches no sentinel,
-  answered as a server error. A stamp has a kind as well as a digest because the
-  method set cannot tell credentials apart: a synced passkey and a key derived
-  from a typed secret are both `swk`.
+  answered as a server error. A stamp has a kind as well as a digest so that
+  stamps of different kinds of credential never collide: a passkey and a key
+  proof both stamp a public key.
 - **Re-authentication changes the token.** The store has no rotation: `Mint`
   with a family to replace ends that family, creates a new one and returns both
   IDs. A token is never re-keyed in place, so a sign-in always yields a token
@@ -1061,7 +1061,7 @@ public key.
   randomness, never from a typed phrase: otherwise `ErrDuplicate` at
   registration tells whether a phrase is in use, and a stored public key lets
   whoever reads it test phrases offline. The library cannot check this.
-- **Method and stamp.** A sign-in yields the method `swk`, which `Standard()`
+- **Method and stamp.** A sign-in yields the method `pop`, which `Standard()`
   leaves unclassified: it counts toward no factor until the application
   classifies it (§6.1). `Stamp` names a key the way `session` stamps a
   credential, with the kind `keyproof` over the public key, so replacing a key
@@ -1204,8 +1204,7 @@ with the G2 and G3 passes of those areas.
    800-63B-4 treats a user-verifying authenticator as a multi-factor
    cryptographic authenticator. Kratos counts a passkey as one factor (it
    reverted counting it as two, #3853); here the rule is explicit and tested
-   (§6.1). A synced passkey (`swk`) counts at all only once the application
-   classifies `swk`, which `Standard()` leaves out (§6.1).
+   (§6.1).
 5. **Passkey sign-in is discoverable only.** No identifier-first flow and no
    `allowCredentials` before the subject is authenticated, which removes the
    enumeration question instead of mitigating it (§5).
@@ -1249,10 +1248,9 @@ with the G2 and G3 passes of those areas.
 17. **The alpha.4 slice ships ahead and breaks no API.** The `webauthn`
     key-material guard, `keyring`, `audit`, `attempt`, part of `httpmw`, the
     single-cookie `session` and `keyproof` ship as `v2.0.0-alpha.4`, ahead of
-    the remaining G2 and G3 work. The release adds API and changes none,
-    except that every `Finish` now refuses PRF or hmac-secret output that
-    alpha.3 accepted and `amr.Standard()` no longer classifies `swk`; the
-    breaking batch ships later, declared with `!` (§2).
+    the remaining G2 and G3 work. The release adds API and changes none, except
+    that every `Finish` now refuses PRF or hmac-secret output that alpha.3
+    accepted; the breaking batch ships later, declared with `!` (§2).
 18. **`keyproof` is its own package, not part of `token` or `recovery`.** Its
     secret is held by the client, reused at every sign-in and unkeyed on the
     server, which stores a public key; `token` and `recovery` hand out one-time
