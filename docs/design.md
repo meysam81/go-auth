@@ -474,8 +474,10 @@ attack:
    `ErrCloneSuspected` once its signature verifies, whatever its counter, with no
    new mark or recorded use, until the application clears the mark after the
    owner confirms, or deletes the credential. While marked it proves no
-   session either: the session stamp reader leaves it out, so the mark ends the
-   sessions it minted at their next request (§6.13). The error is a
+   session either: the session stamp reader leaves it out, so a session it
+   minted ends at its next request while the mark stands, and the application
+   revokes every session family of the subject when it clears the mark, so
+   none minted before or during the mark survives (§6.13). The error is a
    `*CloneSuspectedError` naming the subject and the credential, with `New` set
    when this ceremony set the mark. A canonical DER ECDSA signature is required.
 9. `RecordAssertion` must apply; `applied=false` fails the ceremony. A failed
@@ -536,14 +538,19 @@ type Result struct {
   because the plaintext exists only during `Verify`; the application writes it
   if it wants to. Failure to write must never deny a user who proved their
   password.
-- **A rehash keeps the salt.** `NewEncoded` reuses the old encoding's salt
-  whenever the target algorithm takes its length (bcrypt and argon2id both take
-  16 bytes). A password's session stamp is a digest of the salt that
-  `Salt(encoded)` reads (§6.13), so such a rehash never changes it. A salt the
-  target cannot take, such as a short imported one, gets a fresh one, and that
-  user's password sessions end once. `Hash` draws a fresh random salt every
-  time, so every newly set password, a reset included, has a new stamp. `Salt`
-  answers an encoding it cannot read with an error, never an empty salt.
+- **A rehash keeps the salt when it can.** A password's session stamp is a
+  digest of the salt that `Salt(encoded)` reads (§6.13), so a rehash that keeps
+  the salt ends no session. `golang.org/x/crypto/bcrypt` takes no salt from its
+  caller and G3 ships bcrypt only, so in G3 a bcrypt cost raise draws a fresh
+  salt, and that user's password sessions end once. Once argon2id ships, every
+  rehash targets argon2id and keeps the old salt when its length equals what
+  argon2id's own `Hash` draws (16 bytes, a bcrypt salt's length); any other
+  length, such as a short imported salt, gets a fresh one, and that user's
+  password sessions end once. The path that reuses a salt is unexported and
+  reachable only from `Verify`'s rehash, so a newly set password never takes an
+  old salt: `Hash` draws a fresh random salt every time, and a reset gets a new
+  stamp. `Salt` never returns an empty salt: an encoding it cannot read, or one
+  whose salt is empty, is an error.
 - **Parameter bounds are mandatory.** Cost parameters live inside the stored
   string, so a hostile or corrupted row is an out-of-memory primitive
   (`m=16777216` is 16 GiB per verification). Kratos's bounds apply, each
@@ -619,6 +626,9 @@ type Counter interface {
     Hit(ctx context.Context, key string, window time.Duration, now time.Time) (Count, error)
     Reset(ctx context.Context, key string) error
 }
+
+func (c Count) Exceeds(limit int) bool // above limit: gates a Hit
+func (c Count) Reached(limit int) bool // at or above limit: gates a Peek
 ```
 
 A `Count` is the number of hits in the open window and the instant the window
@@ -639,16 +649,17 @@ closes.
   any answer naming an open window that closes at or before `now`, is a store
   fault: an infrastructure failure, never a pass.
 - **When to hit.** A flow that spends its budget on every attempt hits before
-  it validates, in its own transaction, so a rollback cannot undo the hit. A
-  flow that counts only failures reads the budget first with `Peek`, which
-  spends nothing, and hits after a failure. A `Peek`'s count leaves out the
-  attempt about to run, so that flow refuses once the count has reached the
-  limit, not only above it: `Exceeds` there would let one attempt more through.
-  Either way a caller that waits for each answer gets exactly the limit;
-  attempts in flight together when the budget runs out each pass their `Peek`,
-  so only concurrency bounds the overrun. Never gate a guessable secret (a
-  password, a code) on `Peek`. `Peek` is an optional capability, a separate
-  `Peeker` interface (§4.2 rule 5); a window closed at `now` reads as none.
+  it validates, in its own transaction, so a rollback cannot undo the hit, and
+  refuses when the hit's count `Exceeds` the limit. A flow that counts only
+  failures reads the budget first with `Peek`, which spends nothing, refuses
+  when the count has `Reached` the limit, and hits after a failure: a `Peek`'s
+  count leaves out the attempt about to run, so `Exceeds` there would let one
+  attempt more through. In both flows a caller that waits for each answer gets
+  exactly the limit; attempts in flight together when the budget runs out each
+  pass their `Peek`, so only concurrency bounds the overrun. Never gate a
+  guessable secret (a password, a code) on `Peek`. `Peek` is an optional
+  capability, a separate `Peeker` interface (§4.2 rule 5); a window closed at
+  `now` reads as none.
 - **Reset** forgets a key. Reset only a key that names the account that just
   succeeded, never one shared with others (an address's networks): an attacker
   who signs in to an account of their own would otherwise refill the budget
@@ -704,11 +715,15 @@ wrappers (F-22, F-34).
   signature). The subject is the pseudonymous subject ID; the vocabulary has no
   email, username or address field. The adapter wraps a `*slog.Logger` the
   application builds, so `slog.HandlerOptions.ReplaceAttr` redacts whatever the
-  application adds. It hands every event to that logger's handler through
-  `Handle`, with no level check of its own, and returns the handler's error,
-  which the `*slog.Logger` methods drop; its constructor refuses a logger whose
-  handler is not enabled at info level, the level of every event but a
-  refusal.
+  application adds. For each event it asks that logger's handler whether it is
+  `Enabled` at the event's level, then calls its `Handle` and returns the
+  handler's error, which the `*slog.Logger` methods drop. A handler that is not
+  enabled is an error and `Handle` is not called, so the call fails closed and
+  `Handle` still runs only when `Enabled` holds, as slog's contract wants. Its
+  constructor refuses a logger whose handler is not enabled at info level, the
+  level of every event but a refusal. The cost: raising the handler's level at
+  run time fails every call whose event the new level disables, which at
+  warning is every event but a refusal.
 - **Vocabulary.** Each event has a stable snake_case kind; a refusal logs at
   warning level, everything else at info.
   - `session`: `SessionMinted` (subject, family, the family it replaced,
@@ -986,31 +1001,37 @@ this profile.
   pending family can be activated only within a minute of its creation.
 - **The stamp** is an opaque string naming the credential state a session was
   minted under: a kind and a SHA-256 digest that changes whenever the
-  credential's secret does. For a public key it digests the key (a key proof's
-  with its lookup ID, §6.14); for a password, the salt of its encoding
+  credential's secret does. For a WebAuthn credential it digests the credential
+  ID and the public key, and for a key proof (`keyproof.Stamp`, §6.14) the
+  lookup ID and the public key, each behind its 4-byte big-endian length, so
+  one public key under two IDs has two stamps and removing or marking one ends
+  only its own sessions; for a password, the salt of its encoding
   (`hash.Salt`, §6.3). Every newly set password gets a fresh random salt, so a
-  password reset ends the sessions the old password minted. A rehash keeps the
-  salt whenever the new algorithm can take it, so it leaves the stamp unchanged
-  and the application may write `NewEncoded` before or after `Mint`. When the
-  salt cannot be kept, the subject's password sessions end once, and an
-  application that writes `NewEncoded` writes it before `Mint` and stamps the
-  new session from it: written after, it ends that session too. The
-  application supplies a reader that returns the stamps of every credential of
-  the subject that may prove a session. A WebAuthn credential marked
-  clone-suspected may not (§6.2, check 8), so the reader leaves it out until the
-  mark is cleared. `Mint` checks the proving stamp twice and `Verify` checks it
-  on every request, so replacing, removing or marking the proving credential
-  ends its sessions at their next request, while the library still owns no list
-  of credentials (decision 20). A `Verify` that finds its stamp gone revokes the
-  family, on a store the application does not roll back (as for a flow's
-  `Take`, §4.2 rule 1), so a session refused while its stamp was gone stays
-  ended if the credential comes back, a cleared mark included: clearing it lets
-  the credential sign in again and revives no session. An empty list is a stamp
-  gone: `Verify` refuses and revokes the family, and `Mint` refuses. A reader
-  error in `Verify` is an infrastructure failure that matches no sentinel,
-  answered as a server error. A stamp has a kind as well as a digest so that
-  stamps of different kinds of credential never collide: a passkey and a key
-  proof both stamp a public key.
+  password reset ends the sessions the old password minted. A rehash that keeps
+  the salt leaves the stamp unchanged, and the application may write
+  `NewEncoded` before or after `Mint`. One that cannot keep it (in G3, every
+  bcrypt cost raise, §6.3) ends the subject's password sessions once; the new
+  session is then stamped from the encoding the store holds when `Mint` runs,
+  so a failed write of `NewEncoded` never denies the user, and a `NewEncoded`
+  written after `Mint` ends that session too. The application supplies a
+  reader that returns the stamps of every credential of the subject that may
+  prove a session. A WebAuthn credential marked clone-suspected may not (§6.2,
+  check 8), so the reader leaves it out while the mark stands. `Mint` checks
+  the proving stamp twice and `Verify` checks it on every request, so
+  replacing, removing or marking the proving credential ends its sessions at
+  their next request, while the library still owns no list of credentials
+  (decision 20). A `Verify` that finds its stamp gone revokes the family, on a
+  store the application does not roll back (as for a flow's `Take`, §4.2 rule
+  1), so a session refused while its stamp was gone stays ended if the
+  credential comes back. A session that made no request while a clone mark
+  stood would outlive its clearing, so an application that clears a mark
+  revokes every session family of the subject as it does: no session minted
+  before or during the mark survives, and the credential may sign in again. An
+  empty list is a stamp gone: `Verify` refuses and revokes the family, and
+  `Mint` refuses. A reader error in `Verify` is an infrastructure failure that
+  matches no sentinel, answered as a server error. A stamp has a kind as well
+  as a digest so that stamps of different kinds of credential never collide: a
+  passkey and a key proof both stamp an ID and a public key, framed alike.
 - **Re-authentication changes the token.** The store has no rotation: `Mint`
   with a family to replace creates a new one, ends the old one when it is the
   subject's own and still live, and returns the new ID with the one it ended.
@@ -1055,10 +1076,15 @@ public key.
   five minutes (usable until then, not at it), bound to their purpose and,
   optionally, to a subject. Issuing one takes no lookup ID, so it answers
   alike whether or not any key exists; it writes a flow, so the application
-  rate-limits it. Each ceremony (registration, replacement, sign-in and
-  step-up) writes a flow of its own kind, and its finish takes only that kind,
-  as `webauthn` does, so a challenge issued for one ceremony never completes
-  another, whatever purposes the application gives them.
+  rate-limits it. `Begin(ctx, flows, c, purpose, subject)` names the ceremony
+  `c`, a `Ceremony` (a string type): one of `Register`, `Replace`, `SignIn` and
+  `StepUp`. An unknown ceremony is an error and writes nothing. Each ceremony
+  writes a flow of its own kind and its finish takes only that kind, as
+  `webauthn` does: the `Register` and `Replace` finishes take only their own,
+  and the `SignIn` finish takes the sign-in kind when the `Expect` names no
+  subject and the step-up kind when it names one. So a challenge issued for one
+  ceremony never completes another, whatever purposes the application gives
+  them.
 - **Every finish takes the caller's `Expect`**, as `webauthn` does: the purpose
   always, and the subject for a step-up, a registration and a replacement. The
   flow's purpose and subject must equal the `Expect`'s exactly, as `webauthn`
@@ -1111,11 +1137,11 @@ public key.
   whoever reads it test phrases offline. The library cannot check this.
 - **Method and stamp.** A sign-in yields the method `pop`, which `Standard()`
   leaves unclassified: it counts toward no factor until the application
-  classifies it (§6.1). `Stamp` names a key the way `session` stamps a
-  credential, with the kind `keyproof` over the key's lookup ID and public key,
-  each behind its 4-byte big-endian length, so one public key held under two
-  lookup IDs has two stamps. Replacing or removing a key ends the sessions it
-  minted at their next request, and one refused while that key was gone, a
+  classifies it (§6.1). `Stamp(k Key) string` names a key the way `session`
+  stamps a credential, with the kind `keyproof` over `k`'s lookup ID and public
+  key, each behind its 4-byte big-endian length, so one public key held under
+  two lookup IDs has two stamps. Replacing or removing a key ends the sessions
+  it minted at their next request, and one refused while that key was gone, a
   subject's last key included, stays ended if the key comes back (§6.13);
   `keyproof` does not import `session`.
 
@@ -1312,8 +1338,9 @@ with the G2 and G3 passes of those areas.
 20. **A session carries a credential stamp.** It names the credential state the
     session was minted under and is compared at mint and on every request
     through a reader the application supplies, so replacing or removing a
-    credential, or marking it clone-suspected, ends its sessions at their next
-    request while the library still owns no list of credentials (§6.13).
+    credential ends its sessions at their next request, and marking it
+    clone-suspected ends them too (clearing the mark revokes the subject's
+    families), while the library still owns no list of credentials (§6.13).
 21. **Session revocation is subject-scoped.** `Revoke` takes the subject with
     the family ID and ends nothing of another subject's, answering it as an
     unknown one, so an exposed family ID can neither end someone else's
@@ -1365,7 +1392,8 @@ solo-maintained library. A `depguard` rule gives the same guarantee at CI.
 **Why bcrypt before argon2id?** `v2.0.0` must verify every digest v1 stored, and
 v1 stored bcrypt. argon2id generation and the other importers need their own
 bounds and parameter policy, so they get a design pass of their own; until then
-`NeedsRehash` compares a bcrypt digest's cost with policy.
+`NeedsRehash` compares a bcrypt digest's cost with policy, and a cost raise
+draws a fresh salt, which ends that user's password sessions once (§6.3).
 
 **Why not an OIDC server?** Decision 12.
 
