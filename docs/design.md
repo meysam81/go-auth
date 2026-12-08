@@ -119,11 +119,12 @@ One module at the repository root. The phase is the delivery order.
 | later         | `v2.x`           | `hash` argon2id and other importers, `normalize`, an attestation policy, a reference SQL store as a package, `batteries`      |
 
 The alpha.4 slice ships ahead of the remaining G2 and G3 work: the `webauthn`
-key-material guard (§6.2), `keyring` (§6.12), `audit` (§6.8), `attempt` (§6.6),
-the cookie writer, origin guards and client address of `httpmw` (§6.9), the
-single-cookie profile of `session` (§6.13) and `keyproof` (§6.14) with its `amr`
-method `pop` (§6.1). It adds API and changes none, except that every `Finish`
-now refuses PRF or hmac-secret output that alpha.3 accepted (§6.2; decision 17).
+key-material guard and `Stamp` (§6.2), `keyring` (§6.12), `audit` (§6.8),
+`attempt` (§6.6), the cookie writer, origin guards and client address of
+`httpmw` (§6.9), the single-cookie profile of `session` (§6.13) and `keyproof`
+(§6.14) with its `amr` method `pop` (§6.1). It adds API and changes none,
+except that every `Finish` now refuses PRF or hmac-secret output that alpha.3
+accepted (§6.2; decision 17).
 The breaking batch waits for later, declared with `!` when it ships:
 `store.FlowStore` taking `now`, the `authtest` split (one sub-package per suite,
 §4.2) and a required logger in `webauthn` (§6.8).
@@ -475,11 +476,13 @@ attack:
    new mark or recorded use, until the application clears the mark after the
    owner confirms, or deletes the credential. While marked it proves no
    session either: the session stamp reader leaves it out, so a session it
-   minted ends at its next request while the mark stands, and the application
-   revokes every session family of the subject when it clears the mark, so
-   none minted before or during the mark survives (§6.13). The error is a
-   `*CloneSuspectedError` naming the subject and the credential, with `New` set
-   when this ceremony set the mark. A canonical DER ECDSA signature is required.
+   minted ends at its next request while the mark stands. When the application
+   clears the mark it revokes every session family of the subject but the one
+   making the request, which the marked credential cannot have minted because
+   its sessions are refused while the mark stands, so none the credential
+   minted survives (§6.13). The error is a `*CloneSuspectedError` naming the
+   subject and the credential, with `New` set when this ceremony set the mark.
+   A canonical DER ECDSA signature is required.
 9. `RecordAssertion` must apply; `applied=false` fails the ceremony. A failed
    write is never a pass.
 
@@ -504,6 +507,12 @@ configured policy. The check runs right after the flow is taken and checked
 (check 1), before go-webauthn parses the response, so a refused response has
 consumed the flow; the answer is `ErrInvalidCredentials`. A client that uses
 PRF removes its output before it posts the response.
+
+**Session stamp.** `Stamp(c Credential) string` is a credential's session
+stamp (§6.13): the kind `webauthn` over its credential ID and public key, each
+behind its 4-byte big-endian length, as `keyproof.Stamp` frames a key, so an
+application never frames the bytes itself. `webauthn` does not import
+`session`.
 
 ### 6.3 `hash`: password hashing (G3)
 
@@ -1001,32 +1010,35 @@ this profile.
   pending family can be activated only within a minute of its creation.
 - **The stamp** is an opaque string naming the credential state a session was
   minted under: a kind and a SHA-256 digest that changes whenever the
-  credential's secret does. For a WebAuthn credential it digests the credential
-  ID and the public key, and for a key proof (`keyproof.Stamp`, §6.14) the
-  lookup ID and the public key, each behind its 4-byte big-endian length, so
-  one public key under two IDs has two stamps and removing or marking one ends
-  only its own sessions; for a password, the salt of its encoding
-  (`hash.Salt`, §6.3). Every newly set password gets a fresh random salt, so a
-  password reset ends the sessions the old password minted. A rehash that keeps
-  the salt leaves the stamp unchanged, and the application may write
-  `NewEncoded` before or after `Mint`. One that cannot keep it (in G3, every
-  bcrypt cost raise, §6.3) ends the subject's password sessions once; the new
-  session is then stamped from the encoding the store holds when `Mint` runs,
-  so a failed write of `NewEncoded` never denies the user, and a `NewEncoded`
-  written after `Mint` ends that session too. The application supplies a
-  reader that returns the stamps of every credential of the subject that may
-  prove a session. A WebAuthn credential marked clone-suspected may not (§6.2,
-  check 8), so the reader leaves it out while the mark stands. `Mint` checks
-  the proving stamp twice and `Verify` checks it on every request, so
-  replacing, removing or marking the proving credential ends its sessions at
-  their next request, while the library still owns no list of credentials
-  (decision 20). A `Verify` that finds its stamp gone revokes the family, on a
-  store the application does not roll back (as for a flow's `Take`, §4.2 rule
-  1), so a session refused while its stamp was gone stays ended if the
-  credential comes back. A session that made no request while a clone mark
-  stood would outlive its clearing, so an application that clears a mark
-  revokes every session family of the subject as it does: no session minted
-  before or during the mark survives, and the credential may sign in again. An
+  credential's secret does. For a WebAuthn credential (`webauthn.Stamp`, §6.2)
+  it digests the credential ID and the public key, and for a key proof
+  (`keyproof.Stamp`, §6.14) the lookup ID and the public key, each behind its
+  4-byte big-endian length. One public key under two IDs therefore has two
+  stamps, and removing or marking one ends only its own sessions; those helpers
+  build the stamp, so no application frames the bytes itself. For a password it
+  digests the salt of its encoding (`hash.Salt`, §6.3). Every newly set
+  password gets a fresh random salt, so a password reset ends the sessions the
+  old password minted. A rehash that keeps the salt leaves the stamp unchanged,
+  and the application may write `NewEncoded` before or after `Mint`. One that
+  cannot keep it (in G3, every bcrypt cost raise, §6.3) ends the subject's
+  password sessions once; the new session is then stamped from the encoding
+  the store holds when `Mint` runs, so a failed write of `NewEncoded` never
+  denies the user, and a `NewEncoded` written after `Mint` ends that session
+  too. The application supplies a reader that returns the stamps of every
+  credential of the subject that may prove a session. A WebAuthn credential
+  marked clone-suspected may not (§6.2, check 8), so the reader leaves it out
+  while the mark stands. `Mint` checks the proving stamp twice and `Verify`
+  checks it on every request, so replacing, removing or marking the proving
+  credential ends its sessions at their next request, while the library still
+  owns no list of credentials (decision 20). A `Verify` that finds its stamp
+  gone revokes the family, on a store the application does not roll back (as
+  for a flow's `Take`, §4.2 rule 1), so a session refused while its stamp was
+  gone stays ended if the credential comes back. A session that made no
+  request while a clone mark stood would outlive its clearing, so an
+  application that clears a mark revokes, as it does, every session family of
+  the subject but the one making the request, which the marked credential
+  cannot have minted because its sessions are refused while the mark stands:
+  no session that credential minted survives, and it may sign in again. An
   empty list is a stamp gone: `Verify` refuses and revokes the family, and
   `Mint` refuses. A reader error in `Verify` is an infrastructure failure that
   matches no sentinel, answered as a server error. A stamp has a kind as well
@@ -1322,11 +1334,12 @@ with the G2 and G3 passes of those areas.
     application's sign-in and consent decisions to that server. Neither creates
     identity, and decision 12 stands.
 17. **The alpha.4 slice ships ahead and breaks no API.** The `webauthn`
-    key-material guard, `keyring`, `audit`, `attempt`, part of `httpmw`, the
-    single-cookie `session` and `keyproof` ship as `v2.0.0-alpha.4`, ahead of
-    the remaining G2 and G3 work. The release adds API and changes none, except
-    that every `Finish` now refuses PRF or hmac-secret output that alpha.3
-    accepted; the breaking batch ships later, declared with `!` (§2).
+    key-material guard and `Stamp`, `keyring`, `audit`, `attempt`, part of
+    `httpmw`, the single-cookie `session` and `keyproof` ship as
+    `v2.0.0-alpha.4`, ahead of the remaining G2 and G3 work. The release adds
+    API and changes none, except that every `Finish` now refuses PRF or
+    hmac-secret output that alpha.3 accepted; the breaking batch ships later,
+    declared with `!` (§2).
 18. **`keyproof` is its own package, not part of `token` or `recovery`.** Its
     secret is held by the client, reused at every sign-in and unkeyed on the
     server, which stores a public key; `token` and `recovery` hand out one-time
@@ -1340,7 +1353,8 @@ with the G2 and G3 passes of those areas.
     through a reader the application supplies, so replacing or removing a
     credential ends its sessions at their next request, and marking it
     clone-suspected ends them too (clearing the mark revokes the subject's
-    families), while the library still owns no list of credentials (§6.13).
+    other families), while the library still owns no list of credentials
+    (§6.13).
 21. **Session revocation is subject-scoped.** `Revoke` takes the subject with
     the family ID and ends nothing of another subject's, answering it as an
     unknown one, so an exposed family ID can neither end someone else's
