@@ -91,12 +91,14 @@ func editOutputs(t *testing.T, resp []byte, edit func(map[string]json.RawMessage
 	})
 }
 
-// withoutKeyMaterial deletes the prf and hmacGetSecret members from resp's
-// clientExtensionResults, as a client must before it posts a response.
+// withoutKeyMaterial deletes the prf, hmacCreateSecret and hmacGetSecret
+// members from resp's clientExtensionResults, as the package documentation
+// tells a client to before it posts a response.
 func withoutKeyMaterial(t *testing.T, resp []byte) []byte {
 	t.Helper()
 	return editOutputs(t, resp, func(outputs map[string]json.RawMessage) {
 		delete(outputs, "prf")
+		delete(outputs, "hmacCreateSecret")
 		delete(outputs, "hmacGetSecret")
 	})
 }
@@ -209,17 +211,18 @@ func TestFinishPasskey_KeyMaterialUnderAnySpellingRefused(t *testing.T) {
 	}
 }
 
-// The package documentation tells a client to delete the prf and
-// hmacGetSecret members before it posts a response, not only the key material
-// in them: every Finish refuses a response holding either member, even one
-// that carries no key material, because no ceremony requests either extension
-// and every Finish refuses output it did not request. This pins that
-// instruction to the configuration New builds.
+// The package documentation tells a client to delete the prf,
+// hmacCreateSecret and hmacGetSecret members before it posts a response, not
+// only the key material in them: every Finish refuses a response holding any
+// of them, even one that carries no key material, because no ceremony
+// requests either extension and every Finish refuses output it did not
+// request. This pins that instruction to the configuration New builds.
 func TestFinish_PRFOrHMACMemberWithoutKeyMaterialRefused(t *testing.T) {
 	t.Parallel()
 	members := []string{
 		`{"prf":{"enabled":true}}`,
 		`{"prf":{"results":null}}`,
+		`{"hmacCreateSecret":true}`,
 		`{"hmacGetSecret":null}`,
 	}
 	for _, p := range finishPaths {
@@ -300,5 +303,47 @@ func TestFinish_DuplicateClientExtensionResultsCannotHidePRFMember(t *testing.T)
 				requireOnly(t, finish(e.edit(t, resp)), webauthn.ErrInvalidCredentials)
 			})
 		}
+	}
+}
+
+// A client that evaluated hmac-secret at create() also holds
+// hmacCreateSecret, an output no ceremony requests. A registration response
+// from which the client deleted what the package documentation tells it to
+// delete is accepted; one that keeps hmacCreateSecret is refused.
+func TestFinishRegistration_HMACCreateSecretMustBeDeleted(t *testing.T) {
+	t.Parallel()
+	withCreateSecret := func(t *testing.T, resp []byte) []byte {
+		t.Helper()
+		return editOutputs(t, resp, func(outputs map[string]json.RawMessage) {
+			outputs["hmacCreateSecret"] = json.RawMessage(`true`)
+		})
+	}
+	cases := []struct {
+		name string
+		post func(*testing.T, []byte) []byte
+		want error
+	}{
+		{"deleted as instructed", func(t *testing.T, r []byte) []byte {
+			return withoutKeyMaterial(t, withCreateSecret(t, r))
+		}, nil},
+		{"hmacCreateSecret kept", func(t *testing.T, r []byte) []byte {
+			return withCreateSecret(t, withoutKeyMaterial(t, r))
+		}, webauthn.ErrInvalidCredentials},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, nil)
+			a := newAuthenticator(t, authtest.AuthenticatorConfig{UserVerified: true, Discoverable: true, PRFResults: true, HMACGetSecret: true})
+			b := h.begin(t, alice, passkey)
+			_, err := h.finish(t, expectFor(alice, b), c.post(t, respond(t, a, b)))
+			if c.want == nil {
+				if err != nil {
+					t.Fatalf("a response posted as the documentation instructs was refused: %v", err)
+				}
+				return
+			}
+			requireOnly(t, err, c.want)
+		})
 	}
 }

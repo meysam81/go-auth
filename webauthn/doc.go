@@ -20,12 +20,15 @@
 // consumes the flow, unless it is over 64 KiB, which is refused before the
 // flow is read.
 //
-// No ceremony requests the prf or hmac-secret extension, and every Finish
-// refuses extension output it did not request, so a response holding a prf or
-// hmacGetSecret member is refused even when the member carries no key
-// material. PublicKeyCredential.toJSON() includes both, so a client that
-// evaluates either extension must delete the prf and hmacGetSecret members
-// from clientExtensionResults before it posts the response.
+// Every Finish refuses extension output its ceremony did not request, so a
+// client must post a clientExtensionResults holding only the outputs the
+// ceremony requested: credProps at registration, none at sign-in or step-up.
+// No ceremony requests the prf or hmac-secret extension, so a response
+// holding a prf, hmacCreateSecret or hmacGetSecret member is refused even
+// when the member carries no key material. PublicKeyCredential.toJSON()
+// includes every output, so a client that evaluates either extension must
+// delete the prf, hmacCreateSecret and hmacGetSecret members before it posts
+// the response.
 //
 // Every verification failure matches exactly one of ErrInvalidCredentials,
 // ErrUnknownCredential and ErrCloneSuspected; branch on those with errors.Is.
