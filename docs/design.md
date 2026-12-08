@@ -226,7 +226,8 @@ rest it must trust.
    `Activate` (a compare-and-set on the pending state), `Revoke`,
    `RevokeSubject` and the optional `PurgeSubject`, and `keyproof`'s
    `KeyStore.Insert` (lookup ID unique across every subject) and
-   `KeyStore.Replace` (a compare-and-set on the old key).
+   `KeyStore.Replace` (a compare-and-set on the old key; the new key may keep
+   its lookup ID).
 3. **A field the library needs is never answered by its zero value.** A loaded
    credential with an empty ID, public key or RP ID, a zero `CreatedAt`, or a
    `Version` that is zero or above the current one is a store fault (fail
@@ -235,8 +236,8 @@ rest it must trust.
    Booleans cannot be checked this way, which is what rule 4 is for. The slice's
    stores follow the same rule: an attempt count below one hit or a window that
    closes at or before `now` (§6.6), a session record that breaks its contract
-   (§6.13) and a stored key of small order (§6.14) are store faults, each
-   answered as its section states.
+   (§6.13) and a stored key that is not 32 bytes or is of small order (§6.14)
+   are store faults, each answered as its section states.
 4. **The conformance suite round-trips every exported field.** `authtest` fills
    each exported field of every stored struct with a distinct non-zero value by
    reflection and requires deep equality on the way back, so a field added in a
@@ -294,11 +295,11 @@ own: `keyproof` answers every verification failure with its
 same cost (§6.14); `session` answers every refused `Verify` with
 `ErrInvalidSession` and every refused `Mint` with `ErrRefused` (§6.13). As with
 a WebAuthn credential ID (§6.2, check 4), `store.ErrDuplicate` from a
-`keyproof` registration or replacement means the new lookup ID is already held
-and nothing else, and a replacement then keeps the old key; the application
-must not resolve it by re-binding. Only a lookup ID derived from at least 128
-bits of secret randomness keeps that answer from telling a stranger anything
-(§6.14).
+`keyproof` registration or replacement means the new lookup ID is held by
+another key and nothing else (a replacement may keep its own), and a
+replacement then keeps the old key; the application must not resolve it by
+re-binding. Only a lookup ID derived from at least 128 bits of secret
+randomness keeps that answer from telling a stranger anything (§6.14).
 
 **F-29 is closed by construction.** v2 has no identifier-first passkey sign-in:
 `BeginPasskey` takes no identifier and answers everyone identically, and
@@ -320,9 +321,10 @@ takes no identifier:
   which is what WebAuthn Level 3's `PublicKeyCredential.signalUnknownCredential`
   acts on.
 - `ErrCloneSuspected`: the signature was valid and the counter went backwards,
-  or the credential is already marked and stays refused until the application
-  clears the mark. It is a `*CloneSuspectedError` carrying the subject, so the
-  application can tell the owner even after a discoverable sign-in.
+  or the credential is already marked and stays refused, and proves no session
+  (§6.13), until the application clears the mark. It is a `*CloneSuspectedError`
+  carrying the subject, so the application can tell the owner even after a
+  discoverable sign-in.
 
 An error's text names which check failed; it is for logs only, never for a
 client. Timing is equalised by doing the real work, never by sleeping.
@@ -471,7 +473,9 @@ attack:
    `ErrCloneSuspected`. A credential already marked is refused with
    `ErrCloneSuspected` once its signature verifies, whatever its counter, with no
    new mark or recorded use, until the application clears the mark after the
-   owner confirms, or deletes the credential. The error is a
+   owner confirms, or deletes the credential. While marked it proves no
+   session either: the session stamp reader leaves it out, so the mark ends the
+   sessions it minted at their next request (§6.13). The error is a
    `*CloneSuspectedError` naming the subject and the credential, with `New` set
    when this ceremony set the mark. A canonical DER ECDSA signature is required.
 9. `RecordAssertion` must apply; `applied=false` fails the ceremony. A failed
@@ -618,9 +622,9 @@ closes.
   ignores its own `window`, so it never moves the close. That is one
   conditional upsert on one row, and the end of a lockout is known when it
   starts. The cost is the edge: a burst spanning the close of one window and
-  the start of the next can reach twice the limit. `Count.Exceeds(limit)` is
-  true only above the limit, so a limit of five lets five attempts through in a
-  window.
+  the start of the next can reach twice the limit. For the count a hit returns,
+  `Count.Exceeds(limit)` is true only above the limit, so a limit of five lets
+  five attempts through in a window.
 - **Limits and faults.** The library takes the limit and the window at
   construction, passes that window to every `Hit`, and refuses a window of zero
   or less and a limit below one. A `Hit` answered with fewer than one hit, or
@@ -629,20 +633,24 @@ closes.
 - **When to hit.** A flow that spends its budget on every attempt hits before
   it validates, in its own transaction, so a rollback cannot undo the hit. A
   flow that counts only failures reads the budget first with `Peek`, which
-  spends nothing, and hits after a failure; attempts in flight when the budget
-  runs out each pass their `Peek`, so only concurrency bounds the overrun. Never
-  gate a guessable secret (a password, a code) on `Peek`. `Peek` is an optional
-  capability, a separate `Peeker` interface (§4.2 rule 5); a window closed at
-  `now` reads as none.
+  spends nothing, and hits after a failure. A `Peek`'s count leaves out the
+  attempt about to run, so that flow refuses once the count has reached the
+  limit, not only above it: `Exceeds` there would let one attempt more through.
+  Either way a caller that waits for each answer gets exactly the limit;
+  attempts in flight together when the budget runs out each pass their `Peek`,
+  so only concurrency bounds the overrun. Never gate a guessable secret (a
+  password, a code) on `Peek`. `Peek` is an optional capability, a separate
+  `Peeker` interface (§4.2 rule 5); a window closed at `now` reads as none.
 - **Reset** forgets a key. Reset only a key that names the account that just
-  succeeded, never one shared with others (an address network): an attacker
+  succeeded, never one shared with others (an address's networks): an attacker
   who signs in to an account of their own would otherwise refill the budget
   they spend against someone else's.
 - **Keys hold no identifier.** `Key` builds a budget key from a MAC under the
   application's key ring (§6.12) over a purpose and the parts it is keyed on
-  (an identifier, an address network from `httpmw`), each part framed by its
-  length so that `("a", "bc")` and `("ab", "c")` differ. The store holds only
-  that digest, so a leaked table names no account and no address. Rotating the
+  (an identifier, one of an address's networks from `httpmw`: an IPv6 address
+  has two, each its own budget), each part framed by its length so that
+  `("a", "bc")` and `("ab", "c")` differ. The store holds only that digest, so
+  a leaked table names no account and no address. Rotating the
   ring's active key changes every key and so resets every budget once, and
   doubles each budget while the promotion rolls out. Keys compare as bytes and
   are at most 256 bytes.
@@ -688,7 +696,11 @@ wrappers (F-22, F-34).
   signature). The subject is the pseudonymous subject ID; the vocabulary has no
   email, username or address field. The adapter wraps a `*slog.Logger` the
   application builds, so `slog.HandlerOptions.ReplaceAttr` redacts whatever the
-  application adds.
+  application adds. It hands every event to that logger's handler through
+  `Handle`, with no level check of its own, and returns the handler's error,
+  which the `*slog.Logger` methods drop; its constructor refuses a logger whose
+  handler is not enabled at info level, the level of every event but a
+  refusal.
 - **Vocabulary.** Each event has a stable snake_case kind; a refusal logs at
   warning level, everything else at info.
   - `session`: `SessionMinted` (subject, family, the family it replaced,
@@ -744,8 +756,13 @@ Helpers around the application's own handlers; it serves no ceremony (decision
     `Sec-Fetch-Site: same-origin` or `none` passes; any other value passes only
     with a trusted `Origin`; without `Sec-Fetch-Site`, a request with no
     `Origin` passes (a client that is not a browser) and an `Origin` must be
-    trusted or name the request's own host. Its reason is `fetch_site` when the
-    request carried `Sec-Fetch-Site`, else `origin`.
+    trusted or name the request's own host. That host match ignores the
+    scheme, so on a browser that sends no `Sec-Fetch-Site`, a plain-HTTP page
+    of the application's own host, which a network attacker can inject where
+    HSTS is absent, passes against its `https` endpoints: an application behind
+    `OriginGuard` sends HSTS, or guards those endpoints with `RequireOrigin`.
+    Its reason is `fetch_site` when the request carried `Sec-Fetch-Site`, else
+    `origin`.
   - `RequireOrigin` is strict, for endpoints only the application's own pages
     call (decision 22): the request must carry an `Origin` equal, byte for byte,
     to a trusted origin, and a `Sec-Fetch-Site`, when present, must be
@@ -940,18 +957,20 @@ this profile.
 - **Minting.** A sign-in the application verified (subject, methods, the
   proving credential's stamp, the time of authentication, and optionally the
   family it replaces) becomes a session in this order. If it names a family to
-  replace, that family is read first, and one of another subject refuses with
-  nothing written. Then: read the subject's current stamps (below); create the
-  family pending; read the stamps again; activate it; revoke the replaced
-  family. A family to replace that is unknown or already ended, when read or
-  when revoked, is no error, and the answer names no replaced family. A
-  stamp missing from the first reading refuses with nothing written; missing
-  from the second, or an activation that does not apply (the family was revoked
-  meanwhile), revokes the new family; each answers `ErrRefused`. A failed
-  reading or store call is an infrastructure failure that matches no sentinel:
-  before the family is created it writes nothing, and after, it revokes the new
-  family. The token leaves the process only after every step succeeded, so a
-  family a failed revoke leaves behind is one nobody holds a token for. The
+  replace, that family is read first. Then: read the subject's current stamps
+  (below); create the family pending; read the stamps again; activate it;
+  revoke the replaced family, through the subject-scoped revoke (below). A
+  family to replace that is unknown, already ended or another subject's, when
+  read or when revoked, is ignored alike: no error, nothing of it changes, and
+  the answer names no replaced family, so the answer never tells whether that
+  family exists or whose it is. A stamp missing from the first reading refuses
+  with nothing written; missing from the second, or an activation that does
+  not apply (the family was revoked meanwhile), revokes the new family; each
+  answers `ErrRefused`. A failed reading or store call is an infrastructure
+  failure that matches no sentinel: before the family is created it writes
+  nothing, and after, it revokes the new family. The token leaves the process
+  only after every step succeeded, so a family a failed revoke leaves behind is
+  one nobody holds a token for. The
   pending state closes the race with a credential change: a change before the
   second reading is seen by it; an application that revokes a subject's
   families on a change catches a family still pending, whose activation then
@@ -962,25 +981,31 @@ this profile.
   (its public key, its password digest), which changes whenever the credential's
   secret does, so a password reset ends the sessions the old password minted.
   The application supplies a reader that returns the stamps of every credential
-  of the subject that may prove a session. `Mint` checks the proving stamp twice
-  and `Verify` checks it on every request, so replacing or removing the proving
-  credential ends its sessions at their next request, while the library still
-  owns no list of credentials (decision 20). A `Verify` that finds its stamp
-  gone revokes the family, on a store the application does not roll back (as for
-  a flow's `Take`, §4.2 rule 1), so a session refused while its stamp was gone
-  stays ended if the credential comes back. An empty list refuses; a reader
+  of the subject that may prove a session. A WebAuthn credential marked
+  clone-suspected may not (§6.2, check 8), so the reader leaves it out until the
+  mark is cleared. `Mint` checks the proving stamp twice and `Verify` checks it
+  on every request, so replacing, removing or marking the proving credential
+  ends its sessions at their next request, while the library still owns no list
+  of credentials (decision 20). A `Verify` that finds its stamp gone revokes the
+  family, on a store the application does not roll back (as for a flow's
+  `Take`, §4.2 rule 1), so a session refused while its stamp was gone stays
+  ended if the credential comes back, a cleared mark included: clearing it lets
+  the credential sign in again and revives no session. An empty list is a stamp
+  gone: `Verify` refuses and revokes the family, and `Mint` refuses. A reader
   error in `Verify` is an infrastructure failure that matches no sentinel,
   answered as a server error. A stamp has a kind as well as a digest so that
   stamps of different kinds of credential never collide: a passkey and a key
-  proof both stamp a public key.
+  proof both stamp a public key (a key proof with its lookup ID, §6.14).
 - **Re-authentication changes the token.** The store has no rotation: `Mint`
-  with a family to replace ends that family, creates a new one and returns both
-  IDs. A token is never re-keyed in place, so a sign-in always yields a token
+  with a family to replace creates a new one, ends the old one when it is the
+  subject's own and still live, and returns the new ID with the one it ended.
+  A token is never re-keyed in place, so a sign-in always yields a token
   the old cookie never held (F-14), with no store method beyond the core.
 - **Revoking is subject-scoped** (decision 21). `Revoke` takes the subject from
   the caller's own verified session along with the family ID and ends nothing
   of another subject's, so a family ID read from a device list or a log cannot
-  end someone else's session.
+  end someone else's session. It answers another subject's family exactly as
+  it answers an unknown or already ended one: nothing ended.
 - **Erasure.** A purge writes a tombstone for the subject and deletes its
   families in one transaction, and `Create` checks the tombstone in its own
   insert, so a later `Mint` for that subject is refused and one racing the purge
@@ -1015,13 +1040,18 @@ public key.
   five minutes (usable until then, not at it), bound to their purpose and,
   optionally, to a subject. Issuing one takes no lookup ID, so it answers
   alike whether or not any key exists; it writes a flow, so the application
-  rate-limits it.
+  rate-limits it. Each ceremony (registration, replacement, sign-in and
+  step-up) writes a flow of its own kind, and its finish takes only that kind,
+  as `webauthn` does, so a challenge issued for one ceremony never completes
+  another, whatever purposes the application gives them.
 - **Every finish takes the caller's `Expect`**, as `webauthn` does: the purpose
-  always, and the subject for a step-up, a registration and a replacement. A
-  flow whose purpose or subject differs from it is refused, and so is an unbound
-  flow where a subject is expected, so a flow begun anonymously or for someone
-  else can neither add a key to a subject nor satisfy that subject's step-up. A
-  registration adds the key to the expected subject; a replacement replaces a
+  always, and the subject for a step-up, a registration and a replacement. The
+  flow's purpose and subject must equal the `Expect`'s exactly, as `webauthn`
+  compares them, the empty subject included: a flow bound to a subject is
+  refused where none is expected, and an unbound flow where one is. So a flow
+  begun anonymously or for someone else can neither add a key to a subject nor
+  satisfy that subject's step-up, and a step-up flow never finishes a sign-in.
+  A registration adds the key to the expected subject; a replacement replaces a
   key of the expected subject.
 - **Registration and replacement need proof of possession:** a signature by the
   new key over the message for the flow's challenge. A public key of small
@@ -1040,10 +1070,12 @@ public key.
   it, then runs exactly one Ed25519 verification: against the stored key or,
   for an unknown lookup ID, against a decoy key generated once per process. An
   unknown key and a wrong signature are therefore the same sentinel at the same
-  cost, and log the same reason. A stored key of small order is a store fault
-  and refused; the check runs on the decoy path too, so it costs the same
-  either way. For a step-up, the key's subject must equal the expected one,
-  checked after the verification.
+  cost, and log the same reason. A stored key that is not 32 bytes or is of
+  small order is a store fault, checked before the verification: an
+  infrastructure failure that matches no sentinel, never a panic and never
+  `ErrInvalidCredentials`. The check runs on the decoy path too, so it costs
+  the same either way. For a step-up, the key's subject must equal the
+  expected one, checked after the verification.
 - **Keys.** A key belongs to exactly one subject; a subject may hold several
   keys, and the application decides how many. The message's purpose names the
   ceremony, not the key: any key of a subject signs any purpose. An application
@@ -1053,8 +1085,9 @@ public key.
   replacements one applies and the stale one is refused. A new key equal to the
   old one is refused. Replacement does not authenticate the caller: the
   application requires a fresh sign-in first.
-- **Lookup IDs** are 16 to 64 bytes, unique across subjects; a registration
-  or replacement whose new ID is held fails with `store.ErrDuplicate` and
+- **Lookup IDs** are 16 to 64 bytes, unique across subjects. A replacement may
+  keep its key's lookup ID; a registration whose ID is held, or a replacement
+  whose new ID is held by another key, fails with `store.ErrDuplicate` and
   changes nothing (§5). The client supplies the lookup ID, because a new device
   that holds only its secret must compute it to find the account. The client
   must derive the lookup ID and the key from at least 128 bits of secret
@@ -1064,10 +1097,12 @@ public key.
 - **Method and stamp.** A sign-in yields the method `pop`, which `Standard()`
   leaves unclassified: it counts toward no factor until the application
   classifies it (§6.1). `Stamp` names a key the way `session` stamps a
-  credential, with the kind `keyproof` over the public key, so replacing a key
-  ends the sessions it minted at their next request, and one refused while the
-  old key was gone stays ended if that key comes back (§6.13); `keyproof` does
-  not import `session`.
+  credential, with the kind `keyproof` over the key's lookup ID and public key,
+  each behind its 4-byte big-endian length, so one public key held under two
+  lookup IDs has two stamps. Replacing or removing a key ends the sessions it
+  minted at their next request, and one refused while that key was gone, a
+  subject's last key included, stays ended if the key comes back (§6.13);
+  `keyproof` does not import `session`.
 
 `keyproof` is a package of its own, not part of `token` or `recovery`
 (decision 18): its secret is held by the client, reused at every sign-in and
@@ -1262,16 +1297,18 @@ with the G2 and G3 passes of those areas.
 20. **A session carries a credential stamp.** It names the credential state the
     session was minted under and is compared at mint and on every request
     through a reader the application supplies, so replacing or removing a
-    credential ends its sessions at their next request while the library still
-    owns no list of credentials (§6.13).
+    credential, or marking it clone-suspected, ends its sessions at their next
+    request while the library still owns no list of credentials (§6.13).
 21. **Session revocation is subject-scoped.** `Revoke` takes the subject with
-    the family ID and ends nothing of another subject's, so an exposed family ID
-    cannot end someone else's session (§6.13).
+    the family ID and ends nothing of another subject's, answering it as an
+    unknown one, so an exposed family ID can neither end someone else's
+    session nor show that it exists (§6.13).
 22. **A strict origin guard beside the standard one.** `OriginGuard` keeps the
     standard library's leniency (a request with no `Origin` passes, for clients
-    that are not browsers); `RequireOrigin` demands a trusted `Origin` on the
-    endpoints only the application's own pages call, so there a request without
-    one is refused rather than trusted (§6.9).
+    that are not browsers, and without `Sec-Fetch-Site` an `http` page of the
+    application's own host passes); `RequireOrigin` demands a trusted `Origin`
+    on the endpoints only the application's own pages call, so there a request
+    without one is refused rather than trusted (§6.9).
 
 ---
 
