@@ -1,6 +1,7 @@
 package webauthn_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"reflect"
@@ -239,6 +240,64 @@ func TestFinish_PRFOrHMACMemberWithoutKeyMaterialRefused(t *testing.T) {
 					maps.Copy(outputs, add)
 				})
 				requireOnly(t, finish(resp), webauthn.ErrInvalidCredentials)
+			})
+		}
+	}
+}
+
+// spliceMember returns resp with member spliced in as raw bytes, first when
+// first is set and last otherwise, so a duplicate name survives: editJSON
+// would collapse it.
+func spliceMember(t *testing.T, resp []byte, member string, first bool) []byte {
+	t.Helper()
+	var out []byte
+	if first {
+		out = append([]byte("{"+member+","), bytes.TrimPrefix(resp, []byte("{"))...)
+	} else {
+		i := bytes.LastIndexByte(resp, '}')
+		out = append(append(bytes.Clone(resp[:i]), ","+member...), resp[i:]...)
+	}
+	if !json.Valid(out) {
+		t.Fatalf("spliced response is not JSON: %s", out)
+	}
+	return out
+}
+
+// go-webauthn keeps the last clientExtensionResults of a response, so an
+// earlier copy would hide a prf or hmacGetSecret member from the
+// unsolicited-output check. Every Finish refuses a response that repeats
+// clientExtensionResults, under any spelling that binds to it.
+func TestFinish_DuplicateClientExtensionResultsCannotHidePRFMember(t *testing.T) {
+	t.Parallel()
+	edits := []struct {
+		name string
+		edit func(*testing.T, []byte) []byte
+	}{
+		{"prf enabled first, original last", func(t *testing.T, r []byte) []byte {
+			return spliceMember(t, r, `"clientExtensionResults":{"prf":{"enabled":true}}`, true)
+		}},
+		{"hmacGetSecret null first, original last", func(t *testing.T, r []byte) []byte {
+			return spliceMember(t, r, `"clientExtensionResults":{"hmacGetSecret":null}`, true)
+		}},
+		{"capitalized name first", func(t *testing.T, r []byte) []byte {
+			return spliceMember(t, r, `"ClientExtensionResults":{"prf":{"results":null}}`, true)
+		}},
+		{"prf first, null last", func(t *testing.T, r []byte) []byte {
+			r = spliceMember(t, r, `"clientExtensionResults":{"prf":{"enabled":true}}`, true)
+			return spliceMember(t, r, `"clientExtensionResults":null`, false)
+		}},
+	}
+	for _, p := range finishPaths {
+		for _, e := range edits {
+			t.Run(p.name+"/"+e.name, func(t *testing.T) {
+				t.Parallel()
+				h := newHarness(t, nil)
+				a := newAuthenticator(t, p.cfg)
+				if p.prepare != nil {
+					p.prepare(t, h, a)
+				}
+				resp, finish := p.answer(t, h, a)
+				requireOnly(t, finish(e.edit(t, resp)), webauthn.ErrInvalidCredentials)
 			})
 		}
 	}

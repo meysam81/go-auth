@@ -14,8 +14,10 @@
 // (strings.EqualFold), the rule encoding/json uses to bind names, and every
 // duplicated name counts. Only the top-level clientExtensionResults member is
 // inspected: key material anywhere else in the response is ignored by
-// go-webauthn and never stored. Such a response is ErrInvalidCredentials, and
-// it consumes the flow, unless it is over 64 KiB, which is refused before the
+// go-webauthn and never stored. A response that holds clientExtensionResults
+// more than once is refused whatever the copies hold, since go-webauthn would
+// read only the last. Such a response is ErrInvalidCredentials, and it
+// consumes the flow, unless it is over 64 KiB, which is refused before the
 // flow is read.
 //
 // No ceremony requests the prf or hmac-secret extension, and every Finish

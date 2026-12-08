@@ -43,8 +43,8 @@ type KeyMaterialCase struct {
 
 // KeyMaterialCases lists the key material the guard must refuse, under every
 // spelling encoding/json binds to the PRF results or the hmac-secret output
-// and in duplicates the decoder merges or overwrites, and the members the
-// guard must pass.
+// and in duplicates the decoder merges or overwrites, every response that
+// repeats clientExtensionResults, and the members the guard must pass.
 var KeyMaterialCases = []KeyMaterialCase{
 	{"prf results", `"clientExtensionResults":{"prf":{"enabled":true,"results":{"first":"` + keyOutput + `"}}}`, true},
 	{"prf in capitals", `"clientExtensionResults":{"PRF":{"results":{"first":"` + keyOutput + `"}}}`, true},
@@ -64,6 +64,8 @@ var KeyMaterialCases = []KeyMaterialCase{
 	{"clientExtensionResults capitalized", `"ClientExtensionResults":{"prf":{"results":{"first":"` + keyOutput + `"}}}`, true},
 	{"clientExtensionResults twice, key material in the last", `"clientExtensionResults":{},"clientExtensionResults":{"prf":{"results":{"first":"` + keyOutput + `"}}}`, true},
 	{"clientExtensionResults twice, key material in the first", `"clientExtensionResults":{"hmacGetSecret":{"output1":"` + keyOutput + `"}},"clientExtensionResults":{}`, true},
+	{"clientExtensionResults twice, both empty", `"clientExtensionResults":{},"clientExtensionResults":{}`, true},
+	{"clientExtensionResults twice, a prf member in the first, null last", `"clientExtensionResults":{"prf":{"enabled":true}},"ClientExtensionResults":null`, true},
 
 	{"prf enabled only", `"clientExtensionResults":{"prf":{"enabled":true}}`, false},
 	{"prf results null", `"clientExtensionResults":{"prf":{"results":null}}`, false},

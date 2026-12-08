@@ -20,6 +20,11 @@ import (
 // top-level clientExtensionResults member is read: go-webauthn reads extension
 // outputs from nowhere else. A prf without results is left to the policy.
 //
+// A response that holds clientExtensionResults more than once is refused
+// whatever the copies hold: go-webauthn keeps only the last copy, so an
+// earlier one would hide its members from the unsolicited-output check, and
+// no client sends two.
+//
 // The response must be exactly one JSON object: bytes the guard cannot read
 // as one are refused too, never answered "no key material". An error names
 // the kind of token it met, never the token, so no response byte reaches a
@@ -27,6 +32,8 @@ import (
 func refuseKeyMaterial(response []byte) error {
 	found, err := carriesKeyMaterial(response)
 	switch {
+	case errors.Is(err, errRepeatedOutputs):
+		return fail(ErrInvalidCredentials, "response repeats clientExtensionResults", nil)
 	case err != nil:
 		return fail(ErrInvalidCredentials, "unreadable response", err)
 	case found:
@@ -35,15 +42,28 @@ func refuseKeyMaterial(response []byte) error {
 	return nil
 }
 
-// carriesKeyMaterial reports whether any member of response named
-// clientExtensionResults holds key material.
+// errRepeatedOutputs is a response holding clientExtensionResults more than
+// once.
+var errRepeatedOutputs = errors.New("clientExtensionResults repeated")
+
+// carriesKeyMaterial reports whether the one member of response named
+// clientExtensionResults holds key material; a second such member is
+// errRepeatedOutputs.
 func carriesKeyMaterial(response []byte) (bool, error) {
 	if !json.Valid(response) {
 		return false, errors.New("not one JSON value")
 	}
+	seen := false
 	return anyMember(response, func(name string, value json.RawMessage) (bool, error) {
-		if !strings.EqualFold(name, "clientExtensionResults") || !isObject(value) {
-			return false, nil // another member, or a value that is not an object
+		switch {
+		case !strings.EqualFold(name, "clientExtensionResults"):
+			return false, nil
+		case seen:
+			return false, errRepeatedOutputs
+		}
+		seen = true
+		if !isObject(value) {
+			return false, nil // null, or a value go-webauthn refuses to decode
 		}
 		return anyMember(value, isKeyMaterial)
 	})
