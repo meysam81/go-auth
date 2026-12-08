@@ -144,6 +144,10 @@ func (rp *RP) FinishRegistration(ctx context.Context, flows store.FlowStore, cre
 	if err != nil {
 		return Credential{}, err
 	}
+	err = refuseKeyMaterial(response)
+	if err != nil {
+		return Credential{}, err
+	}
 	parsed, err := protocol.ParseCredentialCreationResponseBytes(response)
 	if err != nil {
 		return Credential{}, fail(ErrInvalidCredentials, "unreadable registration response", err)

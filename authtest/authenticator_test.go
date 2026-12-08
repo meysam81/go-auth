@@ -768,3 +768,51 @@ func TestAuthenticator_RefusesOptionsWithoutChallenge(t *testing.T) {
 		t.Error("Assert(wrapped options) = nil error, want an error")
 	}
 }
+
+// PRFResults and HMACGetSecret put 32 bytes of key material in the
+// clientExtensionResults of every ceremony, in the shapes go-webauthn decodes;
+// without them neither member is sent.
+func TestAuthenticator_KeyMaterial_ReportedWhenConfigured(t *testing.T) {
+	t.Parallel()
+	creation := []byte(`{"challenge":"AAAAAAAAAAAAAAAAAAAAAA","rp":{"id":"example.test"},"user":{"id":"AQID"}}`)
+	request := []byte(`{"challenge":"AAAAAAAAAAAAAAAAAAAAAA","rpId":"example.test"}`)
+	for _, cfg := range []authtest.AuthenticatorConfig{
+		{},
+		{PRFResults: true},
+		{HMACGetSecret: true},
+		{PRFResults: true, HMACGetSecret: true},
+	} {
+		a := newAuthenticator(t, cfg)
+		reg, err := a.Register(creation, origin)
+		if err != nil {
+			t.Fatalf("%+v: Register: %v", cfg, err)
+		}
+		parsedReg, err := protocol.ParseCredentialCreationResponseBytes(reg)
+		if err != nil {
+			t.Fatalf("%+v: ParseCredentialCreationResponseBytes: %v", cfg, err)
+		}
+		asserted, err := a.Assert(request, origin)
+		if err != nil {
+			t.Fatalf("%+v: Assert: %v", cfg, err)
+		}
+		parsedAssert, err := protocol.ParseCredentialRequestResponseBytes(asserted)
+		if err != nil {
+			t.Fatalf("%+v: ParseCredentialRequestResponseBytes: %v", cfg, err)
+		}
+
+		for ceremony, got := range map[string]protocol.AuthenticationExtensionsClientOutputs{
+			"Register": parsedReg.ClientExtensionResults,
+			"Assert":   parsedAssert.ClientExtensionResults,
+		} {
+			prf := got.PRF != nil && got.PRF.Enabled != nil && *got.PRF.Enabled &&
+				got.PRF.Results != nil && len(got.PRF.Results.First) == 32 && len(got.PRF.Results.Second) == 0
+			if (got.PRF != nil) != cfg.PRFResults || (cfg.PRFResults && !prf) {
+				t.Errorf("%+v: %s prf = %+v, want enabled with a 32-byte first result only when PRFResults is set", cfg, ceremony, got.PRF)
+			}
+			hmac := got.HMACGetSecret != nil && len(got.HMACGetSecret.Output1) == 32 && len(got.HMACGetSecret.Output2) == 0
+			if (got.HMACGetSecret != nil) != cfg.HMACGetSecret || (cfg.HMACGetSecret && !hmac) {
+				t.Errorf("%+v: %s hmacGetSecret = %+v, want a 32-byte output1 only when HMACGetSecret is set", cfg, ceremony, got.HMACGetSecret)
+			}
+		}
+	}
+}
