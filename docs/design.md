@@ -536,6 +536,14 @@ type Result struct {
   because the plaintext exists only during `Verify`; the application writes it
   if it wants to. Failure to write must never deny a user who proved their
   password.
+- **A rehash keeps the salt.** `NewEncoded` reuses the old encoding's salt
+  whenever the target algorithm takes its length (bcrypt and argon2id both take
+  16 bytes). A password's session stamp is a digest of the salt that
+  `Salt(encoded)` reads (§6.13), so such a rehash never changes it. A salt the
+  target cannot take, such as a short imported one, gets a fresh one, and that
+  user's password sessions end once. `Hash` draws a fresh random salt every
+  time, so every newly set password, a reset included, has a new stamp. `Salt`
+  answers an encoding it cannot read with an error, never an empty salt.
 - **Parameter bounds are mandatory.** Cost parameters live inside the stored
   string, so a hostile or corrupted row is an out-of-memory primitive
   (`m=16777216` is 16 GiB per verification). Kratos's bounds apply, each
@@ -977,11 +985,18 @@ this profile.
   fails; after activation, the stamp ends the session at its next request. A
   pending family can be activated only within a minute of its creation.
 - **The stamp** is an opaque string naming the credential state a session was
-  minted under: a kind and a SHA-256 digest of the credential's current verifier
-  (its public key, its password digest), which changes whenever the credential's
-  secret does, so a password reset ends the sessions the old password minted.
-  The application supplies a reader that returns the stamps of every credential
-  of the subject that may prove a session. A WebAuthn credential marked
+  minted under: a kind and a SHA-256 digest that changes whenever the
+  credential's secret does. For a public key it digests the key (a key proof's
+  with its lookup ID, §6.14); for a password, the salt of its encoding
+  (`hash.Salt`, §6.3). Every newly set password gets a fresh random salt, so a
+  password reset ends the sessions the old password minted. A rehash keeps the
+  salt whenever the new algorithm can take it, so it leaves the stamp unchanged
+  and the application may write `NewEncoded` before or after `Mint`. When the
+  salt cannot be kept, the subject's password sessions end once, and an
+  application that writes `NewEncoded` writes it before `Mint` and stamps the
+  new session from it: written after, it ends that session too. The
+  application supplies a reader that returns the stamps of every credential of
+  the subject that may prove a session. A WebAuthn credential marked
   clone-suspected may not (§6.2, check 8), so the reader leaves it out until the
   mark is cleared. `Mint` checks the proving stamp twice and `Verify` checks it
   on every request, so replacing, removing or marking the proving credential
@@ -995,7 +1010,7 @@ this profile.
   error in `Verify` is an infrastructure failure that matches no sentinel,
   answered as a server error. A stamp has a kind as well as a digest so that
   stamps of different kinds of credential never collide: a passkey and a key
-  proof both stamp a public key (a key proof with its lookup ID, §6.14).
+  proof both stamp a public key.
 - **Re-authentication changes the token.** The store has no rotation: `Mint`
   with a family to replace creates a new one, ends the old one when it is the
   subject's own and still live, and returns the new ID with the one it ended.
