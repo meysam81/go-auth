@@ -58,6 +58,19 @@ type AuthenticatorConfig struct {
 	// reported as credProps.rk when the creation options request credProps,
 	// and assertions carry the user handle.
 	Discoverable bool
+
+	// PRFResults makes every ceremony report PRF output, whatever the options
+	// request: clientExtensionResults.prf is {"enabled": true, "results":
+	// {"first": ...}} with 32 fixed bytes, base64url. A client may keep that
+	// output as an encryption key, so it is key material a server must never
+	// receive; the field exists so a relying party can be shown refusing it.
+	PRFResults bool
+
+	// HMACGetSecret makes every ceremony report hmac-secret output, whatever
+	// the options request: clientExtensionResults.hmacGetSecret is
+	// {"output1": ...} with 32 fixed bytes, base64url. Like PRFResults, it
+	// exists so a relying party can be shown refusing key material.
+	HMACGetSecret bool
 }
 
 // Ceremony is what the authenticator is about to sign, in the form a [Tamper]
@@ -316,6 +329,7 @@ func (a *Authenticator) Register(optionsJSON []byte, origin string, t ...Tamper)
 	if opts.Extensions.CredProps && !c.OmitCredProps {
 		resp.ClientExtensionResults.CredProps = &credPropsJSON{RK: a.cfg.Discoverable}
 	}
+	a.reportKeyMaterial(&resp.ClientExtensionResults)
 	out, err := json.Marshal(resp)
 	if err != nil {
 		return nil, fmt.Errorf("authtest: encode registration response: %w", err)
@@ -400,6 +414,7 @@ func (a *Authenticator) Assert(optionsJSON []byte, origin string, t ...Tamper) (
 		},
 		AuthenticatorAttachment: attachment,
 	}
+	a.reportKeyMaterial(&resp.ClientExtensionResults)
 	out, err := json.Marshal(resp)
 	if err != nil {
 		return nil, fmt.Errorf("authtest: encode assertion response: %w", err)
@@ -410,6 +425,20 @@ func (a *Authenticator) Assert(optionsJSON []byte, origin string, t ...Tamper) (
 }
 
 var errNoChallenge = errors.New("authtest: options carry no challenge; pass the publicKey object itself")
+
+// keyMaterial is the output PRFResults and HMACGetSecret report: 32 bytes,
+// fixed because no test needs them secret.
+var keyMaterial = bytes.Repeat([]byte{0x6b}, 32)
+
+// reportKeyMaterial adds to out the key material the configuration reports.
+func (a *Authenticator) reportKeyMaterial(out *clientExtensionResultsJSON) {
+	if a.cfg.PRFResults {
+		out.PRF = &prfOutputsJSON{Enabled: true, Results: prfValuesJSON{First: b64(keyMaterial)}}
+	}
+	if a.cfg.HMACGetSecret {
+		out.HMACGetSecret = &hmacGetSecretJSON{Output1: b64(keyMaterial)}
+	}
+}
 
 // flags returns the configured flags byte, without AT.
 func (a *Authenticator) flags() byte {
@@ -589,9 +618,26 @@ type assertionResponseJSON struct {
 }
 
 type clientExtensionResultsJSON struct {
-	CredProps *credPropsJSON `json:"credProps,omitempty"`
+	CredProps     *credPropsJSON     `json:"credProps,omitempty"`
+	PRF           *prfOutputsJSON    `json:"prf,omitempty"`
+	HMACGetSecret *hmacGetSecretJSON `json:"hmacGetSecret,omitempty"`
 }
 
 type credPropsJSON struct {
 	RK bool `json:"rk"`
+}
+
+// prfOutputsJSON is AuthenticationExtensionsPRFOutputsJSON.
+type prfOutputsJSON struct {
+	Enabled bool          `json:"enabled"`
+	Results prfValuesJSON `json:"results"`
+}
+
+type prfValuesJSON struct {
+	First string `json:"first"`
+}
+
+// hmacGetSecretJSON is the hmac-secret output at authentication.
+type hmacGetSecretJSON struct {
+	Output1 string `json:"output1"`
 }

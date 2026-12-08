@@ -120,6 +120,10 @@ func (rp *RP) FinishSecondFactor(ctx context.Context, flows store.FlowStore, cre
 	if err != nil {
 		return Verified{}, err
 	}
+	err = refuseKeyMaterial(response)
+	if err != nil {
+		return Verified{}, err
+	}
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(response)
 	if err != nil {
 		return Verified{}, fail(ErrInvalidCredentials, "unreadable assertion response", err)

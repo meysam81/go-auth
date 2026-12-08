@@ -1,0 +1,199 @@
+package webauthn_test
+
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+
+	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/webauthn"
+)
+
+// finishPath drives one Finish end to end. prepare, when non-nil, enrolls a's
+// credential for alice; answer begins a flow, has a answer it, and returns the
+// response with a function that finishes that flow with any response.
+type finishPath struct {
+	name    string
+	cfg     authtest.AuthenticatorConfig
+	prepare func(t *testing.T, h *harness, a *authtest.Authenticator)
+	answer  func(t *testing.T, h *harness, a *authtest.Authenticator) ([]byte, func([]byte) error)
+}
+
+var finishPaths = []finishPath{
+	{
+		name: "FinishRegistration",
+		cfg:  authtest.AuthenticatorConfig{UserVerified: true, Discoverable: true},
+		answer: func(t *testing.T, h *harness, a *authtest.Authenticator) ([]byte, func([]byte) error) {
+			b := h.begin(t, alice, passkey)
+			return respond(t, a, b), func(r []byte) error {
+				_, err := h.finish(t, expectFor(alice, b), r)
+				return err
+			}
+		},
+	},
+	{
+		name: "FinishPasskey",
+		cfg:  authtest.AuthenticatorConfig{UserVerified: true, Discoverable: true},
+		prepare: func(t *testing.T, h *harness, a *authtest.Authenticator) {
+			h.enrollWithoutKeyMaterial(t, a, passkey)
+		},
+		answer: func(t *testing.T, h *harness, a *authtest.Authenticator) ([]byte, func([]byte) error) {
+			b := h.beginPasskey(t, signIn)
+			return assertion(t, a, b), func(r []byte) error {
+				_, err := h.finishPasskey(t, signInExpect(b), r)
+				return err
+			}
+		},
+	},
+	{
+		name: "FinishSecondFactor",
+		cfg:  authtest.AuthenticatorConfig{UserVerified: true},
+		prepare: func(t *testing.T, h *harness, a *authtest.Authenticator) {
+			h.enrollWithoutKeyMaterial(t, a, securityKey)
+		},
+		answer: func(t *testing.T, h *harness, a *authtest.Authenticator) ([]byte, func([]byte) error) {
+			b := h.beginSecondFactor(t, alice, stepUp)
+			return assertion(t, a, b), func(r []byte) error {
+				_, err := h.finishSecondFactor(t, stepUpExpect(alice, b), r)
+				return err
+			}
+		},
+	},
+}
+
+// keyMaterialOutputs are the two kinds of key material an authenticator
+// reports.
+var keyMaterialOutputs = []struct {
+	name string
+	set  func(*authtest.AuthenticatorConfig)
+}{
+	{"prf results", func(c *authtest.AuthenticatorConfig) { c.PRFResults = true }},
+	{"hmac-secret output", func(c *authtest.AuthenticatorConfig) { c.HMACGetSecret = true }},
+}
+
+// withoutKeyMaterial removes the prf and hmacGetSecret outputs from resp's
+// clientExtensionResults, as a client must before it posts a response.
+func withoutKeyMaterial(t *testing.T, resp []byte) []byte {
+	t.Helper()
+	return editJSON(t, resp, func(top map[string]json.RawMessage) {
+		var outputs map[string]json.RawMessage
+		if err := json.Unmarshal(top["clientExtensionResults"], &outputs); err != nil {
+			t.Fatalf("decode clientExtensionResults: %v", err)
+		}
+		delete(outputs, "prf")
+		delete(outputs, "hmacGetSecret")
+		b, err := json.Marshal(outputs)
+		if err != nil {
+			t.Fatalf("encode clientExtensionResults: %v", err)
+		}
+		top["clientExtensionResults"] = b
+	})
+}
+
+// enrollWithoutKeyMaterial registers a's credential for alice with opts,
+// removing from the response the key material a reports.
+func (h *harness) enrollWithoutKeyMaterial(t *testing.T, a *authtest.Authenticator, opts webauthn.RegistrationOptions) {
+	t.Helper()
+	b := h.begin(t, alice, opts)
+	if _, err := h.finish(t, expectFor(alice, b), withoutKeyMaterial(t, respond(t, a, b))); err != nil {
+		t.Fatalf("FinishRegistration: %v", err)
+	}
+}
+
+// runKeyMaterialPaths runs every Finish with each kind of key material, and
+// without any, against a relying party that configure, when non-nil, changes.
+// A response carrying key material is ErrInvalidCredentials and changes no
+// credential; its refusal consumes the flow, so the same response without the
+// key material is refused too. A response without key material succeeds.
+func runKeyMaterialPaths(t *testing.T, configure func(*webauthn.RP)) {
+	t.Helper()
+	setup := func(t *testing.T, p finishPath, cfg authtest.AuthenticatorConfig) (*harness, *authtest.Authenticator) {
+		t.Helper()
+		h := newHarness(t, nil)
+		if configure != nil {
+			configure(h.rp)
+		}
+		a := newAuthenticator(t, cfg)
+		if p.prepare != nil {
+			p.prepare(t, h, a)
+		}
+		return h, a
+	}
+	for _, p := range finishPaths {
+		for _, out := range keyMaterialOutputs {
+			t.Run(p.name+"/"+out.name, func(t *testing.T) {
+				t.Parallel()
+				cfg := p.cfg
+				out.set(&cfg)
+				h, a := setup(t, p, cfg)
+				before := h.list(t, alice)
+				resp, finish := p.answer(t, h, a)
+
+				requireOnly(t, finish(resp), webauthn.ErrInvalidCredentials)
+				requireOnly(t, finish(withoutKeyMaterial(t, resp)), webauthn.ErrInvalidCredentials)
+				if after := h.list(t, alice); !reflect.DeepEqual(after, before) {
+					t.Fatalf("a refused response changed alice's credentials:\n got %+v\nwant %+v", after, before)
+				}
+			})
+		}
+		t.Run(p.name+"/no key material", func(t *testing.T) {
+			t.Parallel()
+			h, a := setup(t, p, p.cfg)
+			resp, finish := p.answer(t, h, a)
+			if err := finish(resp); err != nil {
+				t.Fatalf("a response without key material was refused: %v", err)
+			}
+		})
+	}
+}
+
+// Under the package's own configuration, every Finish refuses a response
+// carrying PRF results or hmac-secret output.
+func TestFinish_KeyMaterialRefused(t *testing.T) {
+	t.Parallel()
+	runKeyMaterialPaths(t, nil)
+}
+
+// WebAuthn Level 3 advises a client that keeps PRF output for keys of its own
+// to omit the prf results from a PublicKeyCredential it sends to a server, and
+// notes that toJSON() includes them. This package makes that a rule: PRF
+// results and hmac-secret output are key material the server must never
+// receive. go-webauthn refuses them only as unsolicited outputs, and only
+// under its default policy; under the policy that ignores unsolicited outputs
+// the guard alone refuses them, so this test fails when the guard is removed
+// from any Finish.
+func TestFinish_PRFOutputRefusedEvenWhenPolicyIgnoresUnsolicitedOutput(t *testing.T) {
+	t.Parallel()
+	runKeyMaterialPaths(t, webauthn.IgnoreUnsolicitedOutputs)
+}
+
+// Every spelling of key material that encoding/json binds to the PRF results
+// or the hmac-secret output, and every duplicate it merges or overwrites, is
+// refused even under the policy that ignores unsolicited outputs; the members
+// the guard passes are left to that policy, which accepts them.
+func TestFinishPasskey_KeyMaterialUnderAnySpellingRefused(t *testing.T) {
+	t.Parallel()
+	for _, c := range webauthn.KeyMaterialCases {
+		t.Run(c.Name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, nil)
+			webauthn.IgnoreUnsolicitedOutputs(h.rp)
+			a := passkeyAuthenticator(t)
+			h.enroll(t, a, alice)
+			b := h.beginPasskey(t, signIn)
+			resp, err := webauthn.WithExtensionResults(assertion(t, a, b), c.Member)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = h.finishPasskey(t, signInExpect(b), resp)
+			if c.Refused {
+				h.requireSignInRefused(t, err, webauthn.ErrInvalidCredentials, alice)
+				return
+			}
+			if err != nil {
+				t.Fatalf("a response the guard passes was refused under the ignore policy: %v", err)
+			}
+		})
+	}
+}
