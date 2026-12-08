@@ -125,6 +125,16 @@ func TestTakeFlow_StoreFaults(t *testing.T) {
 		{"register flow names no subject", func(p *flowPayload) { p.Subject = "" }},
 		{"session user ID differs from the handle", func(p *flowPayload) { p.Session.UserID = []byte{9} }},
 		{"handle differs from the session user ID", func(p *flowPayload) { p.Handle = nil }},
+		{"session requested prf", func(p *flowPayload) { p.Session.Extensions.Requested = append(p.Session.Extensions.Requested, "prf") }},
+		{"session requested hmacCreateSecret", func(p *flowPayload) {
+			p.Session.Extensions.Requested = append(p.Session.Extensions.Requested, "hmacCreateSecret")
+		}},
+		{"session requested hmacGetSecret", func(p *flowPayload) {
+			p.Session.Extensions.Requested = append(p.Session.Extensions.Requested, "hmacGetSecret")
+		}},
+		{"session requested an extension the package never requests", func(p *flowPayload) {
+			p.Session.Extensions.Requested = []string{"PRF"}
+		}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

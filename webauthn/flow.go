@@ -119,8 +119,10 @@ func (rp *RP) takeFlow(ctx context.Context, flows store.FlowStore, e Expect, kin
 // the user handle their session was begun for, a second-factor session lists
 // the credentials it offered, a passkey flow names no subject and requires
 // user verification, the session is for this RP ID and bound to no single
-// origin, its algorithms are configured ones, and the two user-verification
-// records agree.
+// origin, its algorithms are configured ones, the two user-verification
+// records agree, and it requested no extension but credProps. A session that
+// claims more, such as prf or hmac-secret, would let go-webauthn accept that
+// extension's output as solicited.
 func (rp *RP) payloadFault(p *flowPayload, kind string) string {
 	s := &p.Session
 	switch {
@@ -144,6 +146,11 @@ func (rp *RP) payloadFault(p *flowPayload, kind string) string {
 	for _, cp := range s.CredParams {
 		if !slices.Contains(rp.algorithms, int(cp.Algorithm)) {
 			return fmt.Sprintf("session algorithm %d is not configured", cp.Algorithm)
+		}
+	}
+	for _, x := range s.Extensions.Requested {
+		if x != protocol.ExtensionCredProps {
+			return "session requested an extension the package never requests"
 		}
 	}
 	return ""

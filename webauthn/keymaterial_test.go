@@ -2,12 +2,15 @@ package webauthn_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"maps"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
 
@@ -345,5 +348,60 @@ func TestFinishRegistration_HMACCreateSecretMustBeDeleted(t *testing.T) {
 			}
 			requireOnly(t, err, c.want)
 		})
+	}
+}
+
+// requestingFlows rewrites every flow it hands out so its session claims the
+// prf and hmac-secret extensions were requested, as a store an attacker can
+// write would.
+type requestingFlows struct{ store.FlowStore }
+
+func (s requestingFlows) Take(ctx context.Context, id string) (store.Flow, error) {
+	f, err := s.FlowStore.Take(ctx, id)
+	if err != nil {
+		return f, err
+	}
+	var payload, session map[string]json.RawMessage
+	err = json.Unmarshal(f.Payload, &payload)
+	if err == nil {
+		err = json.Unmarshal(payload["session"], &session)
+	}
+	if err != nil {
+		return f, err
+	}
+	session["extensions"] = json.RawMessage(`{"requested":["credProps","prf","hmacGetSecret"]}`)
+	if payload["session"], err = json.Marshal(session); err != nil {
+		return f, err
+	}
+	f.Payload, err = json.Marshal(payload)
+	return f, err
+}
+
+// No ceremony requests the prf or hmac-secret extension, so a flow whose
+// session claims one was requested is a store fault: it must never let a prf
+// member through go-webauthn's unsolicited-output check.
+func TestFinish_StoreSuppliedRequestedExtensionsCannotAdmitPRFMember(t *testing.T) {
+	t.Parallel()
+	for _, p := range finishPaths {
+		for _, prf := range []string{`{"enabled":true}`, `{"enabled":true,"results":{"first":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"}}`} {
+			t.Run(p.name+"/"+prf, func(t *testing.T) {
+				t.Parallel()
+				h := newHarness(t, nil)
+				a := newAuthenticator(t, p.cfg)
+				if p.prepare != nil {
+					p.prepare(t, h, a)
+				}
+				h.flows.FlowStore = requestingFlows{h.flows.FlowStore}
+				resp, finish := p.answer(t, h, a)
+				resp = editOutputs(t, resp, func(outputs map[string]json.RawMessage) {
+					outputs["prf"] = json.RawMessage(prf)
+				})
+				err := finish(resp)
+				requireOnly(t, err, webauthn.ErrInvalidCredentials)
+				if !strings.Contains(err.Error(), "store fault") {
+					t.Fatalf("err = %v, want a store fault", err)
+				}
+			})
+		}
 	}
 }
