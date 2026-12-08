@@ -122,7 +122,9 @@ The alpha.4 slice ships ahead of the remaining G2 and G3 work: the `webauthn`
 key-material guard (§6.2), `keyring` (§6.12), `audit` (§6.8), `attempt` (§6.6),
 the cookie writer, origin guards and client address of `httpmw` (§6.9), the
 single-cookie profile of `session` (§6.13) and `keyproof` (§6.14). It adds API
-and changes none (decision 17). The breaking batch waits for later, declared
+and changes none, except that every `Finish` now refuses PRF or hmac-secret
+output that alpha.3 accepted (§6.2) and `amr.Standard()` no longer classifies
+`swk` (§6.1; decision 17). The breaking batch waits for later, declared
 with `!` when it ships: `store.FlowStore` taking `now`, the `authtest` split
 (one sub-package per suite, §4.2) and a required logger in `webauthn` (§6.8).
 
@@ -210,7 +212,9 @@ rest it must trust.
    `Finish` fails, so neither may ride a transaction the application rolls back
    on failure: the flow `Take` (pass a `FlowStore` outside it, or a rolled-back
    failure leaves the flow reusable) and `MarkCloneSuspected` (commit it, or give
-   it a store of its own, before rolling back, or the clone is forgotten).
+   it a store of its own, before rolling back, or the clone is forgotten). The
+   same holds for the revoke a `session` `Verify` writes when it finds a
+   session's stamp gone (§6.13).
 2. **Every invariant that needs atomicity is one named store method, and the
    library calls it itself.** Its contract states the SQL shape and the
    concurrency guarantee, and a conformance suite races it. G1's:
@@ -218,16 +222,21 @@ rest it must trust.
    subject), `CredentialStore.RecordAssertion` (conditional on the stored
    counter), `HandleStore.Ensure` (create-if-absent). The alpha.4 slice's:
    `attempt`'s `Counter.Hit` (one upsert), `session`'s `Create` (an insert
-   conditional on no tombstone), `Activate` (a compare-and-set on the pending
-   state), `Revoke`, `RevokeSubject` and the optional `PurgeSubject`, and
-   `keyproof`'s `KeyStore.Insert` (lookup ID unique across every subject) and
+   behind an upsert of the subject's row that re-checks its tombstone),
+   `Activate` (a compare-and-set on the pending state), `Revoke`,
+   `RevokeSubject` and the optional `PurgeSubject`, and `keyproof`'s
+   `KeyStore.Insert` (lookup ID unique across every subject) and
    `KeyStore.Replace` (a compare-and-set on the old key).
 3. **A field the library needs is never answered by its zero value.** A loaded
    credential with an empty ID, public key or RP ID, a zero `CreatedAt`, or a
    `Version` that is zero or above the current one is a store fault (fail
    closed). A `Begin` returns it as an infrastructure failure that matches no
    sentinel; a `Finish` refuses the ceremony with `ErrInvalidCredentials`.
-   Booleans cannot be checked this way, which is what rule 4 is for.
+   Booleans cannot be checked this way, which is what rule 4 is for. The slice's
+   stores follow the same rule: an attempt count below one hit or a window that
+   closes at or before `now` (§6.6), a session record that breaks its contract
+   (§6.13) and a stored key of small order (§6.14) are store faults, each
+   answered as its section states.
 4. **The conformance suite round-trips every exported field.** `authtest` fills
    each exported field of every stored struct with a distinct non-zero value by
    reflection and requires deep equality on the way back, so a field added in a
@@ -244,11 +253,11 @@ rest it must trust.
    until its `ExpiresAt`, not at it (`expires_at > now`); the suites cannot test
    that instant without a clock the `FlowStore` interface lacks, so the rule
    stands on the contract text.
-8. **A new store never reads a clock.** Every method of a store the alpha.4
-   slice adds that compares or writes a time takes the instant from its
-   caller, as a `now` argument or inside the record it writes, so its suite can
-   test every boundary instant exactly. `store.FlowStore` gains a `now`
-   argument in the breaking batch (§2).
+8. **New store methods take `now`, as an argument or as the times inside the
+   record they write; a store never reads a clock.** This holds for every store
+   the alpha.4 slice adds, so its suite can test every boundary instant
+   exactly. `store.FlowStore` gains a `now` argument in the breaking batch
+   (§2).
 9. **Suites for new stores live in `authtest/<pkg>test` sub-packages**
    (`attempttest`, `sessiontest`, `keyprooftest`). Each imports the package it
    tests, a shared internal helper and, where its types need them, `store` and
@@ -287,7 +296,9 @@ same cost (§6.14); `session` answers every refused `Verify` with
 a WebAuthn credential ID (§6.2, check 4), `store.ErrDuplicate` from a
 `keyproof` registration or replacement means the new lookup ID is already held
 and nothing else, and a replacement then keeps the old key; the application
-must not resolve it by re-binding.
+must not resolve it by re-binding. Only a lookup ID derived from at least 128
+bits of secret randomness keeps that answer from telling a stranger anything
+(§6.14).
 
 **F-29 is closed by construction.** v2 has no identifier-first passkey sign-in:
 `BeginPasskey` takes no identifier and answers everyone identically, and
@@ -332,10 +343,10 @@ The library issues or interprets `pwd`, `otp`, `hwk` (a WebAuthn assertion from 
 credential that is not backup-eligible), `swk` (backup-eligible) and `mfa` (the
 assertion itself verified the user). A `Policy` maps each method to a `Factor`
 (class `Knowledge`, `Possession` or `Federated`, and whether it is
-phishing-resistant); `Standard()` classifies the RFC values and the application
-extends a copy with its own (a recovery code, an emailed code, a federated
-login). `Satisfies(methods, requirement)` answers `AnyFactor`, `MultiFactor` or
-`PhishingResistant`.
+phishing-resistant); `Standard()` classifies `pwd`, `otp` and `hwk`, and the
+application extends a copy with its own (`swk`, a recovery code, an emailed
+code, a federated login). `Satisfies(methods, requirement)` answers
+`AnyFactor`, `MultiFactor` or `PhishingResistant`.
 
 - A method absent from the policy counts for nothing, and so does an undefined
   requirement: unknown is never a pass.
@@ -344,19 +355,23 @@ login). `Satisfies(methods, requirement)` answers `AnyFactor`, `MultiFactor` or
   plus a federated login proves nothing about a device the user holds. Whether a
   federated login alone vouches for more is the application's call, outside
   `Satisfies`.
-- `mfa` counts only beside `hwk` or `swk` from the same assertion: `{swk, mfa}`
-  is multi-factor (a user-verifying authenticator is a multi-factor
-  cryptographic authenticator in NIST SP 800-63B-4); `{mfa}` alone is nothing.
+- `mfa` counts only beside `hwk` or `swk` from the same assertion, and only
+  when that method is classified `Possession`: `{hwk, mfa}` is multi-factor (a
+  user-verifying authenticator is a multi-factor cryptographic authenticator in
+  NIST SP 800-63B-4), and so is `{swk, mfa}` under a policy that classifies
+  `swk`; `{mfa}` alone is nothing.
 - `hwk` versus `swk` comes from the backup-eligibility flag the authenticator
   asserts. Neither says the key is hardware the verifier checked, so `amr` claims
   no AAL3; an attestation policy (later) can.
-- `keyproof` issues `swk` too, for a client-held software key (§6.14).
-  `Standard()` classifies `swk` as phishing-resistant, which holds for a
-  WebAuthn assertion, bound by the browser to the origin, and not for a key
-  derived from a secret the user types: a phishing page can collect the secret
-  and derive the same key. An application that accepts key proofs must not
-  read `swk` alone as proof of phishing resistance. This is a known limit;
-  `Standard()` is unchanged in this release.
+- **`swk` is outside `Standard()`.** A synced passkey and a key proof (§6.14)
+  are both `swk`, and a key the client derives from a secret the user types is
+  knowledge, not possession, and not phishing-resistant: a phishing page can
+  collect the secret and derive the same key. Classed as `Possession`, `swk`
+  would make a password plus such a key two factors. So `swk` counts toward no
+  factor until the application classifies it, knowing where its `swk` comes
+  from (fail closed). An application whose only `swk` is a WebAuthn assertion
+  can classify it as a phishing-resistant `Possession` method, as `Standard()`
+  did before this release.
 - Freshness is a separate question from strength: `Fresh(authTime, within, now)`
   answers "recent enough for a settings change". Kratos once conflated the two
   and it was a reported vulnerability.
@@ -473,9 +488,11 @@ results (a `prf` object whose `results` member is anything but `null`, `{}`
 included) or `hmacGetSecret` output (a member of that name that is anything but
 `null`): that is key material the authenticator derived for the client, which a
 server must never receive. The names `clientExtensionResults`, `prf`, `results`
-and `hmacGetSecret` are compared case-insensitively after JSON unescaping, and
-every member of a duplicated name is examined, so no spelling a decoder might
-accept passes; a response the check cannot read is refused, never passed.
+and `hmacGetSecret` are compared after JSON unescaping under Unicode simple
+case folding (`strings.EqualFold`), the folding `encoding/json` applies to
+member names, so `ſ` (U+017F) matches `s`; every member of a duplicated name is
+examined, so no spelling a decoder might accept passes; a response the check
+cannot read is refused, never passed.
 `prf.enabled` alone, and a `prf` whose `results` is `null`, are left to the
 configured policy. The check runs right after the flow is taken and checked
 (check 1), before go-webauthn parses the response, so a refused response has
@@ -604,21 +621,31 @@ closes.
   the start of the next can reach twice the limit. `Count.Exceeds(limit)` is
   true only above the limit, so a limit of five lets five attempts through in a
   window.
+- **Limits and faults.** The library takes the limit and the window at
+  construction, passes that window to every `Hit`, and refuses a window of zero
+  or less and a limit below one. A `Hit` answered with fewer than one hit, or
+  any answer naming an open window that closes at or before `now`, is a store
+  fault: an infrastructure failure, never a pass.
 - **When to hit.** A flow that spends its budget on every attempt hits before
   it validates, in its own transaction, so a rollback cannot undo the hit. A
   flow that counts only failures reads the budget first with `Peek`, which
-  spends nothing, and hits after a failure; attempts already in flight when the
-  budget runs out each pass their `Peek`, so that pattern holds a window to the
-  limit plus the attempts in flight. `Peek` is an optional capability, a
-  separate `Peeker` interface (§4.2 rule 5); a window closed at `now` reads as
-  none.
+  spends nothing, and hits after a failure; attempts in flight when the budget
+  runs out each pass their `Peek`, so only concurrency bounds the overrun. Never
+  gate a guessable secret (a password, a code) on `Peek`. `Peek` is an optional
+  capability, a separate `Peeker` interface (§4.2 rule 5); a window closed at
+  `now` reads as none.
+- **Reset** forgets a key. Reset only a key that names the account that just
+  succeeded, never one shared with others (an address network): an attacker
+  who signs in to an account of their own would otherwise refill the budget
+  they spend against someone else's.
 - **Keys hold no identifier.** `Key` builds a budget key from a MAC under the
   application's key ring (§6.12) over a purpose and the parts it is keyed on
   (an identifier, an address network from `httpmw`), each part framed by its
   length so that `("a", "bc")` and `("ab", "c")` differ. The store holds only
   that digest, so a leaked table names no account and no address. Rotating the
-  ring's active key changes every key and so resets every budget once. Keys
-  compare as bytes and are at most 256 bytes.
+  ring's active key changes every key and so resets every budget once, and
+  doubles each budget while the promotion rolls out. Keys compare as bytes and
+  are at most 256 bytes.
 - **Fail closed.** A counter error is an infrastructure failure, never
   "unthrottled": the caller answers it as a server error and lets nothing
   through. No in-memory counter ships for production: a count per process
@@ -641,15 +668,17 @@ The event vocabulary, a `Logger` interface, the explicit `Discard` and a
 `log/slog` adapter. Events are emitted **from the primitives**; there are no
 wrappers (F-22, F-34).
 
-- **The logger is required.** Every constructor that emits takes a `Logger`
-  and refuses nil; an application that wants no events passes `audit.Discard`,
-  by name. A nil-tolerant logger would let optional wiring decide whether
-  security events exist (§1), and a silent default is the blinded observability
-  of F-22 and F-34. In the alpha.4 slice that covers `session`, `keyproof` and
-  the `httpmw` origin guards. `webauthn` gains its required logger in the
-  breaking batch (§2): a new required argument is an incompatible change. The
-  logger is a constructor argument, never a method on a published interface
-  (§4.2 rule 5).
+- **The logger is required.** Every constructor that emits takes a `Logger` and
+  refuses a nil one, whether a nil interface or a typed nil pointer; an
+  application that wants no events passes `audit.Discard`, by name. A `Logger`
+  returns an error, and an error fails the call that emitted the event, as an
+  infrastructure failure, so an event is never silently lost. A nil-tolerant
+  logger would let optional wiring decide whether security events exist (§1),
+  and a silent default is the blinded observability of F-22 and F-34. In the
+  alpha.4 slice that covers `session`, `keyproof` and the `httpmw` origin
+  guards. `webauthn` gains its required logger in the breaking batch (§2): a new
+  required argument is an incompatible change. The logger is a constructor
+  argument, never a method on a published interface (§4.2 rule 5).
 - **Who supplies what.** A primitive emits what only it knows (method, subject
   ID, credential ID, outcome) with the caller's `ctx`. Request facts (IP
   address, user agent, request ID) are put on `ctx` by the application's own
@@ -701,8 +730,9 @@ Helpers around the application's own handlers; it serves no ceremony (decision
   constructor: a name of its own that must not start with `__` (browsers
   reserve the prefixes for `Secure` cookies), `HttpOnly`, `Path=/`, no `Domain`
   and no `Secure`. Its writer refuses to write unless the request's host is
-  `localhost`, `127.0.0.1` or `[::1]`, so a development profile deployed by
-  mistake sets no session cookie at all rather than one without `Secure`.
+  `localhost`, `127.0.0.1` or `[::1]`. That check has a limit: behind a reverse
+  proxy on the same host the request's host is loopback, so the development
+  profile must never serve production traffic.
 - **Origin guards.** Both check only unsafe methods (anything but `GET`, `HEAD`
   and `OPTIONS`), so no state change may sit on a safe method. Both answer a
   refusal through the application's own refusal handler and emit
@@ -734,9 +764,10 @@ Helpers around the application's own handlers; it serves no ceremony (decision
   unparsable result, including a trusted peer that sent no header, is an error,
   never an empty address. An IPv4-mapped IPv6 address is unmapped and a zone is
   stripped, so one client has one spelling. `Network` buckets an address for
-  budgets (§6.6): a /32 for IPv4 and a /64 for IPv6, because a host picks any
-  address in its /64 at will, and a budget per IPv6 address would be a fresh
-  budget per attempt.
+  budgets (§6.6): its /32 for IPv4; for IPv6 both its /64 and its /48, and an
+  attempt from an IPv6 address spends both budgets, each with the same limit. A
+  host picks any address in its /64 at will, and a free tunnel can route a whole
+  /48, so a budget per address or per /64 would be a fresh budget per attempt.
 
 **Credential extraction (G3).** With `jwtx`, `httpmw` gains cookie and
 bearer-header extractors that verify a credential with `jwtx` or `session` and
@@ -847,10 +878,12 @@ value the slice makes, each use under a subkey of its own.
   subkey and a random 192-bit nonce, which makes a repeat negligible. The
   purpose, the key ID and the caller's associated data (the owner of the value)
   are framed into the authenticated data, each behind its 4-byte big-endian
-  length. The output is a version byte (1), the nonce and the ciphertext. `Open`
-  reverses it, and every failure (an unknown key ID, a short input, another
-  version, purpose, owner or key, a flipped bit) is the one sentinel `ErrOpen`,
-  which tells the caller nothing about which part failed.
+  length. `Seal` returns the active key's ID, which the application stores
+  beside the value; the output stays a version byte (1), the nonce and the
+  ciphertext. `Open` takes that ID back and reverses the seal, and every
+  failure (an unknown key ID, a short input, another version, purpose, owner or
+  key, a flipped bit) is the one sentinel `ErrOpen`, which tells the caller
+  nothing about which part failed.
 - **Rotation is two-phase.** Ship the new key as `VerifyOnly` to every instance,
   then promote it to `Active` and demote the old one to `VerifyOnly`; drop the
   old key once nothing made under it is still needed. Promoting first would let
@@ -873,11 +906,14 @@ this profile.
 - **Tokens.** The token is 32 random bytes, written as unpadded base64url. The
   store keeps only its keyed digest, `keyring`'s MAC under the purpose
   `session.token`, with the ID of the key that made it, so read access to the
-  session table yields nothing to replay (§1.3, adversary 3). `Verify` refuses
-  a value that is not exactly 43 base64url characters before any store call,
-  computes the MAC under every key of the ring and looks each up, and accepts a
-  row only when its digest and key ID equal the candidate's, compared in
-  constant time: a store that answers with another row is refused.
+  session table yields nothing to replay (§1.3, adversary 3). `Verify` decodes
+  the value with `base64.RawURLEncoding.Strict()`, which refuses nonzero
+  trailing bits, so one token has one spelling, and refuses anything but 43
+  characters decoding to 32 bytes before any store call. The MAC covers the 32
+  decoded bytes. `Verify` computes it under every key of the ring and looks
+  each up, and accepts a row only when its digest and key ID equal the
+  candidate's, compared in constant time: a store that answers with another row
+  is refused.
 - **The store.** The core is six methods, each one atomic unit whose doc states
   its SQL shape: `Create` (a pending family; family ID and digest unique),
   `Activate` (pending to active, once, before the pending deadline), `Get` (by
@@ -922,16 +958,21 @@ this profile.
   fails; after activation, the stamp ends the session at its next request. A
   pending family can be activated only within a minute of its creation.
 - **The stamp** is an opaque string naming the credential state a session was
-  minted under: a kind and a SHA-256 digest of the credential's identity. The
-  application supplies a reader that returns the stamps of every credential of
-  the subject that may prove a session. `Mint` checks the proving stamp twice
+  minted under: a kind and a SHA-256 digest of the credential's current verifier
+  (its public key, its password digest), which changes whenever the credential's
+  secret does, so a password reset ends the sessions the old password minted.
+  The application supplies a reader that returns the stamps of every credential
+  of the subject that may prove a session. `Mint` checks the proving stamp twice
   and `Verify` checks it on every request, so replacing or removing the proving
   credential ends its sessions at their next request, while the library still
-  owns no list of credentials (decision 20). An empty list refuses; a reader
+  owns no list of credentials (decision 20). A `Verify` that finds its stamp
+  gone revokes the family, on a store the application does not roll back (as for
+  a flow's `Take`, §4.2 rule 1), so a session refused while its stamp was gone
+  stays ended if the credential comes back. An empty list refuses; a reader
   error in `Verify` is an infrastructure failure that matches no sentinel,
-  answered as a server error. A stamp has a kind as well as an identity because
-  the method set cannot tell credentials apart: a synced passkey and a key
-  derived from a typed secret are both `swk`.
+  answered as a server error. A stamp has a kind as well as a digest because the
+  method set cannot tell credentials apart: a synced passkey and a key derived
+  from a typed secret are both `swk`.
 - **Re-authentication changes the token.** The store has no rotation: `Mint`
   with a family to replace ends that family, creates a new one and returns both
   IDs. A token is never re-keyed in place, so a sign-in always yields a token
@@ -942,12 +983,14 @@ this profile.
   end someone else's session.
 - **Erasure.** A purge writes a tombstone for the subject and deletes its
   families in one transaction, and `Create` checks the tombstone in its own
-  insert, so a later `Mint` for that subject is refused and one racing the
-  purge cannot leave a live family behind. On a database whose read committed
-  isolation lets the two interleave, the purge locks the subject's row or runs
-  serializable. The tombstone keeps the pseudonymous subject ID. Deleting
-  expired and revoked rows is the application's housekeeping; the library
-  deletes nothing.
+  insert, so a later `Mint` for that subject is refused and one racing the purge
+  cannot leave a live family behind. The SQL shape: `PurgeSubject` and `Create`
+  both first upsert one row per subject; a purge sets its tombstone there, and
+  `Create`'s upsert is `ON CONFLICT DO UPDATE ... WHERE NOT tombstoned`, which
+  waits on the purge's row lock and re-checks once it commits. Alternatively
+  both run SERIALIZABLE. SQLite serialises writers, so there the race cannot
+  occur. The tombstone keeps the pseudonymous subject ID. Deleting expired and
+  revoked rows is the application's housekeeping; the library deletes nothing.
 - **Errors.** Every refused `Verify` is `ErrInvalidSession`, whatever the cause
   (malformed, unknown, not active, expired, idle, stamp no longer current, a
   record that breaks the store contract); a refused `Mint` is `ErrRefused`. The
@@ -965,15 +1008,21 @@ public key.
   `^[a-z][a-z0-9._-]{0,31}$`. The origin is the one web origin the verifier
   is configured with, validated like a WebAuthn origin (§6.2) and written
   exactly as a browser's `location.origin` writes it (no default port), so
-  client and server build the same bytes.
-  Neither can hold the separator byte, and the challenge has a fixed length at
-  the end, so the message reads one way: a signature for one purpose or origin
-  is never one for another.
+  client and server build the same bytes. Neither can hold the separator byte,
+  and the challenge has a fixed length at the end, so the message reads one
+  way: a signature for one purpose or origin is never one for another.
 - **Challenges** are 32 random bytes held in `store.FlowStore`, single use, for
   five minutes (usable until then, not at it), bound to their purpose and,
   optionally, to a subject. Issuing one takes no lookup ID, so it answers
   alike whether or not any key exists; it writes a flow, so the application
   rate-limits it.
+- **Every finish takes the caller's `Expect`**, as `webauthn` does: the purpose
+  always, and the subject for a step-up, a registration and a replacement. A
+  flow whose purpose or subject differs from it is refused, and so is an unbound
+  flow where a subject is expected, so a flow begun anonymously or for someone
+  else can neither add a key to a subject nor satisfy that subject's step-up. A
+  registration adds the key to the expected subject; a replacement replaces a
+  key of the expected subject.
 - **Registration and replacement need proof of possession:** a signature by the
   new key over the message for the flow's challenge. A public key of small
   order is refused before the signature is checked, because the standard
@@ -991,21 +1040,34 @@ public key.
   it, then runs exactly one Ed25519 verification: against the stored key or,
   for an unknown lookup ID, against a decoy key generated once per process. An
   unknown key and a wrong signature are therefore the same sentinel at the same
-  cost, and log the same reason. When the flow names a subject (a step-up), the
-  key's subject must match, checked after the verification.
+  cost, and log the same reason. A stored key of small order is a store fault
+  and refused; the check runs on the decoy path too, so it costs the same
+  either way. For a step-up, the key's subject must equal the expected one,
+  checked after the verification.
+- **Keys.** A key belongs to exactly one subject; a subject may hold several
+  keys, and the application decides how many. The message's purpose names the
+  ceremony, not the key: any key of a subject signs any purpose. An application
+  with keys of different kinds keeps them in different stores.
 - **Replacement** is a compare-and-set on the old key: the store swaps keys only
-  while the subject's stored key is still the one the caller read, so of two
-  concurrent replacements one applies and the stale one is refused. A new key
-  equal to the old one is refused. Replacement does not authenticate the
-  caller: the application requires a fresh sign-in first.
+  while the row still holds that subject and that old key, so of two concurrent
+  replacements one applies and the stale one is refused. A new key equal to the
+  old one is refused. Replacement does not authenticate the caller: the
+  application requires a fresh sign-in first.
 - **Lookup IDs** are 16 to 64 bytes, unique across subjects; a registration
   or replacement whose new ID is held fails with `store.ErrDuplicate` and
-  changes nothing (§5).
-- **Method and stamp.** A sign-in yields the method `swk`, which does not on its
-  own prove phishing resistance here (§6.1). `Stamp` names a key the way
-  `session` stamps a credential, with the kind `keyproof` over the public key,
-  so replacing a key ends the sessions it minted at their next request;
-  `keyproof` does not import `session`.
+  changes nothing (§5). The client supplies the lookup ID, because a new device
+  that holds only its secret must compute it to find the account. The client
+  must derive the lookup ID and the key from at least 128 bits of secret
+  randomness, never from a typed phrase: otherwise `ErrDuplicate` at
+  registration tells whether a phrase is in use, and a stored public key lets
+  whoever reads it test phrases offline. The library cannot check this.
+- **Method and stamp.** A sign-in yields the method `swk`, which `Standard()`
+  leaves unclassified: it counts toward no factor until the application
+  classifies it (§6.1). `Stamp` names a key the way `session` stamps a
+  credential, with the kind `keyproof` over the public key, so replacing a key
+  ends the sessions it minted at their next request, and one refused while the
+  old key was gone stays ended if that key comes back (§6.13); `keyproof` does
+  not import `session`.
 
 `keyproof` is a package of its own, not part of `token` or `recovery`
 (decision 18): its secret is held by the client, reused at every sign-in and
@@ -1068,7 +1130,9 @@ that folds case), each in a re-executed copy of the test binary so that its
 failure does not fail the parent run; the parent requires the copy to fail on
 the named subtest that guards that invariant. The reference stores in
 `examples/sqlitestore` run the same suites on a real database, which proves the
-SQL shapes the store contracts document.
+SQL shapes the store contracts document. SQLite serialises writers, so it
+cannot show a race that needs read committed isolation (a purge racing a
+create); those shapes stand on their documented SQL.
 
 **A virtual authenticator.** `authtest.NewAuthenticator` (ES256 and Ed25519,
 attestation `none`, settable flags and counters, and hooks that forge a wrong
@@ -1140,7 +1204,8 @@ with the G2 and G3 passes of those areas.
    800-63B-4 treats a user-verifying authenticator as a multi-factor
    cryptographic authenticator. Kratos counts a passkey as one factor (it
    reverted counting it as two, #3853); here the rule is explicit and tested
-   (§6.1).
+   (§6.1). A synced passkey (`swk`) counts at all only once the application
+   classifies `swk`, which `Standard()` leaves out (§6.1).
 5. **Passkey sign-in is discoverable only.** No identifier-first flow and no
    `allowCredentials` before the subject is authenticated, which removes the
    enumeration question instead of mitigating it (§5).
@@ -1181,12 +1246,13 @@ with the G2 and G3 passes of those areas.
     `oauthrs` verifies tokens an external server issued, and `hydra` carries the
     application's sign-in and consent decisions to that server. Neither creates
     identity, and decision 12 stands.
-17. **The alpha.4 slice ships ahead and breaks nothing.** The `webauthn`
+17. **The alpha.4 slice ships ahead and breaks no API.** The `webauthn`
     key-material guard, `keyring`, `audit`, `attempt`, part of `httpmw`, the
     single-cookie `session` and `keyproof` ship as `v2.0.0-alpha.4`, ahead of
-    the remaining G2 and G3 work. The release adds API and changes none, so an
-    application on alpha.3 upgrades without an edit; the breaking batch ships
-    later, declared with `!` (§2).
+    the remaining G2 and G3 work. The release adds API and changes none,
+    except that every `Finish` now refuses PRF or hmac-secret output that
+    alpha.3 accepted and `amr.Standard()` no longer classifies `swk`; the
+    breaking batch ships later, declared with `!` (§2).
 18. **`keyproof` is its own package, not part of `token` or `recovery`.** Its
     secret is held by the client, reused at every sign-in and unkeyed on the
     server, which stores a public key; `token` and `recovery` hand out one-time

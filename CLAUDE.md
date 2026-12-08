@@ -24,6 +24,8 @@ comment is its contract.
   caller; stores are passed per call, never held. Every invariant that needs
   atomicity is one named store method whose doc states its SQL shape, and an
   `authtest` suite races it. Ceremony state lives only in `store.FlowStore`.
+  New store methods take `now`, as an argument or as the times inside the record
+  they write; a store never reads a clock.
 - A published interface never gains a method (a new capability is a new
   interface found by type assertion); a struct may gain fields. An incompatible
   change carries `!` in the pull request title: the squash commit is the title
