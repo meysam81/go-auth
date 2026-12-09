@@ -19,7 +19,7 @@ ci:
 
 repos:
   - repo: https://github.com/oxc-project/mirrors-oxlint
-    rev: 839c3a661811dc1720f06b64d4db969e1ee564df # frozen: v1.79.0
+    rev: 092bf9c55e3f53ebe8a4729b28258b7fcf9adaf0 # frozen: v1.95.0
     hooks:
       - id: oxlint
         verbose: false
@@ -76,7 +76,7 @@ repos:
             renovate.json
           )$
   - repo: https://github.com/alessandrojcm/commitlint-pre-commit-hook
-    rev: 25d0a52aa8bc0fc242613346792dc8d726c13347 # frozen: v9.26.0
+    rev: 1f1ac45c93d1c2ce36b71330252c489a5f4f2724 # frozen: v9.27.0
     hooks:
       - id: commitlint
         language: node
