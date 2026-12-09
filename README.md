@@ -1,49 +1,167 @@
-# go-auth
+<h1 align="center">go-auth</h1>
 
-[![CI](https://img.shields.io/github/actions/workflow/status/meysam81/go-auth/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white&style=flat-square)](https://github.com/meysam81/go-auth/actions/workflows/ci.yml)
-[![License](https://img.shields.io/github/license/meysam81/go-auth?style=flat-square)](LICENSE)
-[![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-FE5196?logo=conventionalcommits&logoColor=white&style=flat-square)](https://www.conventionalcommits.org)
+<p align="center">
+  <strong>Authentication primitives for Go. Each package verifies one kind of credential and returns a verified fact; your application owns users, sessions and every identity decision.</strong>
+</p>
 
-Authentication primitives for Go. Each package verifies one kind of credential
-and returns a verified fact; your application owns users, sessions and every
-identity decision.
+<p align="center">
+  <a href="https://github.com/meysam81/go-auth/actions/workflows/ci.yml?query=branch%3Av2"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/meysam81/go-auth/ci.yml?branch=v2&label=CI&logo=githubactions&logoColor=white&style=flat-square"></a>
+  <a href="https://github.com/meysam81/go-auth/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/meysam81/go-auth?include_prereleases&sort=semver&label=release&logo=github&style=flat-square"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/meysam81/go-auth?style=flat-square"></a>
+  <a href="https://developer.mend.io/github/meysam81/go-auth"><img alt="Renovate" src="https://img.shields.io/badge/renovate-enabled-1f8b4c?logo=renovatebot&logoColor=white&style=flat-square"></a>
+  <br>
+  <a href="go.mod"><img alt="Go version" src="https://img.shields.io/github/go-mod/go-version/meysam81/go-auth/v2?logo=go&logoColor=white&style=flat-square"></a>
+  <a href="https://codecov.io/github/meysam81/go-auth/tree/v2"><img alt="Coverage on the v2 branch" src="https://img.shields.io/codecov/c/github/meysam81/go-auth/v2?logo=codecov&logoColor=white&style=flat-square"></a>
+  <a href="https://pkg.go.dev/github.com/meysam81/go-auth/v2"><img alt="Go reference" src="https://img.shields.io/badge/pkg.go.dev-reference-007d9c?logo=go&logoColor=white&style=flat-square"></a>
+</p>
 
-## v2 alpha
+**v2 is in alpha. Expect breaking changes between alpha releases until `v2.0.0`.** This is the `v2`
+branch. `main` keeps v1 (`github.com/meysam81/go-auth`) until `v2.0.0`, when `v2` merges into it.
 
-The `v2` branch carries the v2 module, in alpha. `main` keeps v1
-(`github.com/meysam81/go-auth`) until `v2.0.0`, when `v2` merges into it. The v2
-import path is:
+A full auth framework brings its own user table, sessions and HTTP routes, and a hosted identity
+provider holds your users for you. go-auth does neither. It checks a credential (a passkey
+assertion, an OAuth 2.0 bearer token) and hands back what it proved. It never creates, changes or
+owns an identity: there is no user store, account lookup, provisioning, account linking or
+ceremony HTTP handler in it. You keep your own tables, sessions and routes, and decide what a
+verified fact means for your user (the reasoning is in [`docs/design.md`](docs/design.md)).
 
-```go
-import "github.com/meysam81/go-auth/v2/store"
+What that means in practice:
+
+- Stores are narrow interfaces you implement over your own tables, passed on every call and never
+  held, so a credential and your own writes can commit in one transaction.
+- It fails closed: unknown is never a pass, and a missing dependency is a constructor error.
+- A verification failure matches exactly one sentinel error, and an error that matches none is an
+  infrastructure failure to answer as a server error.
+- The cost is that you write the stores and the HTTP handlers yourself.
+
+## Packages
+
+The module is `github.com/meysam81/go-auth/v2`. This is what it contains today; more packages
+are planned and described in [`docs/design.md`](docs/design.md).
+
+| Package                                                                  | What it does                                                                                                                                  |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`webauthn`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/webauthn) | Registration, passkey sign-in and second-factor ceremonies over [go-webauthn](https://github.com/go-webauthn/webauthn), with extra checks.    |
+| [`amr`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/amr)           | Authentication methods (RFC 8176), factor classes, and a policy that says whether a set of methods is multi-factor or phishing-resistant.     |
+| [`store`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/store)       | The single-use `FlowStore` for short-lived ceremony state, and the shared `ErrNotFound` and `ErrDuplicate` sentinels.                         |
+| [`oauthrs`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/oauthrs)   | The protected-resource side of OAuth 2.0: bearer tokens (RFC 6750), token introspection (RFC 7662), resource metadata (RFC 9728), challenges. |
+| [`hydra`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/hydra)       | A client for the Ory Hydra admin API: login and consent answers, session revocation, registered clients.                                      |
+| [`authtest`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/authtest) | Test support: conformance suites for your stores, in-memory stores and a software authenticator. Use it in tests only.                        |
+
+`amr`, `store`, `oauthrs` and `hydra` import the standard library and this module only; `webauthn`
+and `authtest` also build go-webauthn and its dependencies (`.dependency-footprint` lists them).
+
+## Install
+
+Go 1.26 or newer.
+
+```sh
+go get github.com/meysam81/go-auth/v2@latest
 ```
 
-Expect breaking changes between alpha releases until `v2.0.0`.
+There is no stable v2 release yet, so `@latest` resolves to the newest alpha tag: today,
+`v2.0.0-alpha.3`. To pin one, ask for `@v<version>`. Unreleased work sits on the `v2` branch.
 
-### What the first phase (G1) contains
+## Example
 
-- `webauthn`: registration, passkey sign-in and second-factor ceremonies over
-  [go-webauthn](https://github.com/go-webauthn/webauthn), with the checks
-  [`docs/design.md`](docs/design.md) lists.
-- `amr`: authentication methods (RFC 8176), factor classes and policy.
-- `store`: the single-use `FlowStore` for short-lived ceremony state, and the
-  shared `ErrNotFound` / `ErrDuplicate` sentinels.
-- `authtest`: conformance suites for your stores, in-memory stores and a
-  virtual authenticator for your own tests.
-- `oauthrs`: the protected-resource side of OAuth 2.0: bearer tokens (RFC
-  6750), token introspection (RFC 7662), the protected-resource metadata
-  document (RFC 9728) and the challenge a refused request carries.
-- `hydra`: a client for the Ory Hydra admin API: login and consent answers,
-  consent session listing and revocation, login session revocation, registered
-  clients.
+A passkey registration and sign-in with no browser: a software authenticator from `authtest`
+stands in for the user's key, and in-memory stores stand in for your tables. Save it as `main.go`
+in a module that has run the `go get` above, and run `go run .`.
 
-`examples/passkeys` is a runnable demonstration. It is not production code.
+```go
+package main
 
-More packages land phase by phase; this list names only what the repository
-contains today. The full design, including the planned package layout, is in
-[`docs/design.md`](docs/design.md).
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
 
-### Quickstart: WebAuthn
+	"github.com/meysam81/go-auth/v2/amr"
+	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/webauthn"
+)
+
+func main() {
+	ctx := context.Background()
+	const origin = "https://app.example.com"
+
+	rp, err := webauthn.New(webauthn.Config{
+		RPID:    "example.com",
+		RPName:  "Example",
+		Origins: []string{origin},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// In-memory stores for a demonstration. In your application these are
+	// tables you own.
+	flows := authtest.NewMemoryFlowStore(time.Now)
+	creds := authtest.NewMemoryWebAuthnStore()
+
+	// A software authenticator stands in for the browser and the user's key.
+	key, err := authtest.NewAuthenticator(authtest.AuthenticatorConfig{
+		Discoverable: true,
+		UserVerified: true,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// Enrol a passkey for a user your application has already authenticated.
+	sub := webauthn.Subject{ID: "user-42", Name: "alice@example.com", DisplayName: "Alice"}
+	begun, err := rp.BeginRegistration(ctx, flows, creds, creds, sub,
+		webauthn.RegistrationOptions{Kind: webauthn.Passkey, Purpose: "enroll"})
+	if err != nil {
+		log.Fatal(err)
+	}
+	body, err := key.Register(begun.Options, origin)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if _, err := rp.FinishRegistration(ctx, flows, creds,
+		webauthn.Expect{FlowID: begun.FlowID, Purpose: "enroll", Subject: sub.ID}, body); err != nil {
+		log.Fatal(err)
+	}
+
+	// Sign in with no identifier. The result is a fact, not a session.
+	begun, err = rp.BeginPasskey(ctx, flows, webauthn.PasskeyOptions{Purpose: "login"})
+	if err != nil {
+		log.Fatal(err)
+	}
+	body, err = key.Assert(begun.Options, origin)
+	if err != nil {
+		log.Fatal(err)
+	}
+	verified, err := rp.FinishPasskey(ctx, flows, creds, creds,
+		webauthn.Expect{FlowID: begun.FlowID, Purpose: "login"}, body)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("subject:", verified.Subject)
+	fmt.Println("methods:", verified.Methods)
+	fmt.Println("phishing-resistant:", amr.Standard().Satisfies(verified.Methods, amr.PhishingResistant))
+}
+```
+
+It prints:
+
+```text
+subject: user-42
+methods: [hwk mfa]
+phishing-resistant: true
+```
+
+Which user that subject is, and whether a session follows, is your application's decision.
+
+[`examples/passkeys`](examples/passkeys) is a runnable demonstration of the same ceremonies in a
+real browser (`go run ./examples/passkeys`, then open `http://localhost:8080`). It is not production
+code. [`examples/sqlitestore`](examples/sqlitestore) is a reference SQLite implementation of the
+stores, proven by the `authtest` suites; copy it, it is not a supported package.
+
+## WebAuthn in detail
 
 Configure the relying party once. The RP ID is fixed for the life of every
 credential.
@@ -113,7 +231,7 @@ If you import subjects from v1, seed their user handles through your
 both call `Ensure`, which creates a handle for a subject that has none.
 `BeginPasskey` takes no `HandleStore`.
 
-#### Implement the stores, then prove them
+### Implement the stores, then prove them
 
 Map `CredentialStore` and `HandleStore` onto your own tables, and `FlowStore`
 onto a table or cache with an atomic take. Pass stores bound to your request's
@@ -153,7 +271,7 @@ func TestStores(t *testing.T) {
 in-memory implementations for tests, and `authtest.NewAuthenticator` signs real
 registrations and assertions so your handlers are tested end to end.
 
-### Quickstart: a protected resource
+## A protected resource
 
 Build the resource, its introspector and the Hydra admin client once, with an
 `*http.Client` that carries a timeout. Serve `res.Metadata()` at
@@ -202,13 +320,12 @@ if err != nil {
 }
 ```
 
-`hydra.New` takes the admin URL and the same kind of client. Every login or
+`hydra.New` takes a `hydra.Config` with the admin URL and the same kind of client. Every login or
 consent challenge Hydra no longer holds is `hydra.ErrInvalidChallenge`.
 
 ## v1
 
-v1 is on `main` until `v2.0.0`, then on the `v1` branch. Its import path is
-unchanged:
+v1 is on `main` until `v2.0.0`, then on the `v1` branch. Its import path is unchanged:
 
 ```go
 import "github.com/meysam81/go-auth"
@@ -216,11 +333,20 @@ import "github.com/meysam81/go-auth"
 
 v1 receives security fixes as described in [`SECURITY.md`](SECURITY.md).
 
-## Contributing
+## Contributing and security
 
-Commits follow [Conventional Commits](https://www.conventionalcommits.org).
-Run `golangci-lint run` and `go test -race ./...` before opening a pull request.
+Until `v2.0.0`, branch from `v2` and open pull requests against it. A pull request title follows
+[Conventional Commits](https://www.conventionalcommits.org): the squash commit is the title, and
+release-please reads nothing else. Run `golangci-lint run` and `go test -race ./...` before
+opening one. [`docs/ci.md`](docs/ci.md) describes CI, branches and releases.
+
+Report vulnerabilities privately, as [`SECURITY.md`](SECURITY.md) describes.
 
 ## License
 
-See [`LICENSE`](LICENSE).
+[Apache-2.0](LICENSE).
+
+---
+
+If go-auth saved you from writing this yourself, a [star](https://github.com/meysam81/go-auth)
+helps other people find it.
