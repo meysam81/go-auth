@@ -1,18 +1,27 @@
-# go-auth
+<h1 align="center">go-auth</h1>
 
-[![CI](https://img.shields.io/github/actions/workflow/status/meysam81/go-auth/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white&style=flat-square)](https://github.com/meysam81/go-auth/actions/workflows/ci.yml)
-[![Go Reference](https://img.shields.io/badge/pkg.go.dev-reference-007d9c?logo=go&logoColor=white&style=flat-square)](https://pkg.go.dev/github.com/meysam81/go-auth)
-[![Go Report Card](https://goreportcard.com/badge/github.com/meysam81/go-auth?style=flat-square)](https://goreportcard.com/report/github.com/meysam81/go-auth)
-[![codecov](https://img.shields.io/codecov/c/github/meysam81/go-auth?logo=codecov&logoColor=white&style=flat-square)](https://codecov.io/github/meysam81/go-auth)
-[![Go Version](https://img.shields.io/github/go-mod/go-version/meysam81/go-auth?logo=go&logoColor=white&style=flat-square)](go.mod)
-[![Latest Release](https://img.shields.io/github/v/release/meysam81/go-auth?logo=github&label=release&style=flat-square)](https://github.com/meysam81/go-auth/releases/latest)
-[![License](https://img.shields.io/github/license/meysam81/go-auth?style=flat-square)](LICENSE)
+<p align="center">
+  <strong>Authentication for Go applications: password, JWT, TOTP, WebAuthn passkeys and OIDC/OAuth2 sign-in, with your own storage and your own HTTP framework.</strong>
+</p>
 
-[![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-FE5196?logo=conventionalcommits&logoColor=white&style=flat-square)](https://www.conventionalcommits.org)
-[![Renovate](https://img.shields.io/badge/renovate-enabled-1f8b4c?logo=renovatebot&logoColor=white&style=flat-square)](https://developer.mend.io/github/meysam81/go-auth)
-[![Last Commit](https://img.shields.io/github/last-commit/meysam81/go-auth?logo=github&style=flat-square)](https://github.com/meysam81/go-auth/commits/main)
+<p align="center">
+  <a href="https://github.com/meysam81/go-auth/actions/workflows/ci.yml?query=branch%3Amain"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/meysam81/go-auth/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white&style=flat-square"></a>
+  <a href="https://github.com/meysam81/go-auth/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/meysam81/go-auth?label=release&logo=github&style=flat-square"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/meysam81/go-auth?style=flat-square"></a>
+  <a href="https://developer.mend.io/github/meysam81/go-auth"><img alt="Renovate" src="https://img.shields.io/badge/renovate-enabled-1f8b4c?logo=renovatebot&logoColor=white&style=flat-square"></a>
+  <br>
+  <a href="go.mod"><img alt="Go version" src="https://img.shields.io/github/go-mod/go-version/meysam81/go-auth?logo=go&logoColor=white&style=flat-square"></a>
+  <a href="https://codecov.io/github/meysam81/go-auth/tree/main"><img alt="Coverage on main" src="https://img.shields.io/codecov/c/github/meysam81/go-auth/main?logo=codecov&logoColor=white&style=flat-square"></a>
+  <a href="https://pkg.go.dev/github.com/meysam81/go-auth"><img alt="Go reference" src="https://img.shields.io/badge/pkg.go.dev-reference-007d9c?logo=go&logoColor=white&style=flat-square"></a>
+</p>
 
-A comprehensive, modular, and production-ready authentication library for Go applications. Supports multiple authentication methods including Basic Auth, JWT, WebAuthn/Passkeys, and OIDC/OAuth2 SSO with 10+ popular providers.
+> **This page documents v1** (`github.com/meysam81/go-auth`), which receives security fixes only.
+> **v2 is in development on the [`v2` branch](https://github.com/meysam81/go-auth/tree/v2)** with a
+> different design: it is in alpha, its packages verify a credential and return a verified fact, and
+> your application owns users and sessions. `SECURITY.md` says v1 gets security fixes for twelve
+> months from the `v2.0.0` release.
+
+A modular authentication library for Go applications. It supports Basic Auth, JWT, TOTP, WebAuthn/Passkeys and OIDC/OAuth2 sign-in, against storage and HTTP middleware you choose.
 
 ## Features
 
@@ -22,7 +31,7 @@ A comprehensive, modular, and production-ready authentication library for Go app
   - 🔑 WebAuthn/Passkey Authentication
   - 🌐 OIDC/OAuth2 SSO (Single Sign-On)
 
-- **10+ SSO Providers**
+- **SSO Providers**
   - Google, GitHub, Microsoft, GitLab
   - Auth0, Okta, Apple Sign In
   - Discord, Slack, LinkedIn
@@ -33,7 +42,7 @@ A comprehensive, modular, and production-ready authentication library for Go app
   - Isolated HTTP middleware (stdlib compatible)
   - Interface-based design for easy testing
 
-- **Production-Ready**
+- **Security**
   - Secure password hashing (bcrypt, with the 72-byte limit enforced rather than
     silently truncated)
   - Token revocation, pinned `alg`/`iss`/`aud` and an access-token-only
@@ -44,7 +53,8 @@ A comprehensive, modular, and production-ready authentication library for Go app
     [OIDC/SSO Authentication](#oidcsso-authentication)
   - TOTP two-factor with confirm-before-arm, replay protection and hashed backup
     codes
-  - Comprehensive audit logging (SOC2, GDPR, HIPAA compliant)
+  - Structured audit events with optional PII redaction, which can feed your own
+    audit trail (the library is not certified against any standard)
   - Follows Google Go Style Guide
   - Minimal dependencies
 
@@ -65,51 +75,6 @@ is off by default protects nobody. The most likely to surprise you:
 The complete, ordered list with remediations is
 [`docs/security-hardening.md` §7](docs/security-hardening.md), and the findings
 behind each change are in the same document.
-
-## Table of Contents
-
-<!-- START doctoc generated TOC please keep comment here to allow auto update -->
-<!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
-
-- [Upgrading within v1.x](#upgrading-within-v1x)
-- [Installation](#installation)
-- [30-Second Quick Start](#30-second-quick-start)
-- [Verify Installation](#verify-installation)
-- [Quick Start](#quick-start)
-  - [Basic Authentication](#basic-authentication)
-  - [JWT Authentication](#jwt-authentication)
-  - [TOTP Two-Factor Authentication](#totp-two-factor-authentication)
-  - [OIDC/SSO Authentication](#oidcsso-authentication)
-- [Architecture](#architecture)
-  - [Storage Interfaces](#storage-interfaces)
-  - [Middleware](#middleware)
-  - [Supported Providers](#supported-providers)
-  - [Custom Providers](#custom-providers)
-- [WebAuthn/Passkeys](#webauthnpasskeys)
-- [Session Management](#session-management)
-- [Audit Logging](#audit-logging)
-  - [Basic Usage](#basic-usage)
-  - [Advanced: Custom Audit Logger](#advanced-custom-audit-logger)
-  - [Extracting Request Context](#extracting-request-context)
-  - [Audit Event Types](#audit-event-types)
-  - [PII Redaction](#pii-redaction)
-  - [Custom Audit Implementation](#custom-audit-implementation)
-  - [Compliance Features](#compliance-features)
-- [Examples](#examples)
-- [Advanced Examples](#advanced-examples)
-- [Production Deployment](#production-deployment)
-  - [Security Best Practices](#security-best-practices)
-  - [Database Integration Example](#database-integration-example)
-- [Testing](#testing)
-- [Dependencies](#dependencies)
-- [Troubleshooting](#troubleshooting)
-  - [Common Issues](#common-issues)
-  - [Getting Help](#getting-help)
-- [Contributing](#contributing)
-- [License](#license)
-- [Support](#support)
-
-<!-- END doctoc generated TOC please keep comment here to allow auto update -->
 
 ## Installation
 
@@ -953,7 +918,7 @@ current session and revoke refresh tokens yourself with
 
 ## Audit Logging
 
-The library provides comprehensive audit logging for compliance with modern security standards (SOC2, GDPR, HIPAA, PCI-DSS). By default, audit logging is disabled (no-op) for zero overhead.
+The library emits structured audit events for authentication, token, session and user operations, with optional PII redaction. They can feed an audit trail that supports SOC 2, GDPR or similar reviews, but the library is not itself compliant or certified against any of them: retention, access control and tamper protection of the log belong to where you send it. By default, audit logging is disabled (no-op).
 
 ### Basic Usage
 
@@ -1107,7 +1072,7 @@ The library logs the following security events:
 
 ### PII Redaction
 
-For compliance with privacy regulations (GDPR, CCPA), enable PII redaction:
+To keep personal data out of your logs, enable PII redaction. It masks what you list; whether that meets a privacy regulation such as GDPR or CCPA is your decision:
 
 ```go
 config := &audit.RedactionConfig{
@@ -1141,17 +1106,16 @@ auditor := &CustomAuditor{backend: myBackend}
 auditedAuth := audit.NewBasicAuthWrapper(auth, auditor, nil)
 ```
 
-### Compliance Features
+### Audit Log Properties
 
-The audit logging implementation follows industry best practices:
+- **Structured**: `StdLogger` writes each event as one JSON line
+- **Timestamped**: every event has a `timestamp` field in RFC 3339 format, in the process's local time zone
+- **Contextual**: includes actor, resource, source, and result
+- **Privacy-aware**: optional PII redaction (off with `DefaultStdLogger`, on with `ProductionStdLogger`)
+- **Traceable**: carries an optional trace ID for distributed tracing
+- **Non-blocking**: a logging failure does not fail the operation; it is passed to a `LogErrorHandler`
 
-- **Tamper-proof**: Logs are append-only
-- **Structured**: JSON format for machine parsing
-- **Timestamped**: UTC timestamps in RFC3339 format
-- **Contextual**: Includes actor, resource, source, and result
-- **Privacy-aware**: Built-in PII redaction
-- **Traceable**: Supports trace IDs for distributed tracing
-- **Non-blocking**: Logging failures don't prevent operations
+The logger writes to the `io.Writer` you give it (standard error if none). Keeping those lines append-only and tamper-evident is up to the system that stores them.
 
 ## Examples
 
@@ -1173,7 +1137,7 @@ go run main.go
 
 ## Advanced Examples
 
-For production-ready patterns and comprehensive implementations, see the **complete example** at [`examples/complete/`](./examples/complete/).
+For a fuller wiring of every method, see the **complete example** at [`examples/complete/`](./examples/complete/).
 
 This standalone example includes:
 
@@ -1181,7 +1145,7 @@ This standalone example includes:
 - **PostgreSQL integration**: Complete storage implementations with SQL schema
 - **Password reset flow**: Token-based password recovery
 - **Session management**: Secure session handling
-- **Audit logging**: Using stdlib `log/slog` for compliance logging
+- **Audit logging**: Using stdlib `log/slog`
 - **Full HTTP API**: RESTful endpoints for all operations
 
 The example is completely self-contained with its own `go.mod` and can be run
@@ -1344,8 +1308,7 @@ func TestAuthentication(t *testing.T) {
 - `golang.org/x/oauth2` - OAuth2 flows
 - `github.com/pquerna/otp` - TOTP (RFC 6238)
 
-All dependencies are production-ready, well-maintained, and widely used. The set
-is enforced by a `depguard` rule rather than by discipline: every module here is
+The set is enforced by a `depguard` rule rather than by discipline: every module here is
 either a cryptographic primitive we must not reimplement or a protocol
 implementation, and anything else expands the attack surface of every consumer.
 
@@ -1356,7 +1319,7 @@ implementation, and anything else expands the attack surface of every consumer.
 **"cannot find module" error**
 
 ```bash
-# Ensure you're using Go 1.21+ and modules are enabled
+# Ensure you're using the Go version go.mod declares (1.26.0) or newer, and modules are enabled
 go version
 go env GO111MODULE
 # Should be "on" or empty (auto)
@@ -1490,3 +1453,8 @@ Apache 2.0 License - see LICENSE file for details
 
 - GitHub Issues: [Report bugs or request features](https://github.com/meysam81/go-auth/issues)
 - Documentation: See package documentation with `go doc`
+
+---
+
+If go-auth saved you from writing this yourself, a [star](https://github.com/meysam81/go-auth)
+helps other people find it.
