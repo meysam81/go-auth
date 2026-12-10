@@ -65,7 +65,9 @@ jobs run `go vet`, `go mod tidy -diff` and the tests. A change to the root
   `store.FlowStore`, `webauthn.CredentialStore` and `webauthn.HandleStore`,
   proven by `authtest.FlowStoreSuite` and `authtest.WebAuthnStoreSuite` plus
   the SQL-specific cases the suites cannot see. It is an example to copy, not a
-  supported package.
+  supported package. The `sql-store` job also runs the suites of the stores the
+  alpha.4 slice adds (`attempt`, `session`, `keyproof`) against reference
+  stores here, each from the change that adds the store.
 
 ## The nightly run
 
