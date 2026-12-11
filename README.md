@@ -349,4 +349,5 @@ Report vulnerabilities privately, as [`SECURITY.md`](SECURITY.md) describes.
 ---
 
 If go-auth saved you from writing this yourself, a [star](https://github.com/meysam81/go-auth)
-helps other people find it.
+helps other people find it. If you want to back the work, you can
+[sponsor it](https://github.com/sponsors/meysam81).
