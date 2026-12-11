@@ -1,5 +1,30 @@
 # Changelog
 
+## [2.0.0-alpha.4](https://github.com/meysam81/go-auth/compare/v2.0.0-alpha.3...v2.0.0-alpha.4) (2026-12-11)
+
+
+### Bug Fixes
+
+* **deps-security:** update module github.com/gobwas/ws to v1.5.0 [security] (v2) ([#109](https://github.com/meysam81/go-auth/issues/109)) ([6bec979](https://github.com/meysam81/go-auth/commit/6bec979fe086859cf74e4d67e65233f370ac4ac7))
+* **webauthn:** refuse PRF and hmac-secret output in every Finish ([#112](https://github.com/meysam81/go-auth/issues/112)) ([2be06dd](https://github.com/meysam81/go-auth/commit/2be06ddc84ff5b20ad4c032bcbcfc04ad077e138))
+
+
+### Build & Dependencies
+
+* **deps:** update dependency golangci/golangci-lint to v2.15 (v2) ([#93](https://github.com/meysam81/go-auth/issues/93)) ([015646d](https://github.com/meysam81/go-auth/commit/015646ddf0eeb2ab48dc4f1bad24a137f60d601b))
+* **deps:** update dependency zizmor to v1.33.1 (v2) ([#94](https://github.com/meysam81/go-auth/issues/94)) ([d3247d2](https://github.com/meysam81/go-auth/commit/d3247d29411e0d05b9474ee0b014a5f501177f6d))
+* **deps:** update module golang.org/x/vuln to v1.10.0 (v2) ([#106](https://github.com/meysam81/go-auth/issues/106)) ([cbb39d1](https://github.com/meysam81/go-auth/commit/cbb39d159890b5a339b527406b84a97c0a6fad46))
+* **deps:** update module modernc.org/sqlite to v1.63.0 (v2) ([#107](https://github.com/meysam81/go-auth/issues/107)) ([71672cf](https://github.com/meysam81/go-auth/commit/71672cf0d7f9e103e3fcc5d8849ed75ffd5cf31d))
+* **deps:** update pre-commit hook reteps/dockerfmt to v1 (v2) ([#111](https://github.com/meysam81/go-auth/issues/111)) ([f31a050](https://github.com/meysam81/go-auth/commit/f31a050f82c52368da500e5693a0a5de0a204fdd))
+* **deps:** update pre-commit hooks (v2) ([#108](https://github.com/meysam81/go-auth/issues/108)) ([9c38574](https://github.com/meysam81/go-auth/commit/9c385742890aa74441aa6b3b64369e62e537c183))
+
+
+### Documentation
+
+* **design:** decide the contracts of the alpha.4 slice ([#113](https://github.com/meysam81/go-auth/issues/113)) ([7096acf](https://github.com/meysam81/go-auth/commit/7096acfe0d8bd9a297e013a605ccf8cdd47d3d6c))
+* rewrite the v2 README top, add a package table, an install line and a runnable example ([#116](https://github.com/meysam81/go-auth/issues/116)) ([4a4e8a9](https://github.com/meysam81/go-auth/commit/4a4e8a9de8eb4687cc6a159d696501ec575cce26))
+* say how to sponsor the work, and inherit the default funding file ([#118](https://github.com/meysam81/go-auth/issues/118)) ([97e3b77](https://github.com/meysam81/go-auth/commit/97e3b77057c13502394e386a8767a8c03c83e01a))
+
 ## [2.0.0-alpha.3](https://github.com/meysam81/go-auth/compare/v2.0.0-alpha.2...v2.0.0-alpha.3) (2026-11-15)
 
 
