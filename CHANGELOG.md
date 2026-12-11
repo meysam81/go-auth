@@ -1,5 +1,50 @@
 # Changelog
 
+## [1.1.4](https://github.com/meysam81/go-auth/compare/v1.1.3...v1.1.4) (2026-12-11)
+
+
+### Bug Fixes
+
+* **deps-security:** update module github.com/go-jose/go-jose/v4 to v4.1.6 [security] (main) ([#89](https://github.com/meysam81/go-auth/issues/89)) ([0051db7](https://github.com/meysam81/go-auth/commit/0051db77f0a322aec39a3aea7cc4eff5b89e2327))
+* **deps-security:** update module golang.org/x/crypto to v0.56.0 [security] (main) ([#74](https://github.com/meysam81/go-auth/issues/74)) ([3f167ec](https://github.com/meysam81/go-auth/commit/3f167ece53afec5ac2c4cf4fface11a04492696b))
+* **deps-security:** update module golang.org/x/crypto to v0.59.0 [security] (main) ([#98](https://github.com/meysam81/go-auth/issues/98)) ([58ca175](https://github.com/meysam81/go-auth/commit/58ca175e71f77f79ccbc5042fd257986a2348690))
+
+
+### Build & Dependencies
+
+* **deps:** update github/codeql-action action to v4.39.5 (main) ([#90](https://github.com/meysam81/go-auth/issues/90)) ([994ebfb](https://github.com/meysam81/go-auth/commit/994ebfb5bd6e5f959bd4ef136ec688cd3f61815f))
+* **deps:** update module github.com/coreos/go-oidc/v3 to v3.21.0 (main) ([#85](https://github.com/meysam81/go-auth/issues/85)) ([1f036a2](https://github.com/meysam81/go-auth/commit/1f036a2d1cd9b6b92f559b91ab7e391d188eae04))
+* **deps:** update module github.com/lib/pq to v1.12.3 (main) ([#86](https://github.com/meysam81/go-auth/issues/86)) ([4c46477](https://github.com/meysam81/go-auth/commit/4c4647777c9cbc13dca6bf2822f071580298f05f))
+* **deps:** update module golang.org/x/oauth2 to v0.38.0 (main) ([#82](https://github.com/meysam81/go-auth/issues/82)) ([128f551](https://github.com/meysam81/go-auth/commit/128f55155cafd8c7541edd1308909b23ea8631bc))
+* **deps:** update ossf/scorecard-action action to v2.6.0 (main) ([#87](https://github.com/meysam81/go-auth/issues/87)) ([cd78942](https://github.com/meysam81/go-auth/commit/cd78942a9228e93fbe16e03a7391ad8b932e48b1))
+* **deps:** update pre-commit hook reteps/dockerfmt to v1 (main) ([#110](https://github.com/meysam81/go-auth/issues/110)) ([ed98abe](https://github.com/meysam81/go-auth/commit/ed98abe4737e2527be4cbc882d197c65647a31d3))
+* **deps:** update pre-commit hooks (main) ([#105](https://github.com/meysam81/go-auth/issues/105)) ([3123148](https://github.com/meysam81/go-auth/commit/3123148142c324fc0cde4f891122c54d81bc707c))
+
+
+### Chores
+
+* **pre-commit:** freeze hooks to commit SHAs ([#100](https://github.com/meysam81/go-auth/issues/100)) ([712f24d](https://github.com/meysam81/go-auth/commit/712f24daae54292cc035e17df630375e08eff8d4))
+
+
+### CI
+
+* add the ci-gate job the ruleset requires on main ([#75](https://github.com/meysam81/go-auth/issues/75)) ([a8771cd](https://github.com/meysam81/go-auth/commit/a8771cdea2fd5cc255621d14b88d0bd2dd8fdf59))
+* dispatch the v2 nightly from the default branch ([#69](https://github.com/meysam81/go-auth/issues/69)) ([3e04105](https://github.com/meysam81/go-auth/commit/3e041059a042de96a8282244e386886b5e34fafe))
+* run CI and releases on v1, and let Renovate update v2 ([#62](https://github.com/meysam81/go-auth/issues/62)) ([c62904f](https://github.com/meysam81/go-auth/commit/c62904f493e5c43169c429d28c83cc4306ae9b13))
+* Scorecard, the weekly mutation dispatch, and library-minded Renovate ([#73](https://github.com/meysam81/go-auth/issues/73)) ([1d1078b](https://github.com/meysam81/go-auth/commit/1d1078bc560a6853906a514fd5e8b67c1769ec09))
+
+
+### Documentation
+
+* cut the v1 CLAUDE.md to maintenance rules and drop ROADMAP.md ([#84](https://github.com/meysam81/go-auth/issues/84)) ([735783b](https://github.com/meysam81/go-auth/commit/735783b50c2ede2d40bb5f28e09cca29146e9688))
+* say how to sponsor the work, and inherit the default funding file ([#117](https://github.com/meysam81/go-auth/issues/117)) ([5833a1c](https://github.com/meysam81/go-auth/commit/5833a1cf6a11a5442bcc93f4407957caf1fa2245))
+* v1 README header, v2 notice, and remove claims a library cannot make ([#115](https://github.com/meysam81/go-auth/issues/115)) ([b26e058](https://github.com/meysam81/go-auth/commit/b26e0581c3569352a887ecde0baa4e72898656dd))
+
+
+### Tests
+
+* **jwt:** keep the truncated and extended signing keys distinct ([#70](https://github.com/meysam81/go-auth/issues/70)) ([79a368e](https://github.com/meysam81/go-auth/commit/79a368e9ae8b4344f31bc7c75fe20704cd0891ed))
+
 ## [1.1.3](https://github.com/meysam81/go-auth/compare/v1.1.2...v1.1.3) (2026-08-25)
 
 
