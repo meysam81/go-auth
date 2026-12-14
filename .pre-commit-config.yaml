@@ -19,7 +19,7 @@ ci:
 
 repos:
   - repo: https://github.com/oxc-project/mirrors-oxlint
-    rev: 092bf9c55e3f53ebe8a4729b28258b7fcf9adaf0 # frozen: v1.95.0
+    rev: 61e91a99292f51a10d4951cf9e77b1c58925e1fb # frozen: v1.96.0
     hooks:
       - id: oxlint
         verbose: false
@@ -81,7 +81,7 @@ repos:
       - id: commitlint
         language: node
         stages: [commit-msg]
-        additional_dependencies: ["@commitlint/config-conventional@21.2.4"]
+        additional_dependencies: ["@commitlint/config-conventional@21.3.0"]
   - repo: https://github.com/dnephin/pre-commit-golang
     rev: fb24a639f7c938759fe56eeebbb7713b69d60494 # frozen: v0.5.1
     hooks:
