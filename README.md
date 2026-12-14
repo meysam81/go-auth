@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo/go-auth.svg" alt="" width="120" height="120">
+</p>
+
 <h1 align="center">go-auth</h1>
 
 <p align="center">
