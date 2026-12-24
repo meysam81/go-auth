@@ -54,8 +54,8 @@ kind of credential and returns a verified fact. Design and decisions:
   v1, security fixes only.
 - One canonical doc per topic: extend `docs/design.md`, `docs/ci.md`,
   `docs/migration.md` (the guide from v1) or a package doc comment, never a new
-  sibling file. Specs and plans stay in untracked `.claude/plans/`; fold their
-  decisions into the design before the pull request opens. Comments state the
-  rule, never a doc section number.
+  sibling file. Specs and plans stay in untracked
+  `.claude/plans/`; fold their decisions into the design before the pull request
+  opens. Comments state the rule, never a doc section number.
 - Tracker: beads (`bd`, prefix `goauth-`), local only, never pushed. A bead
   links its pull request with `--external-ref gh-<n>`.

@@ -83,22 +83,31 @@
 //     they do not, record the revoke as owed in the commit that makes the
 //     change, retry it until it is acknowledged, report the change as done only
 //     then, and run an owed revoke before any further change to that subject's
-//     credentials.
+//     credentials. Keep the acting session by authenticating it again with
+//     methods that meet the floor of the new state. Where it already meets that
+//     floor and added the credential itself, it may be kept with its own methods,
+//     proofs and authentication time, which raises nothing it proves. A passkey
+//     registration does not prove the key, so a subject's first passkey needs an
+//     assertion before the acting session can be kept.
 //  8. Raise the epoch with every credential change, in the unit that writes it
 //     (or that records the revoke as owed), exactly once and by one, however
-//     many credentials the unit writes. A clone mark set or cleared is such a
-//     change here. A rehash, a spent recovery code, a passkey counter and an
-//     accepted TOTP step raise nothing. The epoch never falls: a set of ids
-//     returns to an earlier value when what was added is removed again, and a
-//     number that only rises does not. After a restore from a backup, revoke
-//     every session.
+//     many credentials the unit writes. A change here is a password set,
+//     change, reset, invalidation or removal; an enrolment or a removal of any
+//     other credential; a link or an unlink; and a clone mark set or cleared. A
+//     ceremony that finds a possible clone writes the mark itself, so raise the
+//     epoch in the transaction that commits it. A rehash, a spent recovery code,
+//     a passkey counter and an accepted TOTP step raise nothing. The epoch never
+//     falls and is never zero for a subject: a set of ids returns to an earlier
+//     value when what was added is removed again, and a number that only rises
+//     does not. After a restore from a backup, revoke every session.
 //
 // # Persisted values
 //
 // The strings of [Method], the numbers of [Class], [InputKind] and
-// [Requirement], and the encoding of [PasswordVersion] are stored by other
-// packages and by applications and never change. A new credential kind is
-// appended.
+// [Requirement] ([Unmeetable] is 255), the 8 big-endian bytes of
+// [PasswordVersion], and the epoch, written into a [Fingerprint] as 8 big-endian
+// bytes, are stored by other packages and by applications and never change. A
+// new credential kind is appended.
 //
 // # Out of scope
 //
