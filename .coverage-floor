@@ -29,7 +29,7 @@ amr 97
 audit 96
 authtest/flowtest 91
 authtest/webauthntest 88
-hydra 93
+hydra 96
 internal/mutant 86
 internal/outbound 90
 internal/roundtrip 88

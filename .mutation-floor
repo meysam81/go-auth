@@ -27,7 +27,7 @@
 # Format: <package path relative to the module root> <floor percent | none>
 amr 98
 audit 98
-hydra 93.2
+hydra 96.6
 internal/outbound 98
 jwtx 97.5
 keyring 92
