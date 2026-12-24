@@ -70,8 +70,8 @@
 //
 // Issue refuses what no verifier of its family accepts, and text that is not valid
 // UTF-8 in a reserved claim. The exception is a NotBefore: Issue does not compare
-// it with the expiry, so a token that starts after it ends is signed and always
-// refused. Issue checks the form of a signer's answer and does not verify it.
+// it with the expiry, so one that is twice the leeway or more after it is signed
+// and always refused. Issue checks the form of a signer's answer and does not verify it.
 //
 // Two edges stay with encoding/json: an invalid byte in a string field of T is
 // written as U+FFFD, and an escaped lone surrogate is read as U+FFFD.

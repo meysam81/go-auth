@@ -52,8 +52,8 @@ func NewIssuer[T any](cfg Config) (*Issuer[T], error) {
 // that fails, or answers with what has not the form of a signature; and a zero
 // now, because a zero instant is before every expiry.
 //
-// It does not compare NotBefore with the expiry: when it is far enough after it,
-// the token is signed and no verifier ever accepts it.
+// It does not compare NotBefore with the expiry: when it is twice the leeway or
+// more after it, the token is signed and no verifier ever accepts it.
 func (i *Issuer[T]) Issue(c Claims[T], now time.Time) (keyring.Secret, Claims[T], error) {
 	token, written, err := i.issue(c, now)
 	if err != nil {
@@ -104,7 +104,7 @@ func claimsOf[T any](p *payload, custom T) Claims[T] {
 }
 
 // newPayload completes p and refuses the reserved claims no verifier accepts,
-// except a NotBefore too far after the expiry.
+// except a NotBefore too far after the expiry; see [Issuer.Issue].
 func (s *settings) newPayload(p *payload, expires, now time.Time) (*payload, error) {
 	if p.Subject == "" {
 		return nil, errors.New("jwtx: a subject is required")

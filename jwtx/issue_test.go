@@ -417,18 +417,23 @@ func TestIssue_CustomThatDoesNotDecodeRefused(t *testing.T) {
 	notIssued(t, mustIssuer[struct{ X fmt.Stringer }](t, cfg), jwtx.Claims[struct{ X fmt.Stringer }]{Subject: "u1", Custom: struct{ X fmt.Stringer }{t0}}, t0, want)
 }
 
-// Issue does not compare nbf with exp, and says so: the token is signed and no
-// instant is good for it.
+// Issue does not compare nbf with exp, and says so: from twice the leeway after
+// exp on, no instant is good for the token.
 func TestIssue_NotBeforeAfterExpiryIsNeverValid(t *testing.T) {
 	t.Parallel()
 
 	cfg := config(suites()[0].keys)
-	start := t0.Add(2 * lifetime)
-	token, c := issue(t, mustIssuer[custom](t, cfg), jwtx.Claims[custom]{Subject: "u1", NotBefore: start}, t0)
-	v := mustVerifier[custom](t, cfg)
-	refusedAt(t, v, token, t0, "early", "before nbf")
-	refusedAt(t, v, token, c.ExpiresAt, "expired", "at exp")
-	refusedAt(t, v, token, start, "expired", "at nbf")
+	cfg.Leeway = time.Minute
+	i, v := mustIssuer[custom](t, cfg), mustVerifier[custom](t, cfg)
+	end := t0.Add(lifetime + cfg.Leeway) // the first instant exp refuses
+
+	last, _ := issue(t, i, jwtx.Claims[custom]{Subject: "u1", NotBefore: end.Add(cfg.Leeway - time.Second)}, t0)
+	if _, err := v.Verify(keyring.NewSecret(last), end.Add(-time.Second)); err != nil {
+		t.Errorf("a second under twice the leeway: %v", err)
+	}
+	never, _ := issue(t, i, jwtx.Claims[custom]{Subject: "u1", NotBefore: end.Add(cfg.Leeway)}, t0)
+	refusedAt(t, v, never, end.Add(-1), "early", "the last instant before exp refuses")
+	refusedAt(t, v, never, end, "expired", "the first instant nbf allows")
 }
 
 // remote is a key held elsewhere: it offers crypto.Signer and nothing else, and

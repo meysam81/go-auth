@@ -414,7 +414,7 @@ func newRS256(given crypto.PublicKey) (public, error) {
 		return nil, fmt.Errorf("RS256 needs an *rsa.PublicKey, not %T", given)
 	}
 	// BitLen ignores the sign.
-	if k == nil || k.N == nil || k.N.Sign() < 0 || k.N.BitLen() < minRSABits {
+	if k == nil || k.N == nil || k.N.Sign() != 1 || k.N.BitLen() < minRSABits {
 		return nil, fmt.Errorf("RS256 needs a modulus of at least %d bits", minRSABits)
 	}
 	if k.N.Bit(0) == 0 || k.E < 3 || k.E%2 == 0 || k.E > maxRSAExp {
