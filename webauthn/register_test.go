@@ -3,7 +3,6 @@ package webauthn_test
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,9 +34,8 @@ var (
 	securityKey = webauthn.RegistrationOptions{Kind: webauthn.SecurityKey, Purpose: purpose}
 )
 
-// clock is a settable time source the relying party and the flow store share.
-// It starts at the wall clock because go-webauthn checks a session's expiry
-// against time.Now.
+// clock is a settable time source for the relying party, which passes it on to
+// the flow store.
 type clock struct {
 	t  time.Time
 	mu sync.Mutex
@@ -55,6 +53,12 @@ func (c *clock) Advance(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.t = c.t.Add(d)
+}
+
+func (c *clock) Set(t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = t
 }
 
 // flowRecorder is a store.FlowStore that records every Put and Take.
@@ -591,15 +595,22 @@ func TestRegister_FlowOfAnotherKind(t *testing.T) {
 	puts, _ := h.flows.recorded()
 	foreign := puts[0].flow
 	foreign.Kind = "webauthn.passkey"
-	const foreignID = "foreign-flow-id"
-	if err := h.flows.Put(t.Context(), foreignID, foreign, h.clock.Now()); err != nil {
+	foreignID, err := store.NewFlowID()
+	if err != nil {
+		t.Fatalf("NewFlowID: %v", err)
+	}
+	if err = h.flows.Put(t.Context(), foreignID, foreign, h.clock.Now()); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 
 	e := expectFor(alice, b)
 	e.FlowID = foreignID
-	_, err := h.finish(t, e, respond(t, passkeyAuthenticator(t), b))
+	before := h.flows.takeCount()
+	_, err = h.finish(t, e, respond(t, passkeyAuthenticator(t), b))
 	h.requireRefused(t, err, alice)
+	if got := h.flows.takeCount(); got != before+1 {
+		t.Fatalf("the store saw %d Takes, want 1: the refusal must be the kind, not the shape of the id", got-before)
+	}
 }
 
 // Two relying parties share one flow store and accept the same origin: a
@@ -746,9 +757,7 @@ func TestRegister_SameAuthenticatorOtherSubject_ErrDuplicate(t *testing.T) {
 func TestBeginRegistration_FlowRecord(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	start := time.Now()
 	b := h.begin(t, alice, passkey)
-	end := time.Now()
 
 	puts, _ := h.flows.recorded()
 	if len(puts) != 1 {
@@ -758,13 +767,11 @@ func TestBeginRegistration_FlowRecord(t *testing.T) {
 	if p.id != b.FlowID || p.flow.Kind != "webauthn.register" {
 		t.Errorf("flow %q of kind %q, want %q of kind webauthn.register", p.id, p.flow.Kind, b.FlowID)
 	}
-	if raw, err := base64.RawURLEncoding.DecodeString(b.FlowID); err != nil || len(raw) != 32 {
-		t.Errorf("FlowID %q is not 32 bytes of base64url (%d bytes, %v)", b.FlowID, len(raw), err)
+	if !store.ValidFlowID(b.FlowID) {
+		t.Errorf("FlowID %q is not a library flow id", b.FlowID)
 	}
-	// go-webauthn sets the session's expiry from the wall clock; the flow
-	// expires with it.
-	if p.flow.ExpiresAt.Before(start.Add(5*time.Minute)) || p.flow.ExpiresAt.After(end.Add(5*time.Minute)) {
-		t.Errorf("ExpiresAt = %v, want Begin's wall clock plus 5m (%v to %v)", p.flow.ExpiresAt, start, end)
+	if want := h.clock.Now().Add(5 * time.Minute); !p.flow.ExpiresAt.Equal(want) || !p.now.Equal(h.clock.Now()) {
+		t.Errorf("Put at %v of a flow expiring %v, want at %v expiring %v", p.now, p.flow.ExpiresAt, h.clock.Now(), want)
 	}
 }
 

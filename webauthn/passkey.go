@@ -43,12 +43,12 @@ func (rp *RP) BeginPasskey(ctx context.Context, flows store.FlowStore, opts Pass
 	if err != nil {
 		return Begun{}, fmt.Errorf("webauthn: encode request options: %w", err)
 	}
-	id, err := rp.putFlow(ctx, flows, flowPasskey, &flowPayload{
+	id, err := rp.putFlow(ctx, flows, KindPasskey, &flowPayload{
 		Purpose:   opts.Purpose,
 		RPID:      rp.id,
 		RequireUV: session.UserVerification == protocol.VerificationRequired,
 		Session:   *session,
-	}, session.Expires)
+	})
 	if err != nil {
 		return Begun{}, err
 	}
@@ -81,7 +81,7 @@ func (rp *RP) FinishPasskey(ctx context.Context, flows store.FlowStore, creds Cr
 	if len(response) > maxResponseSize {
 		return Verified{}, fail(ErrInvalidCredentials, "response larger than 64 KiB", nil)
 	}
-	p, err := rp.takeFlow(ctx, flows, e, flowPasskey)
+	p, err := rp.takeFlow(ctx, flows, e, KindPasskey)
 	if err != nil {
 		return Verified{}, err
 	}

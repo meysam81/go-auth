@@ -58,14 +58,14 @@ func (rp *RP) BeginRegistration(ctx context.Context, flows store.FlowStore, cred
 	if err != nil {
 		return Begun{}, fmt.Errorf("webauthn: encode creation options: %w", err)
 	}
-	id, err := rp.putFlow(ctx, flows, flowRegister, &flowPayload{
+	id, err := rp.putFlow(ctx, flows, KindRegistration, &flowPayload{
 		Purpose:   opts.Purpose,
 		Subject:   sub.ID,
 		Handle:    handle,
 		RPID:      rp.id,
 		RequireUV: session.UserVerification == protocol.VerificationRequired,
 		Session:   *session,
-	}, session.Expires)
+	})
 	if err != nil {
 		return Begun{}, err
 	}
@@ -140,7 +140,7 @@ func (rp *RP) FinishRegistration(ctx context.Context, flows store.FlowStore, cre
 	if len(response) > maxResponseSize {
 		return Credential{}, fail(ErrInvalidCredentials, "response larger than 64 KiB", nil)
 	}
-	p, err := rp.takeFlow(ctx, flows, e, flowRegister)
+	p, err := rp.takeFlow(ctx, flows, e, KindRegistration)
 	if err != nil {
 		return Credential{}, err
 	}

@@ -69,14 +69,14 @@ func (rp *RP) BeginSecondFactor(ctx context.Context, flows store.FlowStore, cred
 	if err != nil {
 		return Begun{}, fmt.Errorf("webauthn: encode request options: %w", err)
 	}
-	id, err := rp.putFlow(ctx, flows, flowSecondFactor, &flowPayload{
+	id, err := rp.putFlow(ctx, flows, KindSecondFactor, &flowPayload{
 		Purpose:   opts.Purpose,
 		Subject:   subject,
 		Handle:    handle,
 		RPID:      rp.id,
 		RequireUV: session.UserVerification == protocol.VerificationRequired,
 		Session:   *session,
-	}, session.Expires)
+	})
 	if err != nil {
 		return Begun{}, err
 	}
@@ -116,7 +116,7 @@ func (rp *RP) FinishSecondFactor(ctx context.Context, flows store.FlowStore, cre
 	if len(response) > maxResponseSize {
 		return Verified{}, fail(ErrInvalidCredentials, "response larger than 64 KiB", nil)
 	}
-	p, err := rp.takeFlow(ctx, flows, e, flowSecondFactor)
+	p, err := rp.takeFlow(ctx, flows, e, KindSecondFactor)
 	if err != nil {
 		return Verified{}, err
 	}

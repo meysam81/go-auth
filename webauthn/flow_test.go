@@ -84,9 +84,9 @@ func validPayload(rp *RP) flowPayload {
 	}
 }
 
-// testNow is the clock of newTestRP, a minute before validPayload's session
-// expires.
-var testNow = time.Unix(1_699_999_940, 0).UTC()
+// testNow is the clock of newTestRP, far from the wall clock: only the flow's
+// own expiry is judged by it.
+var testNow = time.Unix(1_700_000_000, 0).UTC()
 
 func newTestRP(t *testing.T) *RP {
 	t.Helper()
@@ -100,21 +100,22 @@ func newTestRP(t *testing.T) *RP {
 }
 
 // Every SessionData field go-webauthn reads at Finish survives the flow
-// payload, Expires included: go-webauthn enforces the timeout from it.
+// payload, Expires included: go-webauthn checks it as well as the flow's own
+// expiry, which comes from the relying party's clock.
 func TestFlow_RoundTripsSessionData(t *testing.T) {
 	t.Parallel()
 	rp := newTestRP(t)
 	in := validPayload(rp)
 	flows := newMapFlows()
-	id, err := rp.putFlow(t.Context(), flows, flowRegister, &in, in.Session.Expires)
+	id, err := rp.putFlow(t.Context(), flows, KindRegistration, &in)
 	if err != nil {
 		t.Fatalf("putFlow: %v", err)
 	}
-	if f := flows.flows[id]; f.Kind != flowRegister || !f.ExpiresAt.Equal(in.Session.Expires) {
-		t.Fatalf("stored flow kind %q expiring %v, want %q expiring %v", f.Kind, f.ExpiresAt, flowRegister, in.Session.Expires)
+	if f := flows.flows[id]; f.Kind != KindRegistration || !f.ExpiresAt.Equal(testNow.Add(defaultTimeout)) {
+		t.Fatalf("stored flow kind %q expiring %v, want %q expiring %v", f.Kind, f.ExpiresAt, KindRegistration, testNow.Add(defaultTimeout))
 	}
 
-	out, err := rp.takeFlow(t.Context(), flows, Expect{FlowID: id, Purpose: in.Purpose, Subject: in.Subject}, flowRegister)
+	out, err := rp.takeFlow(t.Context(), flows, Expect{FlowID: id, Purpose: in.Purpose, Subject: in.Subject}, KindRegistration)
 	if err != nil {
 		t.Fatalf("takeFlow: %v", err)
 	}
@@ -161,15 +162,39 @@ func TestTakeFlow_StoreFaults(t *testing.T) {
 			p := validPayload(rp)
 			tc.edit(&p)
 			flows := newMapFlows()
-			id, err := rp.putFlow(t.Context(), flows, flowRegister, &p, p.Session.Expires)
+			id, err := rp.putFlow(t.Context(), flows, KindRegistration, &p)
 			if err != nil {
 				t.Fatalf("putFlow: %v", err)
 			}
-			_, err = rp.takeFlow(t.Context(), flows, Expect{FlowID: id, Purpose: p.Purpose, Subject: p.Subject}, flowRegister)
+			_, err = rp.takeFlow(t.Context(), flows, Expect{FlowID: id, Purpose: p.Purpose, Subject: p.Subject}, KindRegistration)
 			if !errors.Is(err, ErrInvalidCredentials) || !strings.Contains(err.Error(), "store fault") {
 				t.Fatalf("err = %v, want a store-fault ErrInvalidCredentials", err)
 			}
 		})
+	}
+}
+
+// kindBlindFlows is a store that ignores the kind a Take names.
+type kindBlindFlows struct{ *mapFlows }
+
+func (s kindBlindFlows) Take(ctx context.Context, id, _ string, now time.Time) (store.Flow, error) {
+	return s.mapFlows.Take(ctx, id, s.flows[id].Kind, now)
+}
+
+// The store must not hand out a flow of another kind. When it does, the
+// package's own check refuses it: this payload would pass every other one.
+func TestTakeFlow_StoreIgnoringKindIsRefused(t *testing.T) {
+	t.Parallel()
+	rp := newTestRP(t)
+	p := validPayload(rp)
+	flows := kindBlindFlows{newMapFlows()}
+	id, err := rp.putFlow(t.Context(), flows, KindSecondFactor, &p)
+	if err != nil {
+		t.Fatalf("putFlow: %v", err)
+	}
+	_, err = rp.takeFlow(t.Context(), flows, Expect{FlowID: id, Purpose: p.Purpose, Subject: p.Subject}, KindRegistration)
+	if !errors.Is(err, ErrInvalidCredentials) || !strings.Contains(err.Error(), "store fault: flow of another ceremony") {
+		t.Fatalf("err = %v, want a store-fault ErrInvalidCredentials", err)
 	}
 }
 
@@ -198,11 +223,11 @@ func TestTakeFlow_PasskeyStoreFaults(t *testing.T) {
 			p.Subject, p.Handle, p.Session.UserID = "", nil, nil
 			tc.edit(&p)
 			flows := newMapFlows()
-			id, err := rp.putFlow(t.Context(), flows, flowPasskey, &p, p.Session.Expires)
+			id, err := rp.putFlow(t.Context(), flows, KindPasskey, &p)
 			if err != nil {
 				t.Fatalf("putFlow: %v", err)
 			}
-			_, err = rp.takeFlow(t.Context(), flows, Expect{FlowID: id, Purpose: p.Purpose, Subject: p.Subject}, flowPasskey)
+			_, err = rp.takeFlow(t.Context(), flows, Expect{FlowID: id, Purpose: p.Purpose, Subject: p.Subject}, KindPasskey)
 			if !tc.fault {
 				if err != nil {
 					t.Fatalf("takeFlow: %v", err)
@@ -242,11 +267,11 @@ func TestTakeFlow_SecondFactorStoreFaults(t *testing.T) {
 			p.Session.Extensions, p.Session.CredParams, p.Session.Mediation = protocol.SessionExtensions{}, nil, ""
 			tc.edit(&p)
 			flows := newMapFlows()
-			id, err := rp.putFlow(t.Context(), flows, flowSecondFactor, &p, p.Session.Expires)
+			id, err := rp.putFlow(t.Context(), flows, KindSecondFactor, &p)
 			if err != nil {
 				t.Fatalf("putFlow: %v", err)
 			}
-			_, err = rp.takeFlow(t.Context(), flows, Expect{FlowID: id, Purpose: p.Purpose, Subject: p.Subject}, flowSecondFactor)
+			_, err = rp.takeFlow(t.Context(), flows, Expect{FlowID: id, Purpose: p.Purpose, Subject: p.Subject}, KindSecondFactor)
 			if !tc.fault {
 				if err != nil {
 					t.Fatalf("takeFlow: %v", err)

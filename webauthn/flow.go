@@ -3,13 +3,10 @@ package webauthn
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
@@ -17,20 +14,17 @@ import (
 	"github.com/meysam81/go-auth/v2/store"
 )
 
-// Flow kinds: the ceremony that wrote a flow. A Finish takes only its own kind.
+// The kinds of flow this package stores: which ceremony wrote it. A Finish
+// takes only its own kind. An application names one to [store.TakeFirst].
 const (
-	flowRegister     = "webauthn.register"
-	flowPasskey      = "webauthn.passkey" //nolint:gosec // G101: a flow kind, not a credential
-	flowSecondFactor = "webauthn.second_factor"
+	KindRegistration = "webauthn.register"
+	KindPasskey      = "webauthn.passkey" //nolint:gosec // G101: a flow kind, not a credential
+	KindSecondFactor = "webauthn.second_factor"
 )
 
-const (
-	flowIDSize = 32 // bytes from crypto/rand, sent base64url
-
-	// maxResponseSize bounds the response a Finish reads. A browser's toJSON()
-	// output is a few KiB; anything past 64 KiB is refused unparsed.
-	maxResponseSize = 64 << 10
-)
+// maxResponseSize bounds the response a Finish reads. A browser's toJSON()
+// output is a few KiB; anything past 64 KiB is refused unparsed.
+const maxResponseSize = 64 << 10
 
 // flowPayload is the state a Begin writes and its Finish reads. The
 // application stores it without interpreting it.
@@ -48,27 +42,19 @@ type flowPayload struct {
 	Session gowebauthn.SessionData `json:"session"` // go-webauthn's documented JSON form
 }
 
-// newFlowID returns a fresh flow ID: 32 bytes from crypto/rand, base64url.
-func newFlowID() (string, error) {
-	b := make([]byte, flowIDSize)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("webauthn: flow ID: %w", err)
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
-}
-
-// putFlow stores p as a flow of kind under a fresh ID, expiring at expires,
-// and returns the ID.
-func (rp *RP) putFlow(ctx context.Context, flows store.FlowStore, kind string, p *flowPayload, expires time.Time) (string, error) {
-	id, err := newFlowID()
+// putFlow stores p as a flow of kind under a fresh ID, expiring one timeout
+// from now, and returns the ID.
+func (rp *RP) putFlow(ctx context.Context, flows store.FlowStore, kind string, p *flowPayload) (string, error) {
+	id, err := store.NewFlowID()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("webauthn: %w", err)
 	}
 	payload, err := json.Marshal(p)
 	if err != nil {
 		return "", fmt.Errorf("webauthn: encode flow: %w", err)
 	}
-	if err = flows.Put(ctx, id, store.Flow{Kind: kind, Payload: payload, ExpiresAt: expires}, rp.now()); err != nil {
+	now := rp.now()
+	if err = flows.Put(ctx, id, store.Flow{Kind: kind, Payload: payload, ExpiresAt: now.Add(rp.timeout)}, now); err != nil {
 		return "", fmt.Errorf("webauthn: store flow: %w", err)
 	}
 	return id, nil
@@ -77,21 +63,23 @@ func (rp *RP) putFlow(ctx context.Context, flows store.FlowStore, kind string, p
 // takeFlow consumes the flow e names and returns its payload, decoded into a
 // fresh value. The flow must be of kind, written by this relying party, for
 // e.Purpose and for e.Subject, and agree with what the package itself writes
-// (payloadFault). Every refusal is ErrInvalidCredentials; a store error other
+// (payloadFault). An ID that is not one of the library's is refused without a
+// store call, so a client cannot consume a flow of the application's own by
+// naming it. Every refusal is ErrInvalidCredentials; a store error other
 // than store.ErrNotFound is returned wrapped, as the infrastructure failure it
 // is.
 func (rp *RP) takeFlow(ctx context.Context, flows store.FlowStore, e Expect, kind string) (flowPayload, error) {
-	if e.FlowID == "" {
-		return flowPayload{}, fail(ErrInvalidCredentials, "no flow ID", nil)
+	if !store.ValidFlowID(e.FlowID) {
+		return flowPayload{}, fail(ErrInvalidCredentials, "malformed flow ID", nil)
 	}
 	f, err := flows.Take(ctx, e.FlowID, kind, rp.now())
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return flowPayload{}, fail(ErrInvalidCredentials, "flow missing, expired or already used", nil)
+		return flowPayload{}, fail(ErrInvalidCredentials, "flow missing, expired, already used or of another ceremony", nil)
 	case err != nil:
 		return flowPayload{}, fmt.Errorf("webauthn: take flow: %w", err)
 	case f.Kind != kind:
-		return flowPayload{}, fail(ErrInvalidCredentials, "flow of another ceremony", nil)
+		return flowPayload{}, fail(ErrInvalidCredentials, "store fault: flow of another ceremony", nil)
 	}
 
 	var p flowPayload
@@ -126,15 +114,15 @@ func (rp *RP) takeFlow(ctx context.Context, flows store.FlowStore, e Expect, kin
 func (rp *RP) payloadFault(p *flowPayload, kind string) string {
 	s := &p.Session
 	switch {
-	case (kind == flowRegister || kind == flowSecondFactor) && p.Subject == "":
+	case (kind == KindRegistration || kind == KindSecondFactor) && p.Subject == "":
 		return "flow names no subject"
-	case (kind == flowRegister || kind == flowSecondFactor) && !bytes.Equal(s.UserID, p.Handle):
+	case (kind == KindRegistration || kind == KindSecondFactor) && !bytes.Equal(s.UserID, p.Handle):
 		return "session user ID differs from the flow's user handle"
-	case kind == flowSecondFactor && len(s.AllowedCredentialIDs) == 0:
+	case kind == KindSecondFactor && len(s.AllowedCredentialIDs) == 0:
 		return "second-factor session lists no credentials"
-	case kind == flowPasskey && p.Subject != "":
+	case kind == KindPasskey && p.Subject != "":
 		return "passkey flow names a subject"
-	case kind == flowPasskey && !p.RequireUV:
+	case kind == KindPasskey && !p.RequireUV:
 		return "passkey flow without user verification"
 	case s.RelyingPartyID != rp.id:
 		return "session for another RP ID"
