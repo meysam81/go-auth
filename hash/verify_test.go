@@ -254,8 +254,10 @@ func TestNULInputNeverRewritesAPassword(t *testing.T) {
 	p := cheapPolicy(t)
 	requireMismatch(t, "password, NUL, password", p, "password\x00password", hash.GoldenBcrypt4)
 	requireMismatch(t, "71 bytes and a NUL", p, hash.LongPassword[:71]+"\x00", hash.GoldenBcrypt71)
-	if res, err := verify(t, p, "a\x00b", hash.GoldenBcryptNUL); err != nil || res != (hash.Result{}) {
-		t.Errorf("a password that holds a NUL: Verify = %+v, %v, want a match without a rehash", res, err)
+	for password, encoded := range map[string]string{"a\x00b": hash.GoldenBcryptNUL, "\x00a": hash.GoldenBcryptNULFirst} {
+		if res, err := verify(t, p, password, encoded); err != nil || res != (hash.Result{}) {
+			t.Errorf("%q on its own string: Verify = %+v, %v, want a match without a rehash", password, res, err)
+		}
 	}
 }
 
