@@ -15,8 +15,8 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 
-	"github.com/meysam81/go-auth/v2/authtest"
 	"github.com/meysam81/go-auth/v2/authtest/flowtest"
+	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
@@ -145,7 +145,7 @@ type harness struct {
 	rp    *webauthn.RP
 	clock *clock
 	flows *flowRecorder
-	creds *authtest.MemoryWebAuthnStore
+	creds *webauthntest.MemoryStore
 }
 
 // newHarness returns a relying party for example.test with memory stores;
@@ -165,7 +165,7 @@ func newHarness(t *testing.T, edit func(*webauthn.Config)) *harness {
 		rp:    rp,
 		clock: clk,
 		flows: &flowRecorder{FlowStore: flowtest.NewMemoryStore()},
-		creds: authtest.NewMemoryWebAuthnStore(),
+		creds: webauthntest.NewMemoryStore(),
 	}
 }
 
@@ -189,7 +189,7 @@ func (h *harness) finish(t *testing.T, e webauthn.Expect, response []byte) (weba
 
 // attempt runs one registration: Begin, a answers the options with tampers,
 // edit (when non-nil) changes the Expect, and Finish.
-func (h *harness) attempt(t *testing.T, a *authtest.Authenticator, sub webauthn.Subject, opts webauthn.RegistrationOptions, edit func(*webauthn.Expect), tampers ...authtest.Tamper) (webauthn.Credential, error) {
+func (h *harness) attempt(t *testing.T, a *webauthntest.Authenticator, sub webauthn.Subject, opts webauthn.RegistrationOptions, edit func(*webauthn.Expect), tampers ...webauthntest.Tamper) (webauthn.Credential, error) {
 	t.Helper()
 	b := h.begin(t, sub, opts)
 	e := expectFor(sub, b)
@@ -220,7 +220,7 @@ func (h *harness) requireRefused(t *testing.T, err error, sub webauthn.Subject) 
 	}
 }
 
-func respond(t *testing.T, a *authtest.Authenticator, b webauthn.Begun, tampers ...authtest.Tamper) []byte {
+func respond(t *testing.T, a *webauthntest.Authenticator, b webauthn.Begun, tampers ...webauthntest.Tamper) []byte {
 	t.Helper()
 	resp, err := a.Register(b.Options, origin, tampers...)
 	if err != nil {
@@ -229,9 +229,9 @@ func respond(t *testing.T, a *authtest.Authenticator, b webauthn.Begun, tampers 
 	return resp
 }
 
-func newAuthenticator(t *testing.T, cfg authtest.AuthenticatorConfig) *authtest.Authenticator {
+func newAuthenticator(t *testing.T, cfg webauthntest.AuthenticatorConfig) *webauthntest.Authenticator {
 	t.Helper()
-	a, err := authtest.NewAuthenticator(cfg)
+	a, err := webauthntest.NewAuthenticator(cfg)
 	if err != nil {
 		t.Fatalf("NewAuthenticator: %v", err)
 	}
@@ -239,9 +239,9 @@ func newAuthenticator(t *testing.T, cfg authtest.AuthenticatorConfig) *authtest.
 }
 
 // passkeyAuthenticator verifies the user and keeps a discoverable credential.
-func passkeyAuthenticator(t *testing.T) *authtest.Authenticator {
+func passkeyAuthenticator(t *testing.T) *webauthntest.Authenticator {
 	t.Helper()
-	return newAuthenticator(t, authtest.AuthenticatorConfig{UserVerified: true, Discoverable: true})
+	return newAuthenticator(t, webauthntest.AuthenticatorConfig{UserVerified: true, Discoverable: true})
 }
 
 func isSentinel(err error) bool {
@@ -293,13 +293,13 @@ func decodeOptions(t *testing.T, b webauthn.Begun) creationOptions {
 	return o
 }
 
-func clearUserPresence(c *authtest.Ceremony) { c.Flags &^= byte(protocol.FlagUserPresent) }
+func clearUserPresence(c *webauthntest.Ceremony) { c.Flags &^= byte(protocol.FlagUserPresent) }
 
 func TestRegister_Passkey_StoresCredential(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
 	aaguid := [16]byte{0xa1, 0xb2, 0xc3, 0xd4, 15: 0x01}
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{
 		UserVerified: true, Discoverable: true, BackupEligible: true, BackupState: true, AAGUID: aaguid,
 	})
 
@@ -364,8 +364,8 @@ func TestRegister_AlgorithmFromAttestedKey(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, nil)
-			a := newAuthenticator(t, authtest.AuthenticatorConfig{Algorithm: tc.key, UserVerified: true, Discoverable: true})
-			c, err := h.attempt(t, a, alice, passkey, nil, func(c *authtest.Ceremony) { c.ReportedAlgorithm = tc.claimed })
+			a := newAuthenticator(t, webauthntest.AuthenticatorConfig{Algorithm: tc.key, UserVerified: true, Discoverable: true})
+			c, err := h.attempt(t, a, alice, passkey, nil, func(c *webauthntest.Ceremony) { c.ReportedAlgorithm = tc.claimed })
 			if err != nil {
 				t.Fatalf("FinishRegistration: %v", err)
 			}
@@ -434,7 +434,7 @@ func TestRegister_SecurityKey_Options(t *testing.T) {
 func TestRegister_SecurityKey_WithoutUserVerification(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{})
 	c, err := h.attempt(t, a, alice, securityKey, nil)
 	if err != nil {
 		t.Fatalf("FinishRegistration: %v", err)
@@ -497,7 +497,7 @@ func TestRegister_Conditional(t *testing.T) {
 		t.Errorf("userVerification = %q, want preferred", uv)
 	}
 
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{Discoverable: true}) // UV=0
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{Discoverable: true}) // UV=0
 	c, err := h.finish(t, expectFor(alice, b), respond(t, a, b, clearUserPresence))
 	if err != nil {
 		t.Fatalf("FinishRegistration (UP=0, UV=0, conditional): %v", err)
@@ -511,7 +511,7 @@ func TestRegister_WrongOrigin(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
 	_, err := h.attempt(t, passkeyAuthenticator(t), alice, passkey, nil,
-		func(c *authtest.Ceremony) { c.Origin = "https://evil.example.test" })
+		func(c *webauthntest.Ceremony) { c.Origin = "https://evil.example.test" })
 	h.requireRefused(t, err, alice)
 }
 
@@ -519,7 +519,7 @@ func TestRegister_WrongOrigin(t *testing.T) {
 func TestRegister_TopOrigin(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	_, err := h.attempt(t, passkeyAuthenticator(t), alice, passkey, nil, func(c *authtest.Ceremony) {
+	_, err := h.attempt(t, passkeyAuthenticator(t), alice, passkey, nil, func(c *webauthntest.Ceremony) {
 		c.CrossOrigin = true
 		c.TopOrigin = "https://evil.example"
 	})
@@ -530,7 +530,7 @@ func TestRegister_TopOriginOnly(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
 	_, err := h.attempt(t, passkeyAuthenticator(t), alice, passkey, nil,
-		func(c *authtest.Ceremony) { c.TopOrigin = "https://evil.example" })
+		func(c *webauthntest.Ceremony) { c.TopOrigin = "https://evil.example" })
 	h.requireRefused(t, err, alice)
 }
 
@@ -651,7 +651,7 @@ func TestRegister_EmptyFlowID(t *testing.T) {
 func TestRegister_DisallowedAlgorithm(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, func(c *webauthn.Config) { c.Algorithms = []int{-7} })
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{Algorithm: -8, UserVerified: true, Discoverable: true})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{Algorithm: -8, UserVerified: true, Discoverable: true})
 	_, err := h.attempt(t, a, alice, passkey, nil)
 	h.requireRefused(t, err, alice)
 }
@@ -660,15 +660,15 @@ func TestRegister_DisallowedAlgorithm(t *testing.T) {
 func TestRegister_DisallowedAlgorithm_ForgedClaim(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, func(c *webauthn.Config) { c.Algorithms = []int{-7} })
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{Algorithm: -8, UserVerified: true, Discoverable: true})
-	_, err := h.attempt(t, a, alice, passkey, nil, func(c *authtest.Ceremony) { c.ReportedAlgorithm = -7 })
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{Algorithm: -8, UserVerified: true, Discoverable: true})
+	_, err := h.attempt(t, a, alice, passkey, nil, func(c *webauthntest.Ceremony) { c.ReportedAlgorithm = -7 })
 	h.requireRefused(t, err, alice)
 }
 
 func TestRegister_BackupStateWithoutEligibility(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{UserVerified: true, Discoverable: true, BackupState: true})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{UserVerified: true, Discoverable: true, BackupState: true})
 	_, err := h.attempt(t, a, alice, passkey, nil)
 	h.requireRefused(t, err, alice)
 }
@@ -683,7 +683,7 @@ func TestRegister_WithoutUserPresence(t *testing.T) {
 func TestRegister_Passkey_WithoutUserVerification(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{Discoverable: true}) // UV=0
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{Discoverable: true}) // UV=0
 	_, err := h.attempt(t, a, alice, passkey, nil)
 	h.requireRefused(t, err, alice)
 }

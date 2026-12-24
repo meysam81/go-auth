@@ -1,4 +1,4 @@
-package authtest
+package webauthntest
 
 import (
 	"bytes"
@@ -11,19 +11,19 @@ import (
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
 
-// MemoryWebAuthnStore is an in-memory [webauthn.CredentialStore] and
+// MemoryStore is an in-memory [webauthn.CredentialStore] and
 // [webauthn.HandleStore]. For tests and examples, never production. It
 // deep-copies credentials on the way in and out. The zero value is ready to use.
-type MemoryWebAuthnStore struct {
+type MemoryStore struct {
 	handles  map[string][]byte // subject -> handle
 	byHandle map[string]string // string(handle) -> subject
 	creds    []webauthn.Credential
 	mu       sync.Mutex
 }
 
-// NewMemoryWebAuthnStore returns an empty [MemoryWebAuthnStore].
-func NewMemoryWebAuthnStore() *MemoryWebAuthnStore {
-	return &MemoryWebAuthnStore{}
+// NewMemoryStore returns an empty [MemoryStore].
+func NewMemoryStore() *MemoryStore {
+	return &MemoryStore{}
 }
 
 func cloneCredential(c webauthn.Credential) webauthn.Credential {
@@ -38,7 +38,7 @@ func cloneCredential(c webauthn.Credential) webauthn.Credential {
 }
 
 // Insert stores c, refusing an ID any subject already holds.
-func (m *MemoryWebAuthnStore) Insert(_ context.Context, c webauthn.Credential) error {
+func (m *MemoryStore) Insert(_ context.Context, c webauthn.Credential) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i := range m.creds {
@@ -51,7 +51,7 @@ func (m *MemoryWebAuthnStore) Insert(_ context.Context, c webauthn.Credential) e
 }
 
 // List returns the subject's credentials for rpID, in insertion order.
-func (m *MemoryWebAuthnStore) List(_ context.Context, subject, rpID string) ([]webauthn.Credential, error) {
+func (m *MemoryStore) List(_ context.Context, subject, rpID string) ([]webauthn.Credential, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []webauthn.Credential
@@ -65,7 +65,7 @@ func (m *MemoryWebAuthnStore) List(_ context.Context, subject, rpID string) ([]w
 
 // find returns the index of the subject's credential id, or -1. The caller
 // holds the lock.
-func (m *MemoryWebAuthnStore) find(subject string, id []byte) int {
+func (m *MemoryStore) find(subject string, id []byte) int {
 	return slices.IndexFunc(m.creds, func(c webauthn.Credential) bool {
 		return c.Subject == subject && bytes.Equal(c.ID, id)
 	})
@@ -73,7 +73,7 @@ func (m *MemoryWebAuthnStore) find(subject string, id []byte) int {
 
 // RecordAssertion applies u only while the stored counter still equals
 // u.PrevSignCount.
-func (m *MemoryWebAuthnStore) RecordAssertion(_ context.Context, u webauthn.AssertionUpdate) (bool, error) {
+func (m *MemoryStore) RecordAssertion(_ context.Context, u webauthn.AssertionUpdate) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	i := m.find(u.Subject, u.CredentialID)
@@ -90,7 +90,7 @@ func (m *MemoryWebAuthnStore) RecordAssertion(_ context.Context, u webauthn.Asse
 }
 
 // MarkCloneSuspected sets CloneSuspectedAt on the credential.
-func (m *MemoryWebAuthnStore) MarkCloneSuspected(_ context.Context, subject string, id []byte, at time.Time) error {
+func (m *MemoryStore) MarkCloneSuspected(_ context.Context, subject string, id []byte, at time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	i := m.find(subject, id)
@@ -102,7 +102,7 @@ func (m *MemoryWebAuthnStore) MarkCloneSuspected(_ context.Context, subject stri
 }
 
 // Ensure returns the subject's handle, storing h first when it has none.
-func (m *MemoryWebAuthnStore) Ensure(_ context.Context, subject string, h []byte) ([]byte, error) {
+func (m *MemoryStore) Ensure(_ context.Context, subject string, h []byte) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if have, ok := m.handles[subject]; ok {
@@ -120,7 +120,7 @@ func (m *MemoryWebAuthnStore) Ensure(_ context.Context, subject string, h []byte
 }
 
 // Subject resolves a handle, or returns [store.ErrNotFound].
-func (m *MemoryWebAuthnStore) Subject(_ context.Context, handle []byte) (string, error) {
+func (m *MemoryStore) Subject(_ context.Context, handle []byte) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.byHandle[string(handle)]
@@ -132,7 +132,7 @@ func (m *MemoryWebAuthnStore) Subject(_ context.Context, handle []byte) (string,
 
 // Delete removes a credential. It is a test helper standing in for the
 // application's own delete query; it does nothing when the credential is absent.
-func (m *MemoryWebAuthnStore) Delete(subject string, id []byte) {
+func (m *MemoryStore) Delete(subject string, id []byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if i := m.find(subject, id); i >= 0 {
@@ -141,6 +141,6 @@ func (m *MemoryWebAuthnStore) Delete(subject string, id []byte) {
 }
 
 var (
-	_ webauthn.CredentialStore = (*MemoryWebAuthnStore)(nil)
-	_ webauthn.HandleStore     = (*MemoryWebAuthnStore)(nil)
+	_ webauthn.CredentialStore = (*MemoryStore)(nil)
+	_ webauthn.HandleStore     = (*MemoryStore)(nil)
 )

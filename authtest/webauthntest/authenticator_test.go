@@ -1,4 +1,4 @@
-package authtest_test
+package webauthntest_test
 
 import (
 	"bytes"
@@ -19,7 +19,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 )
 
 // These tests drive the authenticator against bare go-webauthn, so they prove
@@ -55,9 +55,9 @@ func newRP(t *testing.T) *webauthn.WebAuthn {
 	return w
 }
 
-func newAuthenticator(t *testing.T, cfg authtest.AuthenticatorConfig) *authtest.Authenticator {
+func newAuthenticator(t *testing.T, cfg webauthntest.AuthenticatorConfig) *webauthntest.Authenticator {
 	t.Helper()
-	a, err := authtest.NewAuthenticator(cfg)
+	a, err := webauthntest.NewAuthenticator(cfg)
 	if err != nil {
 		t.Fatalf("NewAuthenticator: %v", err)
 	}
@@ -74,7 +74,7 @@ func marshal(t *testing.T, v any) []byte {
 }
 
 // tryRegister runs one registration ceremony and returns go-webauthn's verdict.
-func tryRegister(t *testing.T, w *webauthn.WebAuthn, a *authtest.Authenticator, u *user, opts []webauthn.RegistrationOption, tampers ...authtest.Tamper) (*webauthn.Credential, error) {
+func tryRegister(t *testing.T, w *webauthn.WebAuthn, a *webauthntest.Authenticator, u *user, opts []webauthn.RegistrationOption, tampers ...webauthntest.Tamper) (*webauthn.Credential, error) {
 	t.Helper()
 	creation, session, err := w.BeginRegistration(u, opts...)
 	if err != nil {
@@ -93,7 +93,7 @@ func tryRegister(t *testing.T, w *webauthn.WebAuthn, a *authtest.Authenticator, 
 
 // register registers a with a fresh user and returns that user holding the
 // new credential.
-func register(t *testing.T, w *webauthn.WebAuthn, a *authtest.Authenticator, opts ...webauthn.RegistrationOption) (*user, *webauthn.Credential) {
+func register(t *testing.T, w *webauthn.WebAuthn, a *webauthntest.Authenticator, opts ...webauthn.RegistrationOption) (*user, *webauthn.Credential) {
 	t.Helper()
 	u := &user{id: []byte("user-handle-0123456789abcdef")}
 	cred, err := tryRegister(t, w, a, u, opts)
@@ -106,7 +106,7 @@ func register(t *testing.T, w *webauthn.WebAuthn, a *authtest.Authenticator, opt
 
 // assertion has authenticator a answer a login challenge for u and returns
 // the parsed response with the session it answers.
-func assertion(t *testing.T, w *webauthn.WebAuthn, a *authtest.Authenticator, u *user, opts []webauthn.LoginOption, tampers ...authtest.Tamper) (*protocol.ParsedCredentialAssertionData, *webauthn.SessionData) {
+func assertion(t *testing.T, w *webauthn.WebAuthn, a *webauthntest.Authenticator, u *user, opts []webauthn.LoginOption, tampers ...webauthntest.Tamper) (*protocol.ParsedCredentialAssertionData, *webauthn.SessionData) {
 	t.Helper()
 	request, session, err := w.BeginLogin(u, opts...)
 	if err != nil {
@@ -124,7 +124,7 @@ func assertion(t *testing.T, w *webauthn.WebAuthn, a *authtest.Authenticator, u 
 }
 
 // login runs one login ceremony and returns go-webauthn's verdict.
-func login(t *testing.T, w *webauthn.WebAuthn, a *authtest.Authenticator, u *user, opts []webauthn.LoginOption, tampers ...authtest.Tamper) (*webauthn.Credential, error) {
+func login(t *testing.T, w *webauthn.WebAuthn, a *webauthntest.Authenticator, u *user, opts []webauthn.LoginOption, tampers ...webauthntest.Tamper) (*webauthn.Credential, error) {
 	t.Helper()
 	parsed, session := assertion(t, w, a, u, opts, tampers...)
 	return w.ValidateLogin(u, *session, parsed)
@@ -196,7 +196,7 @@ func attestedAuthData(t *testing.T, parsed *protocol.ParsedCredentialCreationDat
 	return obj.AuthData
 }
 
-func testRegistersAndAsserts(t *testing.T, cfg authtest.AuthenticatorConfig) {
+func testRegistersAndAsserts(t *testing.T, cfg webauthntest.AuthenticatorConfig) {
 	t.Helper()
 	w := newRP(t)
 	a := newAuthenticator(t, cfg)
@@ -235,7 +235,7 @@ func testRegistersAndAsserts(t *testing.T, cfg authtest.AuthenticatorConfig) {
 
 func TestAuthenticator_ES256_RegistersAndAsserts(t *testing.T) {
 	t.Parallel()
-	testRegistersAndAsserts(t, authtest.AuthenticatorConfig{
+	testRegistersAndAsserts(t, webauthntest.AuthenticatorConfig{
 		Algorithm:    -7,
 		AAGUID:       aaguid,
 		UserVerified: true,
@@ -245,7 +245,7 @@ func TestAuthenticator_ES256_RegistersAndAsserts(t *testing.T) {
 
 func TestAuthenticator_Ed25519_RegistersAndAsserts(t *testing.T) {
 	t.Parallel()
-	testRegistersAndAsserts(t, authtest.AuthenticatorConfig{
+	testRegistersAndAsserts(t, webauthntest.AuthenticatorConfig{
 		Algorithm:      -8,
 		AAGUID:         aaguid,
 		BackupEligible: true,
@@ -270,7 +270,7 @@ func TestNewAuthenticator_Algorithms(t *testing.T) {
 		{1, 0},
 	}
 	for _, tt := range tests {
-		a, err := authtest.NewAuthenticator(authtest.AuthenticatorConfig{Algorithm: tt.alg})
+		a, err := webauthntest.NewAuthenticator(webauthntest.AuthenticatorConfig{Algorithm: tt.alg})
 		if tt.wantAlg == 0 {
 			if err == nil {
 				t.Errorf("NewAuthenticator(Algorithm: %d) = nil error, want an error", tt.alg)
@@ -289,18 +289,18 @@ func TestNewAuthenticator_Algorithms(t *testing.T) {
 
 func TestAuthenticator_TamperOrigin_FailsVerification(t *testing.T) {
 	t.Parallel()
-	phishing := func(c *authtest.Ceremony) { c.Origin = "https://app.example-test.evil" }
+	phishing := func(c *webauthntest.Ceremony) { c.Origin = "https://app.example-test.evil" }
 
 	t.Run("register", func(t *testing.T) {
 		t.Parallel()
-		a := newAuthenticator(t, authtest.AuthenticatorConfig{})
+		a := newAuthenticator(t, webauthntest.AuthenticatorConfig{})
 		_, err := tryRegister(t, newRP(t), a, &user{id: []byte("user-handle")}, nil, phishing)
 		requireProtocolError(t, err, "verification_error", "Error validating origin")
 	})
 	t.Run("assert", func(t *testing.T) {
 		t.Parallel()
 		w := newRP(t)
-		a := newAuthenticator(t, authtest.AuthenticatorConfig{})
+		a := newAuthenticator(t, webauthntest.AuthenticatorConfig{})
 		u, _ := register(t, w, a)
 		_, err := login(t, w, a, u, nil, phishing)
 		requireProtocolError(t, err, "verification_error", "Error validating origin")
@@ -311,9 +311,9 @@ func TestAuthenticator_CorruptSignature_FailsSignature(t *testing.T) {
 	t.Parallel()
 	for _, alg := range []int{-7, -8} {
 		w := newRP(t)
-		a := newAuthenticator(t, authtest.AuthenticatorConfig{Algorithm: alg})
+		a := newAuthenticator(t, webauthntest.AuthenticatorConfig{Algorithm: alg})
 		u, _ := register(t, w, a)
-		_, err := login(t, w, a, u, nil, func(c *authtest.Ceremony) { c.CorruptSignature = true })
+		_, err := login(t, w, a, u, nil, func(c *webauthntest.Ceremony) { c.CorruptSignature = true })
 		requireProtocolError(t, err, "invalid_signature", "")
 	}
 }
@@ -326,33 +326,33 @@ func TestAuthenticator_AssertionTampers_ReachTheirCheck(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name     string
-		cfg      authtest.AuthenticatorConfig
+		cfg      webauthntest.AuthenticatorConfig
 		opts     []webauthn.LoginOption
-		tamper   authtest.Tamper
+		tamper   webauthntest.Tamper
 		wantType string
 		want     string
 	}{
 		{
 			name:     "challenge from another ceremony",
-			tamper:   func(c *authtest.Ceremony) { c.Challenge = base64.RawURLEncoding.EncodeToString(make([]byte, 32)) },
+			tamper:   func(c *webauthntest.Ceremony) { c.Challenge = base64.RawURLEncoding.EncodeToString(make([]byte, 32)) },
 			wantType: "verification_error",
 			want:     "Error validating challenge",
 		},
 		{
 			name:     "registration client data replayed at sign-in",
-			tamper:   func(c *authtest.Ceremony) { c.Type = "webauthn.create" },
+			tamper:   func(c *webauthntest.Ceremony) { c.Type = "webauthn.create" },
 			wantType: "verification_error",
 			want:     "Error validating ceremony type",
 		},
 		{
 			name:     "RP ID hash of another site",
-			tamper:   func(c *authtest.Ceremony) { c.RPID = "evil.test" },
+			tamper:   func(c *webauthntest.Ceremony) { c.RPID = "evil.test" },
 			wantType: "verification_error",
 			want:     "RP Hash mismatch",
 		},
 		{
 			name: "cross-origin iframe",
-			tamper: func(c *authtest.Ceremony) {
+			tamper: func(c *webauthntest.Ceremony) {
 				c.CrossOrigin = true
 				c.TopOrigin = "https://evil.test"
 			},
@@ -361,13 +361,13 @@ func TestAuthenticator_AssertionTampers_ReachTheirCheck(t *testing.T) {
 		},
 		{
 			name:     "topOrigin without crossOrigin",
-			tamper:   func(c *authtest.Ceremony) { c.TopOrigin = "https://evil.test" },
+			tamper:   func(c *webauthntest.Ceremony) { c.TopOrigin = "https://evil.test" },
 			wantType: "verification_error",
 			want:     "Error validating topOrigin",
 		},
 		{
 			name:     "user presence flag cleared",
-			tamper:   func(c *authtest.Ceremony) { c.Flags &^= byte(protocol.FlagUserPresent) },
+			tamper:   func(c *webauthntest.Ceremony) { c.Flags &^= byte(protocol.FlagUserPresent) },
 			wantType: "verification_error",
 			want:     "User presence required",
 		},
@@ -379,7 +379,7 @@ func TestAuthenticator_AssertionTampers_ReachTheirCheck(t *testing.T) {
 		},
 		{
 			name:     "raw r||s ECDSA signature",
-			tamper:   func(c *authtest.Ceremony) { c.RawECDSA = true },
+			tamper:   func(c *webauthntest.Ceremony) { c.RawECDSA = true },
 			wantType: "invalid_signature",
 		},
 	}
@@ -407,19 +407,19 @@ func TestAuthenticator_RegistrationTampers_ReachTheirCheck(t *testing.T) {
 	evilHash := sha256.Sum256([]byte("evil.test"))
 	tests := []struct {
 		name     string
-		tamper   authtest.Tamper
+		tamper   webauthntest.Tamper
 		attested func(authData []byte) bool
 		want     string
 	}{
 		{
 			name:     "user presence flag cleared",
-			tamper:   func(c *authtest.Ceremony) { c.Flags &^= byte(protocol.FlagUserPresent) },
+			tamper:   func(c *webauthntest.Ceremony) { c.Flags &^= byte(protocol.FlagUserPresent) },
 			attested: func(d []byte) bool { return d[32]&byte(protocol.FlagUserPresent) == 0 },
 			want:     "User presence required",
 		},
 		{
 			name:     "RP ID hash of another site",
-			tamper:   func(c *authtest.Ceremony) { c.RPID = "evil.test" },
+			tamper:   func(c *webauthntest.Ceremony) { c.RPID = "evil.test" },
 			attested: func(d []byte) bool { return bytes.Equal(d[:32], evilHash[:]) },
 			want:     "RP Hash mismatch",
 		},
@@ -433,7 +433,7 @@ func TestAuthenticator_RegistrationTampers_ReachTheirCheck(t *testing.T) {
 			if err != nil {
 				t.Fatalf("BeginRegistration: %v", err)
 			}
-			resp, err := newAuthenticator(t, authtest.AuthenticatorConfig{}).Register(marshal(t, creation.Response), origin, tt.tamper)
+			resp, err := newAuthenticator(t, webauthntest.AuthenticatorConfig{}).Register(marshal(t, creation.Response), origin, tt.tamper)
 			if err != nil {
 				t.Fatalf("Register: %v", err)
 			}
@@ -464,7 +464,7 @@ func TestAuthenticator_AttestationResponse_CarriesLevel3Members(t *testing.T) {
 			if err != nil {
 				t.Fatalf("BeginRegistration: %v", err)
 			}
-			resp, err := newAuthenticator(t, authtest.AuthenticatorConfig{Algorithm: alg}).Register(marshal(t, creation.Response), origin)
+			resp, err := newAuthenticator(t, webauthntest.AuthenticatorConfig{Algorithm: alg}).Register(marshal(t, creation.Response), origin)
 			if err != nil {
 				t.Fatalf("Register: %v", err)
 			}
@@ -527,8 +527,8 @@ func TestAuthenticator_ReportedAlgorithm_IsForgeable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginRegistration: %v", err)
 	}
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{})
-	resp, err := a.Register(marshal(t, creation.Response), origin, func(c *authtest.Ceremony) {
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{})
+	resp, err := a.Register(marshal(t, creation.Response), origin, func(c *webauthntest.Ceremony) {
 		if c.ReportedAlgorithm != -7 {
 			t.Errorf("default ReportedAlgorithm = %d, want -7", c.ReportedAlgorithm)
 		}
@@ -560,14 +560,14 @@ func TestAuthenticator_ReportedAlgorithm_IsForgeable(t *testing.T) {
 func TestAuthenticator_ClientDataJSON_SerializedAsBrowsersDo(t *testing.T) {
 	t.Parallel()
 	w := newRP(t)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{})
 
 	creation, _, err := w.BeginRegistration(&user{id: []byte("user-handle")})
 	if err != nil {
 		t.Fatalf("BeginRegistration: %v", err)
 	}
 	const top = "https://top.example.test/?a=<b>&c"
-	resp, err := a.Register(marshal(t, creation.Response), origin, func(c *authtest.Ceremony) {
+	resp, err := a.Register(marshal(t, creation.Response), origin, func(c *webauthntest.Ceremony) {
 		c.CrossOrigin = true
 		c.TopOrigin = top
 	})
@@ -610,7 +610,7 @@ func TestAuthenticator_ClientDataJSON_SerializedAsBrowsersDo(t *testing.T) {
 func TestAuthenticator_Assert_RefusesCounterOverflow(t *testing.T) {
 	t.Parallel()
 	w := newRP(t)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{CounterStep: 2})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{CounterStep: 2})
 	u, _ := register(t, w, a)
 	request, _, err := w.BeginLogin(u)
 	if err != nil {
@@ -640,7 +640,7 @@ func TestAuthenticator_CredProps_ReportedOnlyWhenRequested(t *testing.T) {
 		name         string
 		discoverable bool
 		request      bool
-		tamper       authtest.Tamper
+		tamper       webauthntest.Tamper
 		want         *bool
 	}{
 		// go-webauthn refuses an unsolicited credProps, so success here
@@ -648,7 +648,7 @@ func TestAuthenticator_CredProps_ReportedOnlyWhenRequested(t *testing.T) {
 		{"not requested", true, false, nil, nil},
 		{"requested, discoverable", true, true, nil, &yes},
 		{"requested, not discoverable", false, true, nil, &no},
-		{"requested but omitted", true, true, func(c *authtest.Ceremony) { c.OmitCredProps = true }, nil},
+		{"requested but omitted", true, true, func(c *webauthntest.Ceremony) { c.OmitCredProps = true }, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -657,7 +657,7 @@ func TestAuthenticator_CredProps_ReportedOnlyWhenRequested(t *testing.T) {
 			if tt.request {
 				opts = append(opts, webauthn.WithExtensions(webauthn.WithExtensionCredProps()))
 			}
-			a := newAuthenticator(t, authtest.AuthenticatorConfig{Discoverable: tt.discoverable})
+			a := newAuthenticator(t, webauthntest.AuthenticatorConfig{Discoverable: tt.discoverable})
 			cred, err := tryRegister(t, newRP(t), a, &user{id: []byte("user-handle")}, opts, tt.tamper)
 			if err != nil {
 				t.Fatalf("registration: %v", err)
@@ -674,7 +674,7 @@ func TestAuthenticator_UserHandle_SentOnlyWhenDiscoverable(t *testing.T) {
 	t.Parallel()
 	for _, discoverable := range []bool{true, false} {
 		w := newRP(t)
-		a := newAuthenticator(t, authtest.AuthenticatorConfig{Discoverable: discoverable})
+		a := newAuthenticator(t, webauthntest.AuthenticatorConfig{Discoverable: discoverable})
 		u, _ := register(t, w, a)
 		parsed, session := assertion(t, w, a, u, nil)
 
@@ -694,13 +694,13 @@ func TestAuthenticator_UserHandle_SentOnlyWhenDiscoverable(t *testing.T) {
 func TestAuthenticator_SetSignCount_ProducesCounterRegression(t *testing.T) {
 	t.Parallel()
 	w := newRP(t)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{SignCount: 10, CounterStep: 1})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{SignCount: 10, CounterStep: 1})
 	u, _ := register(t, w, a)
 
 	// A tampered counter is a one-ceremony forgery: go-webauthn sees 0 after a
 	// stored 10, and the next assertion still advances from the
 	// authenticator's own counter.
-	got, err := login(t, w, a, u, nil, func(c *authtest.Ceremony) { c.SignCount = 0 })
+	got, err := login(t, w, a, u, nil, func(c *webauthntest.Ceremony) { c.SignCount = 0 })
 	if err != nil {
 		t.Fatalf("tampered login: %v", err)
 	}
@@ -729,28 +729,28 @@ func TestAuthenticator_SetSignCount_ProducesCounterRegression(t *testing.T) {
 func TestAuthenticator_SignatureTampers_RefusedWhereNothingIsSigned(t *testing.T) {
 	t.Parallel()
 	w := newRP(t)
-	es256 := newAuthenticator(t, authtest.AuthenticatorConfig{Algorithm: -7})
+	es256 := newAuthenticator(t, webauthntest.AuthenticatorConfig{Algorithm: -7})
 	creation, _, err := w.BeginRegistration(&user{id: []byte("user-handle")})
 	if err != nil {
 		t.Fatalf("BeginRegistration: %v", err)
 	}
 	options := marshal(t, creation.Response)
-	for name, tamper := range map[string]authtest.Tamper{
-		"CorruptSignature": func(c *authtest.Ceremony) { c.CorruptSignature = true },
-		"RawECDSA":         func(c *authtest.Ceremony) { c.RawECDSA = true },
+	for name, tamper := range map[string]webauthntest.Tamper{
+		"CorruptSignature": func(c *webauthntest.Ceremony) { c.CorruptSignature = true },
+		"RawECDSA":         func(c *webauthntest.Ceremony) { c.RawECDSA = true },
 	} {
 		if _, rerr := es256.Register(options, origin, tamper); rerr == nil {
 			t.Errorf("Register with %s = nil error; attestation none signs nothing", name)
 		}
 	}
 
-	edAuth := newAuthenticator(t, authtest.AuthenticatorConfig{Algorithm: -8})
+	edAuth := newAuthenticator(t, webauthntest.AuthenticatorConfig{Algorithm: -8})
 	u, _ := register(t, w, edAuth)
 	request, _, err := w.BeginLogin(u)
 	if err != nil {
 		t.Fatalf("BeginLogin: %v", err)
 	}
-	raw := func(c *authtest.Ceremony) { c.RawECDSA = true }
+	raw := func(c *webauthntest.Ceremony) { c.RawECDSA = true }
 	if _, err = edAuth.Assert(marshal(t, request.Response), origin, raw); err == nil {
 		t.Error("Ed25519 Assert with RawECDSA = nil error, want an error")
 	}
@@ -758,7 +758,7 @@ func TestAuthenticator_SignatureTampers_RefusedWhereNothingIsSigned(t *testing.T
 
 func TestAuthenticator_RefusesOptionsWithoutChallenge(t *testing.T) {
 	t.Parallel()
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{})
 	// The legacy navigator.credentials wrapper, not the publicKey object.
 	wrapped := []byte(`{"publicKey":{"challenge":"AAAAAAAAAAAAAAAAAAAAAA","rpId":"example.test"}}`)
 	if _, err := a.Register(wrapped, origin); err == nil {
@@ -776,7 +776,7 @@ func TestAuthenticator_KeyMaterial_ReportedWhenConfigured(t *testing.T) {
 	t.Parallel()
 	creation := []byte(`{"challenge":"AAAAAAAAAAAAAAAAAAAAAA","rp":{"id":"example.test"},"user":{"id":"AQID"}}`)
 	request := []byte(`{"challenge":"AAAAAAAAAAAAAAAAAAAAAA","rpId":"example.test"}`)
-	for _, cfg := range []authtest.AuthenticatorConfig{
+	for _, cfg := range []webauthntest.AuthenticatorConfig{
 		{},
 		{PRFResults: true},
 		{HMACGetSecret: true},

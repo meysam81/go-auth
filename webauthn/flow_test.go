@@ -17,7 +17,7 @@ import (
 )
 
 // mapFlows is a minimal store.FlowStore; this package's own tests cannot
-// import authtest, which imports this package.
+// import webauthntest, which imports this package.
 type mapFlows struct {
 	flows map[string]store.Flow
 	used  map[string]bool

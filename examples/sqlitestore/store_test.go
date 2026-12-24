@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/meysam81/go-auth/v2/authtest"
 	"github.com/meysam81/go-auth/v2/authtest/flowtest"
+	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/examples/sqlitestore"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
@@ -106,8 +106,8 @@ func TestFlowStore_PassesSuite(t *testing.T) {
 
 func TestWebAuthnStore_PassesSuite(t *testing.T) {
 	t.Parallel()
-	authtest.WebAuthnStoreSuite(authtest.WebAuthnHarness{
-		NewStores: func(t *testing.T) (webauthn.CredentialStore, webauthn.HandleStore) {
+	webauthntest.Suite(webauthntest.Harness{
+		New: func(t *testing.T) (webauthn.CredentialStore, webauthn.HandleStore) {
 			s := newWebAuthnStore(t, nil)
 			return s, s
 		},

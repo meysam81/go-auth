@@ -1,4 +1,4 @@
-package authtest_test
+package webauthntest
 
 import (
 	"errors"
@@ -7,31 +7,27 @@ import (
 	"testing"
 	"time"
 
-	"github.com/meysam81/go-auth/v2/authtest"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
 
 var subjectSeq atomic.Int64
 
-func TestMemoryStores_PassSuites(t *testing.T) {
-	t.Parallel()
-	webauthnSuite := authtest.WebAuthnStoreSuite(authtest.WebAuthnHarness{
-		NewStores: func(*testing.T) (webauthn.CredentialStore, webauthn.HandleStore) {
-			m := authtest.NewMemoryWebAuthnStore()
-			return m, m
-		},
-		NewSubject: func(*testing.T) string { return fmt.Sprintf("subject-%d", subjectSeq.Add(1)) },
-	})
-	t.Run("WebAuthnStore", func(t *testing.T) {
-		t.Parallel()
-		webauthnSuite(t)
-	})
+func newSubject(*testing.T) string { return fmt.Sprintf("subject-%d", subjectSeq.Add(1)) }
+
+func newMemory(*testing.T) (webauthn.CredentialStore, webauthn.HandleStore) {
+	m := NewMemoryStore()
+	return m, m
 }
 
-func TestMemoryWebAuthnStore_DeepCopies(t *testing.T) {
+func TestSuite_MemoryStore(t *testing.T) {
 	t.Parallel()
-	m := authtest.NewMemoryWebAuthnStore()
+	Suite(Harness{New: newMemory, NewSubject: newSubject})(t)
+}
+
+func TestMemoryStore_DeepCopies(t *testing.T) {
+	t.Parallel()
+	m := NewMemoryStore()
 	ctx := t.Context()
 	yes := true
 	in := webauthn.Credential{
@@ -72,9 +68,9 @@ func TestMemoryWebAuthnStore_DeepCopies(t *testing.T) {
 	}
 }
 
-func TestMemoryWebAuthnStore_Delete(t *testing.T) {
+func TestMemoryStore_Delete(t *testing.T) {
 	t.Parallel()
-	m := authtest.NewMemoryWebAuthnStore()
+	m := NewMemoryStore()
 	ctx := t.Context()
 	c := webauthn.Credential{ID: []byte{1}, Subject: "s", RPID: "rp"}
 	if err := m.Insert(ctx, c); err != nil {
@@ -92,9 +88,9 @@ func TestMemoryWebAuthnStore_Delete(t *testing.T) {
 	}
 }
 
-func TestMemoryWebAuthnStore_ZeroValueAndForeignPaths(t *testing.T) {
+func TestMemoryStore_ZeroValueAndForeignPaths(t *testing.T) {
 	t.Parallel()
-	var m authtest.MemoryWebAuthnStore // the zero value is usable
+	var m MemoryStore // the zero value is usable
 	ctx := t.Context()
 	if _, err := m.Subject(ctx, []byte{1}); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("Subject on a zero store error = %v, want store.ErrNotFound", err)

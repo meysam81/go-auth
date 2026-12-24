@@ -1,4 +1,4 @@
-package authtest
+package webauthntest
 
 import (
 	"bytes"
@@ -179,7 +179,7 @@ type Authenticator struct {
 func NewAuthenticator(cfg AuthenticatorConfig) (*Authenticator, error) {
 	a := &Authenticator{cfg: cfg, counter: cfg.SignCount, credID: make([]byte, 32)}
 	if _, err := rand.Read(a.credID); err != nil {
-		return nil, fmt.Errorf("authtest: credential ID: %w", err)
+		return nil, fmt.Errorf("webauthntest: credential ID: %w", err)
 	}
 
 	var (
@@ -191,11 +191,11 @@ func NewAuthenticator(cfg AuthenticatorConfig) (*Authenticator, error) {
 	case 0, int(webauthncose.AlgES256):
 		a.alg = int(webauthncose.AlgES256)
 		if a.ecKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
-			return nil, fmt.Errorf("authtest: generate ES256 key: %w", err)
+			return nil, fmt.Errorf("webauthntest: generate ES256 key: %w", err)
 		}
 		var point []byte // 0x04 || x || y, each coordinate 32 bytes
 		if point, err = a.ecKey.PublicKey.Bytes(); err != nil {
-			return nil, fmt.Errorf("authtest: encode ES256 key: %w", err)
+			return nil, fmt.Errorf("webauthntest: encode ES256 key: %w", err)
 		}
 		pub = &a.ecKey.PublicKey
 		key = webauthncose.EC2PublicKeyData{
@@ -211,7 +211,7 @@ func NewAuthenticator(cfg AuthenticatorConfig) (*Authenticator, error) {
 		a.alg = int(webauthncose.AlgEdDSA)
 		var edPub ed25519.PublicKey
 		if edPub, a.edKey, err = ed25519.GenerateKey(rand.Reader); err != nil {
-			return nil, fmt.Errorf("authtest: generate Ed25519 key: %w", err)
+			return nil, fmt.Errorf("webauthntest: generate Ed25519 key: %w", err)
 		}
 		pub = edPub
 		key = webauthncose.OKPPublicKeyData{
@@ -223,14 +223,14 @@ func NewAuthenticator(cfg AuthenticatorConfig) (*Authenticator, error) {
 			XCoord: edPub,
 		}
 	default:
-		return nil, fmt.Errorf("authtest: algorithm %d is not supported; use -7 (ES256) or -8 (Ed25519)", cfg.Algorithm)
+		return nil, fmt.Errorf("webauthntest: algorithm %d is not supported; use -7 (ES256) or -8 (Ed25519)", cfg.Algorithm)
 	}
 
 	if a.coseKey, err = webauthncbor.Marshal(key); err != nil {
-		return nil, fmt.Errorf("authtest: encode COSE key: %w", err)
+		return nil, fmt.Errorf("webauthntest: encode COSE key: %w", err)
 	}
 	if a.spki, err = x509.MarshalPKIXPublicKey(pub); err != nil {
-		return nil, fmt.Errorf("authtest: encode SubjectPublicKeyInfo: %w", err)
+		return nil, fmt.Errorf("webauthntest: encode SubjectPublicKeyInfo: %w", err)
 	}
 	return a, nil
 }
@@ -259,7 +259,7 @@ func (a *Authenticator) SetSignCount(n uint32) {
 func (a *Authenticator) Register(optionsJSON []byte, origin string, t ...Tamper) ([]byte, error) {
 	var opts creationOptions
 	if err := json.Unmarshal(optionsJSON, &opts); err != nil {
-		return nil, fmt.Errorf("authtest: decode creation options: %w", err)
+		return nil, fmt.Errorf("webauthntest: decode creation options: %w", err)
 	}
 	if len(opts.Challenge) == 0 {
 		return nil, errNoChallenge
@@ -285,10 +285,10 @@ func (a *Authenticator) Register(optionsJSON []byte, origin string, t ...Tamper)
 	}
 	apply(&c, t)
 	if c.CorruptSignature || c.RawECDSA {
-		return nil, errors.New("authtest: attestation none carries no signature; CorruptSignature and RawECDSA apply to Assert")
+		return nil, errors.New("webauthntest: attestation none carries no signature; CorruptSignature and RawECDSA apply to Assert")
 	}
 	if len(c.CredentialID) > math.MaxUint16 {
-		return nil, fmt.Errorf("authtest: credential ID of %d bytes does not fit attested credential data", len(c.CredentialID))
+		return nil, fmt.Errorf("webauthntest: credential ID of %d bytes does not fit attested credential data", len(c.CredentialID))
 	}
 
 	attested := make([]byte, 0, len(a.cfg.AAGUID)+2+len(c.CredentialID)+len(a.coseKey))
@@ -304,7 +304,7 @@ func (a *Authenticator) Register(optionsJSON []byte, origin string, t ...Tamper)
 		AuthData:  authData,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("authtest: encode attestation object: %w", err)
+		return nil, fmt.Errorf("webauthntest: encode attestation object: %w", err)
 	}
 	clientDataJSON, err := clientData(&c)
 	if err != nil {
@@ -332,7 +332,7 @@ func (a *Authenticator) Register(optionsJSON []byte, origin string, t ...Tamper)
 	a.reportKeyMaterial(&resp.ClientExtensionResults)
 	out, err := json.Marshal(resp)
 	if err != nil {
-		return nil, fmt.Errorf("authtest: encode registration response: %w", err)
+		return nil, fmt.Errorf("webauthntest: encode registration response: %w", err)
 	}
 
 	a.handle = bytes.Clone(opts.User.ID)
@@ -349,7 +349,7 @@ func (a *Authenticator) Register(optionsJSON []byte, origin string, t ...Tamper)
 func (a *Authenticator) Assert(optionsJSON []byte, origin string, t ...Tamper) ([]byte, error) {
 	var opts requestOptions
 	if err := json.Unmarshal(optionsJSON, &opts); err != nil {
-		return nil, fmt.Errorf("authtest: decode request options: %w", err)
+		return nil, fmt.Errorf("webauthntest: decode request options: %w", err)
 	}
 	if len(opts.Challenge) == 0 {
 		return nil, errNoChallenge
@@ -363,7 +363,7 @@ func (a *Authenticator) Assert(optionsJSON []byte, origin string, t ...Tamper) (
 	defer a.mu.Unlock()
 
 	if a.cfg.CounterStep > math.MaxUint32-a.counter {
-		return nil, fmt.Errorf("authtest: counter %d plus step %d overflows uint32", a.counter, a.cfg.CounterStep)
+		return nil, fmt.Errorf("webauthntest: counter %d plus step %d overflows uint32", a.counter, a.cfg.CounterStep)
 	}
 	next := a.counter + a.cfg.CounterStep
 	c := Ceremony{
@@ -381,7 +381,7 @@ func (a *Authenticator) Assert(optionsJSON []byte, origin string, t ...Tamper) (
 	}
 	apply(&c, t)
 	if c.RawECDSA && a.ecKey == nil {
-		return nil, errors.New("authtest: RawECDSA applies to ES256 only")
+		return nil, errors.New("webauthntest: RawECDSA applies to ES256 only")
 	}
 
 	authData := authenticatorData(&c, nil)
@@ -417,14 +417,14 @@ func (a *Authenticator) Assert(optionsJSON []byte, origin string, t ...Tamper) (
 	a.reportKeyMaterial(&resp.ClientExtensionResults)
 	out, err := json.Marshal(resp)
 	if err != nil {
-		return nil, fmt.Errorf("authtest: encode assertion response: %w", err)
+		return nil, fmt.Errorf("webauthntest: encode assertion response: %w", err)
 	}
 
 	a.counter = next
 	return out, nil
 }
 
-var errNoChallenge = errors.New("authtest: options carry no challenge; pass the publicKey object itself")
+var errNoChallenge = errors.New("webauthntest: options carry no challenge; pass the publicKey object itself")
 
 // keyMaterial is the output PRFResults and HMACGetSecret report: 32 bytes,
 // fixed because no test needs them secret.
@@ -476,13 +476,13 @@ func (a *Authenticator) sign(data []byte, raw bool) ([]byte, error) {
 	if !raw {
 		sig, err := ecdsa.SignASN1(rand.Reader, a.ecKey, digest[:])
 		if err != nil {
-			return nil, fmt.Errorf("authtest: sign: %w", err)
+			return nil, fmt.Errorf("webauthntest: sign: %w", err)
 		}
 		return sig, nil
 	}
 	r, s, err := ecdsa.Sign(rand.Reader, a.ecKey, digest[:])
 	if err != nil {
-		return nil, fmt.Errorf("authtest: sign: %w", err)
+		return nil, fmt.Errorf("webauthntest: sign: %w", err)
 	}
 	sig := make([]byte, 64)
 	r.FillBytes(sig[:32])
@@ -506,7 +506,7 @@ func rpIDFor(rpID, origin string) (string, error) {
 	}
 	u, err := url.Parse(origin)
 	if err != nil || u.Hostname() == "" {
-		return "", fmt.Errorf("authtest: options name no RP ID and origin %q has no host", origin)
+		return "", fmt.Errorf("webauthntest: options name no RP ID and origin %q has no host", origin)
 	}
 	return u.Hostname(), nil
 }
@@ -535,7 +535,7 @@ func clientData(c *Ceremony) ([]byte, error) {
 		CrossOrigin: c.CrossOrigin,
 		TopOrigin:   c.TopOrigin,
 	}); err != nil {
-		return nil, fmt.Errorf("authtest: encode client data: %w", err)
+		return nil, fmt.Errorf("webauthntest: encode client data: %w", err)
 	}
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
