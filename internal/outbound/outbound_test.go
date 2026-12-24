@@ -1,6 +1,9 @@
 package outbound_test
 
 import (
+	"context"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +13,16 @@ import (
 
 	"github.com/meysam81/go-auth/v2/internal/outbound"
 )
+
+// ownTransport is a client whose transport no other test shares: closing any
+// httptest.Server closes the idle connections of http.DefaultTransport, which
+// can break a request another parallel test has in flight there.
+func ownTransport(t *testing.T) *http.Client {
+	t.Helper()
+	tr := &http.Transport{}
+	t.Cleanup(tr.CloseIdleConnections)
+	return &http.Client{Timeout: 5 * time.Second, Transport: tr}
+}
 
 func TestClient_RefusesAnUnboundedClient(t *testing.T) {
 	t.Parallel()
@@ -29,7 +42,7 @@ func TestDo_NeverFollowsARedirect(t *testing.T) {
 	t.Cleanup(target.Close)
 	origin := httptest.NewServer(http.RedirectHandler(target.URL, http.StatusTemporaryRedirect))
 	t.Cleanup(origin.Close)
-	c, err := outbound.Client(&http.Client{Timeout: 5 * time.Second})
+	c, err := outbound.Client(ownTransport(t))
 	if err != nil {
 		t.Fatalf("Client: %v", err)
 	}
@@ -54,7 +67,7 @@ func TestDo_RefusesABodyOverTheCap(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	c, err := outbound.Client(&http.Client{Timeout: 5 * time.Second})
+	c, err := outbound.Client(ownTransport(t))
 	if err != nil {
 		t.Fatalf("Client: %v", err)
 	}
@@ -89,20 +102,22 @@ func TestParseURL(t *testing.T) {
 }
 
 // A transport failure keeps its cause for logs but never the URL's query,
-// which may carry a login or consent challenge.
+// which may carry a login or consent challenge. The dial itself fails: the port
+// of a closed server can be taken by another test's server, which then answers.
 func TestDo_TransportErrorDropsTheQuery(t *testing.T) {
 	t.Parallel()
-	srv := httptest.NewServer(http.NotFoundHandler())
-	srv.Close()
-	c, err := outbound.Client(&http.Client{Timeout: 5 * time.Second})
+	errDial := errors.New("dial refused")
+	c, err := outbound.Client(&http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+		DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, errDial },
+	}})
 	if err != nil {
 		t.Fatalf("Client: %v", err)
 	}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/admin?login_challenge=secret-ch", http.NoBody)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://hydra-admin:4445/admin?login_challenge=secret-ch", http.NoBody)
 	if err != nil {
 		t.Fatalf("NewRequest: %v", err)
 	}
-	if _, err := outbound.Do(c, req, 1024); err == nil || strings.Contains(err.Error(), "secret-ch") {
-		t.Fatalf("Do err = %v; want a failure without the query", err)
+	if _, err := outbound.Do(c, req, 1024); !errors.Is(err, errDial) || strings.Contains(err.Error(), "secret-ch") {
+		t.Fatalf("Do err = %v; want the dial failure without the query", err)
 	}
 }
