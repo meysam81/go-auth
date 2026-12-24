@@ -44,17 +44,20 @@ What that means in practice:
 The module is `github.com/meysam81/go-auth/v2`. This is what it contains today; more packages
 are planned and described in [`docs/design.md`](docs/design.md).
 
-| Package                                                                  | What it does                                                                                                                                            |
-| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`webauthn`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/webauthn) | Registration, passkey sign-in and second-factor ceremonies over [go-webauthn](https://github.com/go-webauthn/webauthn), with extra checks.              |
-| [`amr`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/amr)           | Authentication methods (RFC 8176), factor classes, and a policy that says whether a set of methods is multi-factor or phishing-resistant.               |
-| [`store`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/store)       | The single-use `FlowStore` for short-lived ceremony state, the flow id grammar, `TakeFirst`, and the shared `ErrNotFound` and `ErrDuplicate` sentinels. |
-| [`oauthrs`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/oauthrs)   | The protected-resource side of OAuth 2.0: bearer tokens (RFC 6750), token introspection (RFC 7662), resource metadata (RFC 9728), challenges.           |
-| [`hydra`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/hydra)       | A client for the Ory Hydra admin API: login and consent answers, session revocation, registered clients.                                                |
-| [`authtest`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/authtest) | Test support: conformance suites for your stores, in-memory stores and a software authenticator. Use it in tests only.                                  |
+| Package                                                                  | What it does                                                                                                                                  |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`webauthn`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/webauthn) | Registration, passkey sign-in and second-factor ceremonies over [go-webauthn](https://github.com/go-webauthn/webauthn), with extra checks.    |
+| [`amr`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/amr)           | Authentication methods (RFC 8176), factor classes, a policy for multi-factor and phishing-resistant sets, and a subject's credential state.   |
+| [`store`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/store)       | The single-use `FlowStore` for short-lived ceremony state, and the shared `ErrNotFound` and `ErrDuplicate` sentinels.                         |
+| [`audit`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/audit)       | The closed vocabulary of security events, the `Logger` that receives them, and an adapter for `log/slog`.                                     |
+| [`keyring`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/keyring)   | One ring of keys for keyed digests and sealed values, a subkey per use, two-phase rotation, and a `Secret` type that never prints.            |
+| [`oauthrs`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/oauthrs)   | The protected-resource side of OAuth 2.0: bearer tokens (RFC 6750), token introspection (RFC 7662), resource metadata (RFC 9728), challenges. |
+| [`hydra`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/hydra)       | A client for the Ory Hydra admin API: login and consent answers, session revocation, registered clients.                                      |
+| [`authtest`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/authtest) | Test support: conformance suites for your stores, in-memory stores and a software authenticator. Use it in tests only.                        |
 
-`amr`, `store`, `oauthrs` and `hydra` import the standard library and this module only; `webauthn`
-and `authtest` also build go-webauthn and its dependencies (`.dependency-footprint` lists them).
+`amr`, `store`, `audit`, `oauthrs` and `hydra` import the standard library and this module only;
+`keyring` also builds `golang.org/x/crypto/chacha20poly1305`; `webauthn` and `authtest` also build
+go-webauthn and its dependencies (`.dependency-footprint` lists them).
 
 ## Install
 
@@ -80,6 +83,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/meysam81/go-auth/v2/amr"
 	"github.com/meysam81/go-auth/v2/authtest"
@@ -101,7 +105,7 @@ func main() {
 
 	// In-memory stores for a demonstration. In your application these are
 	// tables you own.
-	flows := authtest.NewMemoryFlowStore()
+	flows := authtest.NewMemoryFlowStore(time.Now)
 	creds := authtest.NewMemoryWebAuthnStore()
 
 	// A software authenticator stands in for the browser and the user's key.
@@ -240,17 +244,13 @@ both call `Ensure`, which creates a handle for a subject that has none.
 Map `CredentialStore` and `HandleStore` onto your own tables, and `FlowStore`
 onto a table or cache with an atomic take. Pass stores bound to your request's
 transaction, so a new credential and your own writes commit together, with two
-writes that must persist even when a `Finish` fails: the flow `Take` and
+writes that must persist even when a `Finish` fails: the flow `Take` (pass a
+`FlowStore` outside any transaction you roll back on failure) and
 `MarkCloneSuspected` (commit it, or give it a store of its own, before rolling
-back). For the first, call `store.TakeFirst` with a `FlowStore` outside the
-transaction, naming the ceremony (`webauthn.KindRegistration`,
-`webauthn.KindPasskey` or `webauthn.KindSecondFactor`), and pass the store it
-returns to the `Finish` inside it.
+back).
 
-The library never deletes a flow, so purge expired ones on a schedule, and only
-those: `DELETE FROM flows WHERE expires_at < :now`. A consumed flow holds its id
-until it expires. Give a flow of your own an id from `store.AppFlowID`, which no
-client can name to a `Finish`. `BeginPasskey` is unauthenticated and
+The library never deletes a flow: `Take` only refuses consumed and expired
+ones, so purge them on a schedule. `BeginPasskey` is unauthenticated and
 writes a flow per call: rate-limit it.
 
 Keep every time as an instant to at least the microsecond (`TIMESTAMPTZ`,

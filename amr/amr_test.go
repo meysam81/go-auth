@@ -1,6 +1,7 @@
 package amr_test
 
 import (
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -51,10 +52,12 @@ func TestSatisfies(t *testing.T) {
 	}
 }
 
+// An unset or undefined requirement must not read as a pass (CWE-636).
 func TestSatisfies_UndefinedRequirementFailsClosed(t *testing.T) {
 	t.Parallel()
-	sets := [][]amr.Method{{"pwd", "hwk"}, {"swk", "mfa"}, {"pwd"}, nil}
-	for _, r := range []amr.Requirement{0, 4, 99} {
+	strongest := []amr.Method{"pwd", "otp", "hwk", "swk", "fed", "mfa", "sso", "rc", "email"}
+	sets := [][]amr.Method{strongest, {"pwd", "hwk"}, {"swk", "mfa"}, {"pwd"}, nil}
+	for _, r := range []amr.Requirement{amr.NoRequirement, 4, 99, 254, amr.Unmeetable} {
 		for _, set := range sets {
 			if app.Satisfies(set, r) {
 				t.Errorf("Satisfies(%v, %d) = true, want false", set, r)
@@ -63,6 +66,8 @@ func TestSatisfies_UndefinedRequirementFailsClosed(t *testing.T) {
 	}
 }
 
+// mfa names no factor of its own, so it cannot stand in for a second one
+// (CWE-308).
 func TestMFAIsNeverAFactor(t *testing.T) {
 	t.Parallel()
 	if _, ok := amr.Standard().Factors[amr.MFA]; ok {
@@ -97,52 +102,175 @@ func TestWith_ZeroPolicy(t *testing.T) {
 	}
 }
 
-func TestSatisfies_ExhaustiveImplications(t *testing.T) {
-	t.Parallel()
-	all := []amr.Method{"pwd", "otp", "hwk", "swk", "mfa", "sso", "rc", "email"}
-	reqs := []amr.Requirement{amr.AnyFactor, amr.MultiFactor, amr.PhishingResistant}
+// subsets calls f with every subset of all.
+func subsets(all []amr.Method, f func(set []amr.Method, in map[amr.Method]bool)) {
 	for mask := range 1 << len(all) {
 		var set []amr.Method
-		in := map[amr.Method]bool{}
+		in := make(map[amr.Method]bool, len(all))
 		for i, m := range all {
 			if mask&(1<<i) != 0 {
 				set = append(set, m)
 				in[m] = true
 			}
 		}
-		verdict := func(s []amr.Method) [3]bool {
-			var v [3]bool
-			for i, r := range reqs {
-				v[i] = app.Satisfies(s, r)
-			}
-			return v
-		}
-		v := verdict(set)
+		f(set, in)
+	}
+}
 
-		// Oracle in set terms (design 5.3), independent of the implementation.
-		firstFactor := in["pwd"] || in["sso"]
+// Every subset against every requirement value: a set reaches multi-factor or
+// phishing-resistant only with a second factor (CWE-308), and an unclassified
+// or Unknown method adds nothing (CWE-636).
+func TestSatisfies_ExhaustiveImplications(t *testing.T) {
+	t.Parallel()
+	p := app.With("unk", amr.Factor{Class: amr.Unknown, PhishingResistant: true})
+	all := []amr.Method{"pwd", "otp", "hwk", "swk", "fed", "mfa", "sso", "rc", "email", "xyz", "unk"}
+	subsets(all, func(set []amr.Method, in map[amr.Method]bool) {
+		// Oracle in set terms, independent of the implementation.
+		firstFactor := in["pwd"] || in["sso"] || in["fed"]
 		possession := in["otp"] || in["hwk"] || in["swk"] || in["rc"] || in["email"]
 		key := in["hwk"] || in["swk"]
 		wantAny := firstFactor || possession
 		wantMulti := (firstFactor && possession) || (in["mfa"] && key)
-		wantPR := wantMulti && key
-		if want := [3]bool{wantAny, wantMulti, wantPR}; v != want {
-			t.Errorf("%v: got any/multi/phr %v, want %v", set, v, want)
-		}
-
-		if v[2] && !v[1] {
-			t.Errorf("%v: PhishingResistant without MultiFactor", set)
-		}
-		if v[1] && !v[0] {
-			t.Errorf("%v: MultiFactor without AnyFactor", set)
+		want := map[amr.Requirement]bool{
+			amr.AnyFactor:         wantAny,
+			amr.MultiFactor:       wantMulti,
+			amr.PhishingResistant: wantMulti && key,
 		}
 		rev := slices.Clone(set)
 		slices.Reverse(rev)
 		dup := slices.Concat(set, set)
-		if verdict(rev) != v || verdict(dup) != v {
-			t.Errorf("%v: verdict depends on order or duplicates", set)
+		for v := range 256 {
+			r := amr.Requirement(v)
+			if got := p.Satisfies(set, r); got != want[r] {
+				t.Errorf("Satisfies(%v, %d) = %v, want %v", set, r, got, want[r])
+			}
+			if p.Satisfies(rev, r) != want[r] || p.Satisfies(dup, r) != want[r] {
+				t.Errorf("Satisfies(%v, %d) depends on order or duplicates", set, r)
+			}
+		}
+	})
+}
+
+// The numbers and strings below are persisted by other packages and by
+// applications: a change here breaks stored sessions.
+func TestGoldenValues(t *testing.T) {
+	t.Parallel()
+	for m, want := range map[amr.Method]string{
+		amr.PWD: "pwd", amr.OTP: "otp", amr.HWK: "hwk", amr.SWK: "swk", amr.MFA: "mfa", amr.FED: "fed",
+	} {
+		if string(m) != want {
+			t.Errorf("Method %q, want %q", m, want)
 		}
 	}
+	for i, c := range []amr.Class{amr.Unknown, amr.Knowledge, amr.Possession, amr.Federated} {
+		if int(c) != i {
+			t.Errorf("Class = %d, want %d", c, i)
+		}
+	}
+	for i, k := range []amr.InputKind{
+		amr.NoInput, amr.PasswordInput, amr.PasskeyInput, amr.TOTPInput,
+		amr.RecoveryInput, amr.FederatedInput, amr.OtherInput,
+	} {
+		if int(k) != i {
+			t.Errorf("InputKind = %d, want %d", k, i)
+		}
+	}
+	for i, r := range []amr.Requirement{amr.NoRequirement, amr.AnyFactor, amr.MultiFactor, amr.PhishingResistant} {
+		if int(r) != i {
+			t.Errorf("Requirement = %d, want %d", r, i)
+		}
+	}
+	if amr.Unmeetable != 255 {
+		t.Errorf("Unmeetable = %d, want 255", amr.Unmeetable)
+	}
+}
+
+func TestStandard_ClassifiesEachMethodWithItsInput(t *testing.T) {
+	t.Parallel()
+	want := map[amr.Method]amr.Factor{
+		"pwd": {Class: amr.Knowledge, Input: amr.PasswordInput},
+		"otp": {Class: amr.Possession, Input: amr.TOTPInput},
+		"hwk": {Class: amr.Possession, PhishingResistant: true, Input: amr.PasskeyInput},
+		"swk": {Class: amr.Possession, PhishingResistant: true, Input: amr.PasskeyInput},
+		"fed": {Class: amr.Federated, Input: amr.FederatedInput},
+	}
+	if got := amr.Standard().Factors; !maps.Equal(got, want) {
+		t.Errorf("Standard() = %v, want %v", got, want)
+	}
+}
+
+func TestWith_CarriesInputAndLeavesReceiver(t *testing.T) {
+	t.Parallel()
+	base := amr.Standard()
+	before := maps.Clone(base.Factors)
+	f := amr.Factor{Class: amr.Possession, PhishingResistant: true, Input: amr.OtherInput}
+	for _, m := range []amr.Method{"card", amr.PWD} {
+		if got := base.With(m, f).Factors[m]; got != f {
+			t.Errorf("With(%q) holds %v, want %v", m, got, f)
+		}
+	}
+	if !maps.Equal(base.Factors, before) {
+		t.Errorf("With changed its receiver: %v, want %v", base.Factors, before)
+	}
+}
+
+func TestRequirement_OrderedWeakestToStrongest(t *testing.T) {
+	t.Parallel()
+	order := []amr.Requirement{
+		amr.NoRequirement, amr.AnyFactor, amr.MultiFactor, amr.PhishingResistant, amr.Unmeetable,
+	}
+	for i := 1; i < len(order); i++ {
+		if order[i-1] >= order[i] {
+			t.Errorf("requirement %d is not below %d", order[i-1], order[i])
+		}
+	}
+	all := []amr.Method{"pwd", "otp", "hwk", "swk", "fed", "mfa", "sso", "rc", "xyz"}
+	subsets(all, func(set []amr.Method, _ map[amr.Method]bool) {
+		for r := amr.PhishingResistant; r > amr.AnyFactor; r-- {
+			if app.Satisfies(set, r) && !app.Satisfies(set, r-1) {
+				t.Errorf("%v meets %d but not %d", set, r, r-1)
+			}
+		}
+	})
+}
+
+// An application that already names its federated method keeps its name.
+func TestSatisfies_OwnFederatedNameEqualsFed(t *testing.T) {
+	t.Parallel()
+	p := amr.Standard().With("sso", amr.Standard().Factors[amr.FED])
+	subsets([]amr.Method{"pwd", "otp", "hwk", "swk", "fed", "mfa"}, func(set []amr.Method, _ map[amr.Method]bool) {
+		own := slices.Clone(set)
+		for i, m := range own {
+			if m == amr.FED {
+				own[i] = "sso"
+			}
+		}
+		for v := range 256 {
+			r := amr.Requirement(v)
+			if p.Satisfies(own, r) != p.Satisfies(set, r) {
+				t.Errorf("requirement %d: %v and %v differ", r, own, set)
+			}
+		}
+	})
+}
+
+// Strength and backing are separate questions: Input says nothing of strength.
+func TestSatisfies_InputDoesNotChangeStrength(t *testing.T) {
+	t.Parallel()
+	bare := amr.Policy{Factors: maps.Clone(app.Factors)}
+	for m, f := range bare.Factors {
+		f.Input = amr.NoInput
+		bare.Factors[m] = f
+	}
+	all := []amr.Method{"pwd", "otp", "hwk", "swk", "fed", "mfa", "sso", "rc"}
+	subsets(all, func(set []amr.Method, _ map[amr.Method]bool) {
+		for v := range 256 {
+			r := amr.Requirement(v)
+			if bare.Satisfies(set, r) != app.Satisfies(set, r) {
+				t.Errorf("Satisfies(%v, %d) depends on Input", set, r)
+			}
+		}
+	})
 }
 
 func TestSatisfies_PolicyOverrides(t *testing.T) {
@@ -205,25 +333,34 @@ func TestStandard_ReturnsIndependentCopies(t *testing.T) {
 	}
 }
 
+// A clock that is unset or runs backwards makes nothing fresh (CWE-613).
 func TestFresh(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	noon := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	within := 5 * time.Minute
 	tests := []struct {
-		name string
-		auth time.Time
-		want bool
+		name   string
+		auth   time.Time
+		within time.Duration
+		now    time.Time
+		want   bool
 	}{
-		{"zero authTime", time.Time{}, false},
-		{"authTime after now", now.Add(time.Nanosecond), false},
-		{"authTime equals now", now, true},
-		{"exactly within", now.Add(-within), true},
-		{"within plus 1ns", now.Add(-within - time.Nanosecond), false},
+		{"zero authTime", time.Time{}, within, noon, false},
+		{"authTime after now", noon.Add(time.Nanosecond), within, noon, false},
+		{"authTime equals now", noon, within, noon, true},
+		{"exactly within", noon.Add(-within), within, noon, true},
+		{"within plus 1ns", noon.Add(-within - time.Nanosecond), within, noon, false},
+		{"zero now", noon, within, time.Time{}, false},
+		{"zero authTime and zero now", time.Time{}, within, time.Time{}, false},
+		{"now went back a second", noon, within, noon.Add(-time.Second), false},
+		{"within zero, authTime equals now", noon, 0, noon, true},
+		{"within zero, 1ns earlier", noon.Add(-time.Nanosecond), 0, noon, false},
+		{"negative within", noon, -time.Nanosecond, noon, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := amr.Fresh(tt.auth, within, now); got != tt.want {
+			if got := amr.Fresh(tt.auth, tt.within, tt.now); got != tt.want {
 				t.Errorf("Fresh = %v, want %v", got, tt.want)
 			}
 		})
