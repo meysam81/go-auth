@@ -1,0 +1,37 @@
+# Per-package mutation-efficacy floor, in percent.
+#
+# This file is the ratchet for how hard the tests bite, as .coverage-floor is
+# for what they reach: CI changes one condition or operator at a time, and
+# fails when a package's tests kill a smaller share of those mutants than its
+# floor. Coverage says a line ran; this says a test notices when it is wrong.
+#
+# The numbers are MEASURED with the command CI runs
+#
+#   .github/mutation-floor.sh check <package>
+#
+# then lowered by two points and rounded down, but not below 90 unless the
+# measured value is.
+# Measured at the time of writing: amr 100.00, hydra 95.24,
+# internal/outbound 100.00, oauthrs 89.22, store 100.00, webauthn 98.85.
+#
+# Raising a floor after new tests land is a one-line change here. LOWERING one
+# is a decision to accept a regression, and belongs in a review, not in a
+# commit that was about something else.
+#
+# Every package of `go list ./...` must appear; the gate refuses a package it
+# has no line for. `none` is for a package that ships no check of its own: the
+# test helpers, which their own mutant stores prove, and the examples.
+#
+# Format: <package path relative to the module root> <floor percent | none>
+amr 98
+hydra 93
+internal/outbound 98
+oauthrs 87
+store 98
+webauthn 96
+authtest none
+authtest/flowtest none
+authtest/webauthntest none
+examples/passkeys none
+internal/mutant none
+internal/roundtrip none
