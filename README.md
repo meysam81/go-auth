@@ -57,7 +57,7 @@ and `authtest` also build go-webauthn and its dependencies (`.dependency-footpri
 
 ## Install
 
-Go 1.26 or newer.
+Go 1.26.12 or newer.
 
 ```sh
 go get github.com/meysam81/go-auth/v2@latest
