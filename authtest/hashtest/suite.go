@@ -238,6 +238,13 @@ func writeAtAnotherVersion(t *testing.T, s probe) {
 			s.holds(t, "after a Write at another version", subject, held)
 		}
 	}
+	// Version 0 is a version like any other, not a sign that none was given.
+	fresh := s.add(t)
+	for _, encoded := range []string{argonString(t), ""} {
+		ok, err := s.store.Write(s.ctx, fresh, 1, encoded)
+		refused(t, "Write at version 1 for a subject at version 0", ok, err)
+		s.holds(t, "after a Write at version 1", fresh, row{})
+	}
 }
 
 // A version that comes round again gives an old session its old fingerprint

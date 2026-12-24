@@ -235,6 +235,7 @@ func brokenStores() []broken {
 		{name: "WriteIgnoresTheVersion", fails: "WriteAtAnotherVersionChangesNothing", write: writeWhere(func(uint64, uint64) bool { return true })},
 		{name: "WriteAcceptsALaterVersion", fails: "WriteAtAnotherVersionChangesNothing", write: writeWhere(func(held, asked uint64) bool { return asked > held })},
 		{name: "WriteAcceptsAnEarlierVersion", fails: "WriteAtAnotherVersionChangesNothing", write: writeWhere(func(held, asked uint64) bool { return asked < held })},
+		{name: "WriteAcceptsAnyVersionAtZero", fails: "WriteAtAnotherVersionChangesNothing", write: writeWhere(func(held, _ uint64) bool { return held == 0 })},
 		{name: "WriteRefusedStillRemoves", fails: "WriteAtAnotherVersionChangesNothing", write: func(s *brokenStore, subject string, version uint64, encoded string) (bool, error) {
 			ok, err := s.rightWrite(subject, version, encoded)
 			if r, there := s.held(subject); there && !ok && encoded == "" {
@@ -334,6 +335,16 @@ func brokenStores() []broken {
 				})
 			}
 			return ok, err
+		}},
+
+		// An adapter that judges a write by its error and not by its affected-row count.
+		{name: "WriteReportsARowWhenRefused", fails: "WriteAtAnotherVersionChangesNothing", write: func(s *brokenStore, subject string, version uint64, encoded string) (bool, error) {
+			_, err := s.rightWrite(subject, version, encoded)
+			return true, err
+		}},
+		{name: "SwapReportsARowWhenRefused", fails: "SwapOfAnotherStringChangesNothing", swap: func(s *brokenStore, subject, old, encoded string) (bool, error) {
+			_, err := s.rightSwap(subject, old, encoded)
+			return true, err
 		}},
 
 		// Read, then write. Declared atomic, only real concurrency can catch it.
