@@ -130,7 +130,7 @@ what its row lists, beside the standard library.
 | `hash`                                                                  | designed                | password hashing: argon2id written, bcrypt imported, parameter bounds, a concurrency limiter, equal-cost verification                                                 | none                                                                                      | `golang.org/x/crypto` (`argon2`, `bcrypt`)                                |
 | `token`                                                                 | designed                | one-time secrets: mint, keyed digest, check, single-winner consume, invalidation per subject                                                                          | `keyring`, `audit`, `store`                                                               | none                                                                      |
 | `attempt`                                                               | designed                | attempt budgets: fixed-window counters, keyed budget keys, the password sign-in guard, its step-up marks, client network buckets                                      | `keyring`, `audit`                                                                        | none                                                                      |
-| `jwtx`                                                                  | designed                | typed JWT issue and verify, one issuer and verifier per token family                                                                                                  | `keyring`, `amr`                                                                          | none                                                                      |
+| `jwtx`                                                                  | built                   | typed JWT issue and verify, one issuer and verifier per token family                                                                                                  | `keyring`, `amr`                                                                          | none                                                                      |
 | `session`                                                               | designed                | server-side session families: keyed token digests, minting against a credential fingerprint, rotation with reuse detection, re-authentication, revocation, attributes | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `totp`                                                                  | designed                | RFC 6238 enrolment and verification, sealed secrets, durable replay guard, failure cap                                                                                | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `recovery`                                                              | designed                | single-use codes, keyed subject-bound digests, atomic spend                                                                                                           | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
@@ -1038,7 +1038,116 @@ Designed; not yet built. Its contract is published with the package.
 
 ### 6.9 `jwtx`: typed JSON Web Tokens
 
-Designed; not yet built. Its contract is published with the package.
+`jwtx` mints and verifies JSON Web Tokens, one typed issuer and verifier per
+token family, with the algorithm bound to the key, every claim required and a
+required maximum lifetime (RFC 8725). It never reads an unverified token, never
+fetches a key, never encrypts and never decides whether a session is live.
+
+#### Shape
+
+```go
+type Algorithm uint8 // HS256, ES256, EdDSA, RS256; zero is refused, "none" does not exist
+
+type Key struct {
+	ID        string
+	Algorithm Algorithm        // not HS256
+	State     keyring.State
+	Signer    crypto.Signer    // required when active
+	Public    crypto.PublicKey
+}
+
+func NewKeySet(keys ...Key) (*KeySet, error) // immutable, at most one signing key
+func RingKeys(ring *keyring.Ring, family string) (*KeySet, error) // HS256 under a ring subkey
+
+type Config struct {
+	Family   string        // header typ is "<family>+jwt": 1 to 32 of a-z, 0-9, '.', '-'
+	Issuer   string        // always written and compared
+	Audience string        // always written and required
+	Lifetime time.Duration // whole seconds, 1s to 24h
+	Keys     *KeySet
+	Leeway   time.Duration // 0 to 60s
+}
+
+type Claims[T any] struct {
+	Subject, ID, SessionID                   string // sub, jti, sid
+	IssuedAt, ExpiresAt, NotBefore, AuthTime time.Time
+	Methods                                  []amr.Method
+	Custom                                   T // flattened into the payload
+}
+
+func NewIssuer[T any](cfg Config) (*Issuer[T], error)
+func (i *Issuer[T]) Issue(c Claims[T], now time.Time) (keyring.Secret, Claims[T], error)
+func NewVerifier[T any](cfg Config) (*Verifier[T], error)
+func (v *Verifier[T]) Verify(token keyring.Secret, now time.Time) (Claims[T], error)
+func (v *Verifier[T]) MaxLifetime() time.Duration
+
+var ErrInvalidToken = errors.New("jwtx: invalid token") // every refusal alike
+```
+
+Constructors refuse a missing field or bound, a `RingKeys` set of another
+family, a `T` that is not a struct or names a reserved claim in any letter case
+(`iss aud sub jti sid iat exp nbf auth_time amr gav`), a `json` tag
+anywhere in `T` that versions of Go could read differently (a name is ASCII
+letters, digits, `_`, `-` and `.`, or none; the options are `omitempty`,
+`omitzero` and `string`; so `embed`, with which Go 1.27 writes the members of a
+field into the payload and Go 1.26 does not, is refused), and key sets that are
+empty, repeat an id, hold two active keys or a wrong key type, RSA under 2048 bits
+or with a modulus or exponent `crypto/rsa` verifies nothing under, a non-P-256 or
+off-curve ECDSA key, an Ed25519 key that is short or of small order (anyone can sign under
+one, and zeroed bytes are one) or a mismatched signer, and a nil or zero issuer or
+verifier errors. An Ed25519 key that is no point of the curve is accepted, and
+nothing verifies under it. `Issue` mints an empty `ID`, sets `IssuedAt`, defaults
+`ExpiresAt` to `now + Lifetime` and refuses an empty subject, a reserved name in
+`T`'s output, an expiry outside `(now, now + Lifetime]` or equal to `iat` after
+truncation, a `T` that does not decode again, a signer's answer that has not the
+form of a signature, and a token over 8192 bytes. The claims it returns are the
+ones `Verify` reads. A panic while decoding `T` is a refusal.
+
+#### Verification order
+
+1. At most 8192 bytes, three non-empty segments, only base64url bytes checked
+   before decoding (Go's decoder skips CR and LF), strict unpadded decoding.
+2. The header holds exactly `alg`, `kid`, `typ`; `crit`, `jwk`, `jku`, `x5u` or
+   anything else refuses.
+3. `kid` names a key; `alg` equals that key's; `typ` is the family's. No key is
+   chosen by `alg`.
+4. The signature verifies.
+5. Claims by exact name: `iss` equal; `aud` a string and equal; `sub`, `jti`
+   non-empty; `gav` 1; `iat`, `exp` present; `exp > iat`;
+   `exp - iat <= Lifetime`; `iat <= now + Leeway`; `now < exp + Leeway`;
+   `nbf <= now + Leeway`.
+6. Decode into `Claims[T]`; `T`'s own fields follow `encoding/json`, which
+   ignores case, and only this package's issuer signs them.
+
+`Leeway` covers clock difference between hosts: set it at least that large; it
+extends every token's life by the same amount. A session token's claims do not
+stand for the session: ask `VerifyFamily`.
+
+#### Persisted format, dependencies, events
+
+Compact JWS. Header `alg`, `kid`, `typ`; `gav` = 1 is the format version;
+`aud` a string; times in whole seconds; ECDSA signatures are 64-byte `R || S`. A signature can
+have variants, so token bytes are not an identifier: use `jti`. A retired key
+stays verify-only for the longest lifetime (a rollback to a set without the new
+`kid` refuses the new tokens); a `gav` change is accepted beside
+the old one for one lifetime. No stores, no audit events (its callers emit).
+Dependencies: standard library, `keyring`, `amr`; `Issue` signs through
+`crypto.Signer`, so a key may live in a key management service.
+
+#### Out
+
+JWE, JWKS fetching or publishing and embedded keys (issuer and verifiers share
+configuration); a revocation list (the session record's job); further
+algorithms; other issuers' tokens (`oidcrp` verifies ID tokens).
+
+#### How it is proven
+
+Each refusal above is a named attack test (`none`, key confusion, cross-family
+use, audience and issuer, missing claims, encoding variants, extra headers,
+boundary instants, weak and mismatched keys), the published examples of RFC 7515
+and RFC 8037 are known answers, the standard library checks issued signatures
+on its own, and `Verify` is fuzzed over arbitrary bytes, signed and unsigned. An
+interoperability test with another JOSE library comes with the SQL test module.
 
 ### 6.10 `session`: the server-side session record
 
