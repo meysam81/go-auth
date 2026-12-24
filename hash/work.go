@@ -1,9 +1,12 @@
+//nolint:misspell // Equalise is the published name of a method
 package hash
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"fmt"
+	"slices"
 
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/bcrypt"
@@ -24,6 +27,113 @@ func (p *Policy) Hash(ctx context.Context, np NewPassword) (string, error) {
 	}
 	written.tag = results[0].tag
 	return written.encode(), nil
+}
+
+// Result of a successful Verify.
+type Result struct {
+	NeedsRehash bool
+	NewEncoded  string // set iff NeedsRehash; write it by compare-and-swap on the string verified
+}
+
+const noString = "there is no stored string"
+
+// Verify returns a nil error only if password matches encoded.
+func (p *Policy) Verify(ctx context.Context, password []byte, encoded string) (Result, error) {
+	if err := p.admit(password); err != nil {
+		return Result{}, err
+	}
+	s, err := p.read(encoded)
+	if err != nil {
+		reason := noString
+		if encoded != "" {
+			reason = "unreadable stored string: " + err.Error()
+		}
+		return Result{}, p.refuse(ctx, password, reason)
+	}
+	all, at := p.attempt(&s)
+	results, err := p.runAll(ctx, password, all)
+	if err != nil {
+		return Result{}, err
+	}
+	switch {
+	case s.isBcrypt() && len(password) > bcryptReads:
+		return Result{}, fail(ErrMismatch, "the input is longer than bcrypt reads")
+	case !results[at].matched:
+		return Result{}, fail(ErrMismatch, "no match")
+	case at == 0:
+		return Result{}, nil
+	case s.isBcrypt() && bytes.IndexByte(password, 0) >= 0:
+		// bcrypt repeats its key with a NUL between, so these may be other bytes
+		// than the ones the string was made from. They must not replace it.
+		return Result{}, nil
+	}
+	written := stored{cost: all[0].cost, salt: all[0].salt, tag: results[0].tag}
+	return Result{NeedsRehash: true, NewEncoded: written.encode()}, nil
+}
+
+// Equalise does Verify's work where there is nothing to verify against and returns ErrMismatch.
+func (p *Policy) Equalise(ctx context.Context, password []byte) error {
+	if err := p.admit(password); err != nil {
+		return err
+	}
+	return p.refuse(ctx, password, noString)
+}
+
+// admit refuses, before a slot is taken, input that no string is run for.
+func (p *Policy) admit(password []byte) error {
+	if err := p.usable(); err != nil {
+		return err
+	}
+	if len(password) == 0 {
+		return fail(ErrMismatch, "the input is empty")
+	}
+	if len(password) > p.cfg.MaxBytes {
+		return fail(ErrMismatch, "the input is longer than MaxBytes")
+	}
+	return nil
+}
+
+// refuse runs every dummy, drops what they gave and answers ErrMismatch.
+func (p *Policy) refuse(ctx context.Context, password []byte, reason string) error {
+	if _, err := p.runAll(ctx, password, p.dummies); err != nil {
+		return err
+	}
+	return fail(ErrMismatch, reason)
+}
+
+// attempt plans the runs of one Verify from the stored string alone, and returns
+// the index of s among them. Every place is filled once: s takes the place that
+// matches it, or one more run at the end; the others hold their dummy. Unless s
+// is at Params, that place makes the string of a rehash, which costs the same.
+func (p *Policy) attempt(s *stored) (all []stored, at int) {
+	all = slices.Clone(p.dummies)
+	if at = p.place(s); at < len(all) {
+		all[at] = *s
+	} else {
+		all = append(all, *s)
+	}
+	if at != 0 {
+		all[0] = p.fresh()
+	}
+	return all, at
+}
+
+// place returns the index of the place s takes, or the number of places.
+func (p *Policy) place(s *stored) int {
+	none := len(p.dummies)
+	if s.isBcrypt() {
+		return none - 1 // read lets it through only where bcrypt has the last place
+	}
+	if s.cost == p.cfg.Params {
+		if len(s.salt) == saltLen && len(s.tag) == tagLen {
+			return 0
+		}
+		return none
+	}
+	if i := slices.Index(p.cfg.Other.sets, s.cost); i >= 0 {
+		return i + 1
+	}
+	return none
 }
 
 // fresh returns a string at Params with a new salt, and no tag yet.

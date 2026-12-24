@@ -46,3 +46,9 @@ func ArgonRun(cost Argon2id, inputLen int) Run {
 func BcryptRun(cost, inputLen int) Run {
 	return Run{algorithm: "bcrypt", cost: cost, inputLen: inputLen}
 }
+
+// MadeString is the argon2id string of password at any cost, with a random salt
+// and a tag of any length.
+func MadeString(p *Policy, password string, cost Argon2id, saltBytes, tagBytes int) string {
+	return madeString(p, password, cost, saltBytes, tagBytes)
+}

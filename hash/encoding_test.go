@@ -1,8 +1,10 @@
+//nolint:misspell // Equalise is the published name of a method
 package hash
 
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -88,20 +90,60 @@ func hostileStrings() []refusedString {
 	}
 }
 
-// requireRefused fails unless ValidateImported refuses encoded with
-// ErrUnsupported alone, for reason, and runs nothing.
-func requireRefused(t *testing.T, p *Policy, runs func() []run, tc refusedString) {
+// refuser holds a policy to one answer for every unreadable string.
+type refuser struct {
+	*Policy
+	runs func() []run
+	want []run // of Equalise, for the password "password"
+}
+
+func newRefuser(t *testing.T, edits ...func(*Config)) refuser {
 	t.Helper()
-	err := p.ValidateImported(tc.encoded)
-	if !errors.Is(err, ErrUnsupported) || errors.Is(err, ErrMismatch) || errors.Is(err, ErrRejected) {
-		t.Errorf("%s: ValidateImported error = %v, want ErrUnsupported alone", tc.name, err)
+	r := refuser{Policy: cheap(t, edits...)}
+	r.runs = record(r.Policy)
+	if err := r.Equalise(t.Context(), []byte("password")); !errors.Is(err, ErrMismatch) {
+		t.Fatalf("Equalise: %v", err)
+	}
+	r.want = r.runs()
+	return r
+}
+
+// requireRefused fails unless ValidateImported refuses the string with
+// ErrUnsupported alone and runs nothing, and Verify refuses it with ErrMismatch
+// alone and does the runs of Equalise: the stored parameters never run. Both
+// name the reason, so no row passes on the refusal of another check.
+func (r *refuser) requireRefused(t *testing.T, tc refusedString) {
+	t.Helper()
+	requireText(t, tc.name+": ValidateImported", r.ValidateImported(tc.encoded), ErrUnsupported, tc.reason)
+	if got := r.runs(); len(got) != 0 {
+		t.Errorf("%s: ValidateImported ran %v", tc.name, got)
+	}
+	reason := "unreadable stored string: " + tc.reason
+	if tc.encoded == "" {
+		reason = "there is no stored string"
+	}
+	res, err := r.Verify(t.Context(), []byte("password"), tc.encoded)
+	requireText(t, tc.name+": Verify", err, ErrMismatch, reason)
+	if got := r.runs(); res != (Result{}) || !slices.Equal(got, r.want) {
+		t.Errorf("%s: Verify = %+v and ran %v, want the runs of Equalise: %v", tc.name, res, got, r.want)
+	}
+}
+
+// requireText fails unless err matches sentinel alone and its text is the
+// sentinel, a colon and reason.
+func requireText(t *testing.T, what string, err, sentinel error, reason string) {
+	t.Helper()
+	if err == nil {
+		t.Errorf("%s: no error, want %v", what, sentinel)
 		return
 	}
-	if want := "hash: unsupported encoding: " + tc.reason; err.Error() != want {
-		t.Errorf("%s: ValidateImported text %q, want %q", tc.name, err, want)
+	for _, s := range []error{ErrMismatch, ErrRejected, ErrUnsupported} {
+		if errors.Is(err, s) != errors.Is(sentinel, s) {
+			t.Errorf("%s: error = %v, want one that matches %v alone", what, err, sentinel)
+		}
 	}
-	if got := runs(); len(got) != 0 {
-		t.Errorf("%s: ValidateImported ran %v", tc.name, got)
+	if want := sentinel.Error() + ": " + reason; err.Error() != want {
+		t.Errorf("%s: text %q, want %q", what, err, want)
 	}
 }
 
@@ -109,10 +151,9 @@ func requireRefused(t *testing.T, p *Policy, runs func() []run, tc refusedString
 // many passwords match (CWE-789).
 func TestHostileStoredParameters(t *testing.T) {
 	t.Parallel()
-	p := cheap(t)
-	runs := record(p)
+	r := newRefuser(t)
 	for _, tc := range hostileStrings() {
-		requireRefused(t, p, runs, tc)
+		r.requireRefused(t, tc)
 	}
 }
 
@@ -169,12 +210,11 @@ func nonCanonicalStrings() []refusedString {
 // (the class of CWE-347). Go's decoder skips CR and LF even when strict.
 func TestNonCanonicalBase64Refused(t *testing.T) {
 	t.Parallel()
-	p := cheap(t)
-	runs := record(p)
+	r := newRefuser(t)
 	for _, tc := range nonCanonicalStrings() {
-		requireRefused(t, p, runs, tc)
+		r.requireRefused(t, tc)
 	}
-	if err := p.ValidateImported(ArgonString(64, 1, 1, salt16, bytes.Repeat([]byte{0xfb}, tagLen))); err != nil {
+	if err := r.ValidateImported(ArgonString(64, 1, 1, salt16, bytes.Repeat([]byte{0xfb}, tagLen))); err != nil {
 		t.Errorf("the canonical spelling: %v", err)
 	}
 }
@@ -216,17 +256,16 @@ func wrongBcrypt() []refusedString {
 
 func TestBcryptFormIsExact(t *testing.T) {
 	t.Parallel()
-	p := cheap(t)
-	runs := record(p)
+	r := newRefuser(t)
 	for _, tc := range wrongBcrypt() {
 		if len(tc.encoded) != 60 && tc.reason != "bcrypt string is not 60 bytes" {
 			t.Errorf("%s: the row has %d bytes, so its length may be what refuses it", tc.name, len(tc.encoded))
 		}
-		requireRefused(t, p, runs, tc)
+		r.requireRefused(t, tc)
 	}
 	for _, prefix := range []string{"2a", "2b", "2y"} {
 		for _, cost := range []int{4, 9, 10, 15} {
-			if err := p.ValidateImported(BcryptString(prefix, cost, counted, bcryptTag4)); err != nil {
+			if err := r.ValidateImported(BcryptString(prefix, cost, counted, bcryptTag4)); err != nil {
 				t.Errorf("$%s$ at cost %d: %v", prefix, cost, err)
 			}
 		}
@@ -259,11 +298,10 @@ func oversizedStrings() []refusedString {
 // Attack: a row of a megabyte is split before its length is judged (CWE-789).
 func TestOversizedStoredStringIsRefusedByLength(t *testing.T) {
 	t.Parallel()
-	p := cheap(t)
-	runs := record(p)
+	r := newRefuser(t)
 	for _, tc := range oversizedStrings() {
-		requireRefused(t, p, runs, tc)
-		if err := p.ValidateImported(tc.encoded[:255]); !errors.Is(err, ErrUnsupported) || strings.Contains(err.Error(), "255") {
+		r.requireRefused(t, tc)
+		if err := r.ValidateImported(tc.encoded[:255]); !errors.Is(err, ErrUnsupported) || strings.Contains(err.Error(), "255") {
 			t.Errorf("%s, cut to 255 bytes: error = %v, want a refusal for another reason", tc.name, err)
 		}
 	}
@@ -271,15 +309,15 @@ func TestOversizedStoredStringIsRefusedByLength(t *testing.T) {
 
 func TestValidateImported_KnowsThePolicy(t *testing.T) {
 	t.Parallel()
-	importing := cheap(t)
-	refusing := cheap(t, func(c *Config) { c.Bcrypt = NoBcrypt() })
-	higher := cheap(t, func(c *Config) { c.MaxStoredMemoryKiB = 1025 })
+	importing := newRefuser(t)
+	refusing := newRefuser(t, func(c *Config) { c.Bcrypt = NoBcrypt() })
+	higher := newRefuser(t, func(c *Config) { c.MaxStoredMemoryKiB = 1025 })
 	above := ArgonString(1025, 1, 1, salt16, make([]byte, 32))
-	for _, p := range []*Policy{importing, refusing, higher} {
-		requireRefused(t, p, record(p), refusedString{"no string", "", "empty"})
+	for _, r := range []refuser{importing, refusing, higher} {
+		r.requireRefused(t, refusedString{"no string", "", "empty"})
 	}
-	requireRefused(t, refusing, record(refusing), refusedString{"bcrypt under NoBcrypt", GoldenBcrypt4, "bcrypt is not imported"})
-	requireRefused(t, importing, record(importing), refusedString{"m above this ceiling", above, "m above the ceiling"})
+	refusing.requireRefused(t, refusedString{"bcrypt under NoBcrypt", GoldenBcrypt4, "bcrypt is not imported"})
+	importing.requireRefused(t, refusedString{"m above this ceiling", above, "m above the ceiling"})
 	for name, err := range map[string]error{
 		"bcrypt under ImportBcrypt": importing.ValidateImported(GoldenBcrypt4),
 		"m at the higher ceiling":   higher.ValidateImported(above),
@@ -287,5 +325,93 @@ func TestValidateImported_KnowsThePolicy(t *testing.T) {
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// No bcrypt writer sets the unused bits of a last character. A string that has
+// one in its salt is of the exact form, and its password still matches.
+func TestBcryptTrailingBitsAreRead(t *testing.T) {
+	t.Parallel()
+	p := cheap(t)
+	last := strings.IndexByte(bcryptAlphabet, GoldenBcrypt4[28]) // 2 bits used, 4 unused
+	encoded := GoldenBcrypt4[:28] + string(bcryptAlphabet[last|1]) + GoldenBcrypt4[29:]
+	if encoded == GoldenBcrypt4 {
+		t.Fatal("the bit was set already")
+	}
+	if err := p.ValidateImported(encoded); err != nil {
+		t.Errorf("ValidateImported: %v", err)
+	}
+	if res, err := p.Verify(t.Context(), []byte("password"), encoded); err != nil || !res.NeedsRehash {
+		t.Errorf("Verify = %+v, %v, want a match with a rehash", res, err)
+	}
+}
+
+// parserReasons is a string for every refusal of the parser, the texts written out.
+func parserReasons() []refusedString {
+	salt, tag := rawBase64(salt16), rawBase64(make([]byte, 32))
+	argon := func(params, salt, tag string) string { return "$argon2id$v=19$" + params + "$" + salt + "$" + tag }
+	const cost = "m=64,t=1,p=1"
+	body := GoldenBcrypt4[7:]
+	return []refusedString{
+		{"", "", "empty"},
+		{"", strings.Repeat("x", 256), "longer than 255 bytes"},
+		{"", "plain", "unknown format"},
+		{"", "$argon2id$v=19", "wrong number of fields"},
+		{"", "$argon2id$v=18$" + cost + "$" + salt + "$" + tag, "version is not 19"},
+		{"", argon("t=1,m=64,p=1", salt, tag), "parameters are not m, t, p"},
+		{"", argon("m=x,t=1,p=1", salt, tag), "m is not a plain number"},
+		{"", argon("m=64,t=x,p=1", salt, tag), "t is not a plain number"},
+		{"", argon("m=64,t=1,p=x", salt, tag), "p is not a plain number"},
+		{"", argon("m=64,t=1,p=0", salt, tag), "p out of bounds"},
+		{"", argon("m=64,t=0,p=1", salt, tag), "t out of bounds"},
+		{"", argon("m=7,t=1,p=1", salt, tag), "m below 8p"},
+		{"", argon("m=1025,t=1,p=1", salt, tag), "m above the ceiling"},
+		{"", argon(cost, "!", tag), "salt is not canonical base64"},
+		{"", argon(cost, "", tag), "salt length out of bounds"},
+		{"", argon(cost, salt, "!"), "tag is not canonical base64"},
+		{"", argon(cost, salt, ""), "tag length out of bounds"},
+		{"", "$2b$", "bcrypt string is not 60 bytes"},
+		{"", "$2x$04$" + body, "unknown bcrypt prefix"},
+		{"", "$2b$xx$" + body, "bcrypt cost is not two digits"},
+		{"", "$2b$16$" + body, "bcrypt cost out of bounds"},
+		{"", "$2b$04$" + body[:52] + "!", "bcrypt character outside the alphabet"},
+	}
+}
+
+func TestErrorNamesTheFailedCheck(t *testing.T) {
+	t.Parallel()
+	r := newRefuser(t)
+	seen := map[string]bool{}
+	for _, tc := range parserReasons() {
+		tc.name = tc.reason
+		r.requireRefused(t, tc)
+		if seen[tc.reason] {
+			t.Errorf("two checks share the reason %q", tc.reason)
+		}
+		seen[tc.reason] = true
+	}
+
+	verify := func(password, encoded string) error {
+		_, err := r.Verify(t.Context(), []byte(password), encoded)
+		return err
+	}
+	long := LongPassword[:73]
+	for _, tc := range []struct {
+		what, reason string
+		err          error
+	}{
+		{"Verify of an empty password", "the input is empty", verify("", GoldenCurrent)},
+		{"Equalise of an empty password", "the input is empty", r.Equalise(t.Context(), nil)},
+		{"Verify of 257 bytes", "the input is longer than MaxBytes", verify(strings.Repeat("a", 257), GoldenCurrent)},
+		{"Equalise of 257 bytes", "the input is longer than MaxBytes", r.Equalise(t.Context(), make([]byte, 257))},
+		{"Verify of no string", "there is no stored string", verify("password", "")},
+		{"Equalise", "there is no stored string", r.Equalise(t.Context(), []byte("password"))},
+		{"a wrong password on argon2id", "no match", verify("passwore", GoldenCurrent)},
+		{"a wrong password on an unlisted set", "no match", verify("passwore", GoldenUnlisted)},
+		{"a wrong password on bcrypt", "no match", verify("passwore", GoldenBcrypt4)},
+		{"73 bytes on bcrypt, the first 72 right", "the input is longer than bcrypt reads", verify(long, GoldenBcrypt72)},
+		{"73 bytes on bcrypt, the first 72 wrong", "the input is longer than bcrypt reads", verify(long, GoldenBcrypt4)},
+	} {
+		requireText(t, tc.what, tc.err, ErrMismatch, tc.reason)
 	}
 }

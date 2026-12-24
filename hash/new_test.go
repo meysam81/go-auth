@@ -1,3 +1,4 @@
+//nolint:misspell // Equalise is the published name of a method
 package hash_test
 
 import (
@@ -201,6 +202,25 @@ func TestRejectedError(t *testing.T) {
 	for reason, want := range map[hash.Rejection]string{hash.TooShort: "15", hash.TooLong: "256"} {
 		if err := (&hash.RejectedError{Reason: reason, MinRunes: 15, MaxBytes: 256}); !strings.Contains(err.Error(), want) {
 			t.Errorf("text %q does not name the bound %s", err, want)
+		}
+	}
+}
+
+func TestZeroPolicyRefuses(t *testing.T) {
+	t.Parallel()
+	for name, p := range map[string]*hash.Policy{"nil": nil, "zero": {}} {
+		ctx, np := t.Context(), newPassword("a fine password", 8)
+		encoded, hashErr := p.Hash(ctx, np)
+		res, verifyErr := p.Verify(ctx, np.Password, hash.GoldenCurrent)
+		if encoded != "" || res != (hash.Result{}) {
+			t.Errorf("%s: Hash = %q, Verify = %+v", name, encoded, res)
+		}
+		for method, err := range map[string]error{
+			"Check": p.Check(ctx, np), "Hash": hashErr, "Verify": verifyErr,
+			"Equalise": p.Equalise(ctx, np.Password), "ValidateImported": p.ValidateImported(hash.GoldenCurrent),
+			"Equalise of nothing": p.Equalise(ctx, nil),
+		} {
+			requireOnly(t, name+" policy: "+method, err, nil)
 		}
 	}
 }
