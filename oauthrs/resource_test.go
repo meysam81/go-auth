@@ -1,6 +1,7 @@
 package oauthrs_test
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -79,6 +80,7 @@ func TestNewResource_Refuses(t *testing.T) {
 		"uppercase host":             func(c *oauthrs.ResourceConfig) { c.Resource = "https://MCP.example.test/mcp" },
 		"user info":                  func(c *oauthrs.ResourceConfig) { c.Resource = "https://u@mcp.example.test/mcp" },
 		"quote in the path":          func(c *oauthrs.ResourceConfig) { c.Resource = `https://mcp.example.test/m"cp` },
+		"unparsable":                 func(c *oauthrs.ResourceConfig) { c.Resource = "https://mcp.example.test/%zz" },
 		"no authorization server":    func(c *oauthrs.ResourceConfig) { c.AuthorizationServers = nil },
 		"authorization server http":  func(c *oauthrs.ResourceConfig) { c.AuthorizationServers = []string{"http://auth.example.test"} },
 		"no scopes":                  func(c *oauthrs.ResourceConfig) { c.ScopesSupported = nil },
@@ -104,6 +106,20 @@ func TestNewResource_AcceptsLoopbackHTTPForDevelopment(t *testing.T) {
 	cfg.Resource, cfg.AuthorizationServers = "http://127.0.0.1:8080/mcp", []string{"http://127.0.0.1:4444/"}
 	if _, err := oauthrs.NewResource(cfg); err != nil {
 		t.Fatalf("NewResource: %v", err)
+	}
+}
+
+// RFC 6749 section 3.3 names the bytes of a scope token: %x21, %x23-5B and
+// %x5D-7E. Each one is accepted and every other byte is refused.
+func TestNewResource_ScopeTokenAlphabet(t *testing.T) {
+	t.Parallel()
+	for c := range 256 {
+		want := c == 0x21 || (0x23 <= c && c <= 0x5b) || (0x5d <= c && c <= 0x7e)
+		cfg := resourceConfig()
+		cfg.ScopesSupported = []string{string([]byte{byte(c)})}
+		if _, err := oauthrs.NewResource(cfg); (err == nil) != want {
+			t.Errorf("scope byte %#02x: err = %v, want accepted %v", c, err, want)
+		}
 	}
 }
 
@@ -152,7 +168,7 @@ func TestResource_WriteChallengeRefusesUnknownCodeOrScope(t *testing.T) {
 		"injection": func(w http.ResponseWriter) error {
 			return r.WriteChallenge(w, oauthrs.InvalidToken, `read", error_description="x`)
 		},
-		"zero value code": func(w http.ResponseWriter) error { return r.WriteChallenge(w, "") },
+		"zero value code": func(w http.ResponseWriter) error { return r.WriteChallenge(w, oauthrs.NoErrorCode) },
 	} {
 		w := httptest.NewRecorder()
 		if err := write(w); err == nil || w.Header().Get("WWW-Authenticate") != "" || w.Body.Len() != 0 {
@@ -197,3 +213,52 @@ func TestResource_WriteAuthRequired_NoErrorCode(t *testing.T) {
 		}
 	}
 }
+
+// CWE-665: a value nobody constructed answers no security question, so it fails with a
+// plain error, never with a refusal, a pass or a panic, and writes nothing.
+func TestZeroValuesRefuse(t *testing.T) {
+	t.Parallel()
+	for name, in := range map[string]*oauthrs.Introspector{"nil": nil, "zero": {}} {
+		for _, token := range []string{"tok", "not a token"} {
+			tok, err := in.Verify(t.Context(), token)
+			noSentinel(t, name+" Introspector, "+token, tok, err)
+		}
+	}
+	writes := map[string]func(http.ResponseWriter) error{
+		"NoErrorCode": func(w http.ResponseWriter) error { return newResource(t).WriteChallenge(w, oauthrs.NoErrorCode) },
+	}
+	for name, r := range map[string]*oauthrs.Resource{"nil": nil, "zero": {}} {
+		writes[name+" invalid_token"] = func(w http.ResponseWriter) error { return r.WriteChallenge(w, oauthrs.InvalidToken) }
+		writes[name+" insufficient_scope"] = func(w http.ResponseWriter) error { return r.WriteChallenge(w, oauthrs.InsufficientScope) }
+		writes[name+" auth required"] = func(w http.ResponseWriter) error { return r.WriteAuthRequired(w) }
+	}
+	for name, write := range writes {
+		w := &untouched{}
+		if err := write(w); err == nil || errors.Is(err, oauthrs.ErrInvalidToken) {
+			t.Errorf("%s: err = %v, want a plain error", name, err)
+		}
+		if w.wrote || len(w.header) != 0 {
+			t.Errorf("%s: wrote to the response (header %v)", name, w.header)
+		}
+	}
+}
+
+// untouched records whether anything was written to it.
+type untouched struct {
+	header http.Header
+	wrote  bool
+}
+
+func (u *untouched) Header() http.Header {
+	if u.header == nil {
+		u.header = http.Header{}
+	}
+	return u.header
+}
+
+func (u *untouched) Write(p []byte) (int, error) {
+	u.wrote = true
+	return len(p), nil
+}
+
+func (u *untouched) WriteHeader(int) { u.wrote = true }

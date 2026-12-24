@@ -4,7 +4,8 @@ name: scheduled
 # Three things change without a commit: an advisory is published against a
 # dependency, a fuzz target finds an input that 30 seconds did not reach, and a
 # new Go release changes what the toolchain accepts. The nightly run looks for
-# all three and opens an issue when it finds one.
+# all three, runs hydra and oauthrs against a real Ory Hydra, and opens an issue
+# when one of them fails.
 #
 # GitHub fires `schedule` only on the default branch, and dispatches only a
 # workflow whose file also exists there. Until `v2.0.0` the default branch is
@@ -171,6 +172,45 @@ jobs:
           path: "**/testdata/fuzz/**"
           retention-days: 30
 
+  # The gate's job of the same name (ci.yml) once a night: the tests drive real
+  # expiry times, so a flow that fails now and then shows here first. Renovate
+  # bumps the image in both files.
+  hydra-interop:
+    if: (github.event_name == 'schedule' && github.event.schedule == '17 3 * * *') || inputs.run == 'nightly'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      hydra:
+        image: oryd/hydra:v26.2.0@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9
+        ports:
+          - 127.0.0.1:4444:4444
+          - 127.0.0.1:4445:4445
+        env:
+          DSN: memory
+          DEV: "true"
+          SECRETS_SYSTEM: ${{ github.sha }} # Hydra needs some value; nothing outside this run trusts it
+          TTL_LOGIN_CONSENT_REQUEST: 15s
+          URLS_SELF_ISSUER: http://127.0.0.1:4444/
+          URLS_LOGIN: http://127.0.0.1:1/login
+          URLS_CONSENT: http://127.0.0.1:1/consent
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      # The tests wait for the server and fail without one; they never skip.
+      - name: Run the interop tests
+        env:
+          GOAUTH_TEST_HYDRA_ADMIN_URL: http://127.0.0.1:4445
+          GOAUTH_TEST_HYDRA_PUBLIC_URL: http://127.0.0.1:4444
+        run: go test -tags interop -race -shuffle=on -count=1 -v ./internal/interop
+
   # The PR gate audits the workflows offline, so it cannot go red on a network
   # hiccup or on a change upstream. The online audits run here: an action
   # pinned to a commit that is not in its repository (impostor-commit) and an
@@ -262,6 +302,7 @@ jobs:
       - govulncheck
       - race
       - fuzz
+      - hydra-interop
       - workflows
       - mutation
     if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) }}
