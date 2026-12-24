@@ -46,43 +46,49 @@ func verifying(p *hash.Policy, name, password, encoded string, match bool) durat
 	}}
 }
 
-// requireTimeOfEqualise measures the cases beside Equalise and fails when the
-// same one is outside the band in every try. A difference in work is there every
-// time; the disturbance of a busy machine is not. Every round runs each case
-// once and starts one case later than the round before, so that a change of the
-// load meets all of them alike. Only ratios count, never a number of seconds.
+// requireTimeOfEqualise measures the cases beside Equalise, and those outside the
+// band again, and fails when a case is outside in every try. A difference in work
+// is there every time; the disturbance of a busy machine is not. Only ratios
+// count, never a number of seconds.
 func requireTimeOfEqualise(t *testing.T, p *hash.Policy, cases []durationCase) {
 	t.Helper()
-	cases = append([]durationCase{{"Equalise", func(t *testing.T) {
+	equalise := durationCase{"Equalise", func(t *testing.T) {
 		t.Helper()
 		if err := p.Equalise(t.Context(), []byte("password")); !errors.Is(err, hash.ErrMismatch) {
 			t.Fatal(err)
 		}
-	}}}, cases...)
-	tries := make([][]float64, 0, durationTries)
-	for len(tries) < durationTries {
-		took := make([][]time.Duration, len(cases))
-		for round := range durationRounds {
-			for i := range cases {
-				at := (round + i) % len(cases)
-				start := time.Now()
-				cases[at].call(t)
-				took[at] = append(took[at], time.Since(start))
-			}
+	}}
+	outside := alwaysOutside(len(cases), func(which []int) []float64 {
+		measured := append(make([]durationCase, 0, 1+len(which)), equalise)
+		for _, i := range which {
+			measured = append(measured, cases[i])
 		}
-		ratios := ratiosToFirst(took)
-		tries = append(tries, ratios)
-		for i, c := range cases {
-			t.Logf("try %d: %-32s %.3f", len(tries), c.name, ratios[i])
+		ratios := ratiosToFirst(measure(t, measured))
+		for i, c := range measured {
+			t.Logf("%-32s %.3f", c.name, ratios[i])
 		}
-		if len(alwaysOutside(tries)) == 0 {
-			return
+		return ratios[1:]
+	})
+	for _, i := range outside {
+		t.Errorf("%s does not take the time of Equalise: outside %v to %v times it in %d tries", cases[i].name, lowestRatio, highestRatio, durationTries)
+	}
+}
+
+// measure returns the durations of each case. Every round runs each case once and
+// starts one case later than the round before, so that a change of the load meets
+// all of them alike.
+func measure(t *testing.T, cases []durationCase) [][]time.Duration {
+	t.Helper()
+	took := make([][]time.Duration, len(cases))
+	for round := range durationRounds {
+		for i := range cases {
+			at := (round + i) % len(cases)
+			start := time.Now()
+			cases[at].call(t)
+			took[at] = append(took[at], time.Since(start))
 		}
 	}
-	for _, i := range alwaysOutside(tries) {
-		t.Errorf("%s takes %.3f times as long as Equalise, want %v to %v; the same in %d tries",
-			cases[i].name, tries[len(tries)-1][i], lowestRatio, highestRatio, len(tries))
-	}
+	return took
 }
 
 // ratiosToFirst returns the median of each case over the median of the first.
@@ -100,35 +106,54 @@ func median(d []time.Duration) time.Duration {
 	return d[len(d)/2]
 }
 
-// alwaysOutside returns the cases that were outside the band in every try.
-func alwaysOutside(tries [][]float64) []int {
-	var out []int
-	for i := range tries[0] {
-		if !slices.ContainsFunc(tries, func(try []float64) bool { return try[i] >= lowestRatio && try[i] <= highestRatio }) {
-			out = append(out, i)
-		}
+// alwaysOutside returns which of n cases are outside the band in every try. ratios
+// measures the cases it is given; a case that was inside once is not given again.
+func alwaysOutside(n int, ratios func(which []int) []float64) []int {
+	left := make([]int, n)
+	for i := range left {
+		left[i] = i
 	}
-	return out
+	for try := 0; try < durationTries && len(left) > 0; try++ {
+		var outside []int
+		for i, ratio := range ratios(left) {
+			if ratio < lowestRatio || ratio > highestRatio {
+				outside = append(outside, left[i])
+			}
+		}
+		left = outside
+	}
+	return left
 }
 
 func TestDurationJudge(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		tries [][]float64
-		want  []int
+		tries    [][]float64 // of every case, measured or not
+		want     []int
+		measured []int // how many cases each try measures
 	}{
-		"0.79":                       {[][]float64{{1, 0.79}}, []int{1}},
-		"0.8":                        {[][]float64{{1, 0.8}}, nil},
-		"1.25":                       {[][]float64{{1, 1.25}}, nil},
-		"1.26":                       {[][]float64{{1, 1.26}}, []int{1}},
-		"outside once":               {[][]float64{{1, 2}, {1, 1}}, nil},
-		"outside twice, then not":    {[][]float64{{1, 2}, {1, 0.5}, {1, 1}}, nil},
-		"outside three times":        {[][]float64{{1, 2, 1}, {1, 0.5, 1}, {1, 1.3, 1}}, []int{1}},
-		"two cases, never the same":  {[][]float64{{1, 2, 1}, {1, 1, 2}, {1, 2, 1}}, nil},
-		"two cases, both every time": {[][]float64{{1, 2, 0.5}, {1, 2, 0.5}, {1, 2, 0.5}}, []int{1, 2}},
+		"0.79":                       {[][]float64{{0.79}, {0.79}, {0.79}}, []int{0}, []int{1, 1, 1}},
+		"0.8":                        {[][]float64{{0.8}}, nil, []int{1}},
+		"1.25":                       {[][]float64{{1.25}}, nil, []int{1}},
+		"1.26":                       {[][]float64{{1.26}, {1.26}, {1.26}}, []int{0}, []int{1, 1, 1}},
+		"outside once":               {[][]float64{{2, 1}, {1, 1}}, nil, []int{2, 1}},
+		"outside twice":              {[][]float64{{2, 1}, {0.5, 1}, {1, 1}}, nil, []int{2, 1, 1}},
+		"outside three times":        {[][]float64{{1, 2}, {1, 0.5}, {1, 1.3}}, []int{1}, []int{2, 1, 1}},
+		"two cases, never the same":  {[][]float64{{2, 1}, {1, 2}}, nil, []int{2, 1}},
+		"two cases, both every time": {[][]float64{{2, 0.5}, {2, 0.5}, {2, 0.5}}, []int{0, 1}, []int{2, 2, 2}},
 	} {
-		if got := alwaysOutside(tc.tries); !slices.Equal(got, tc.want) {
-			t.Errorf("%s: cases %v are outside, want %v", name, got, tc.want)
+		var measured []int
+		got := alwaysOutside(len(tc.tries[0]), func(which []int) []float64 {
+			try := tc.tries[len(measured)]
+			measured = append(measured, len(which))
+			ratios := make([]float64, 0, len(which))
+			for _, i := range which {
+				ratios = append(ratios, try[i])
+			}
+			return ratios
+		})
+		if !slices.Equal(got, tc.want) || !slices.Equal(measured, tc.measured) {
+			t.Errorf("%s: cases %v are outside, want %v; the tries measured %v cases, want %v", name, got, tc.want, measured, tc.measured)
 		}
 	}
 	took := [][]time.Duration{{3, 1, 200}, {6, 5, 900}, {1, 1, 1}}
