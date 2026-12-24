@@ -294,6 +294,8 @@ jobs:
             exit 1
           fi
           printf 'packages=%s\n' "$(jq -cn '$ARGS.positional' --args "${packages[@]}")" | tee -a "$GITHUB_OUTPUT"
+      - name: Test the mutation gate's own refusals
+        run: .github/mutation-floor-test.sh
       # Also fails when a package has no line in .mutation-floor.
       - name: List the packages with a mutation floor
         id: mutation

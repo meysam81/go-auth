@@ -49,8 +49,10 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   reaches is listed and left to `.coverage-floor`. A new package needs a line:
   a percentage, or `none` for test helpers and examples. Locally, with the
   gremlins version `ci.yml` pins on `PATH`:
-  `.github/mutation-floor.sh check webauthn`. The floor shows that a check is
-  tested, not that it is the right check.
+  `.github/mutation-floor.sh check webauthn`. `packages` first runs
+  `.github/mutation-floor-test.sh`, which feeds the script the input it must
+  refuse. The floor shows that a check is tested, not that it is the right
+  check.
 - **The release.** Squash merges take the pull request's title and leave the
   body out (the settings below), so the commit release-please reads is exactly
   the title `pr-title` checked.
