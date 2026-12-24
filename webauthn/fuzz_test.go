@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/flowtest"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
@@ -26,7 +27,7 @@ func newFuzzRig(tb testing.TB, a *authtest.Authenticator) *fuzzRig {
 	if err != nil {
 		tb.Fatalf("New: %v", err)
 	}
-	return &fuzzRig{rp: rp, flows: authtest.NewMemoryFlowStore(), store: authtest.NewMemoryWebAuthnStore(), auth: a}
+	return &fuzzRig{rp: rp, flows: flowtest.NewMemoryStore(), store: authtest.NewMemoryWebAuthnStore(), auth: a}
 }
 
 func fuzzAuthenticator(tb testing.TB) *authtest.Authenticator {

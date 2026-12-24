@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/flowtest"
 	"github.com/meysam81/go-auth/v2/examples/sqlitestore"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
@@ -97,8 +98,9 @@ func newSubject(*testing.T) string { return fmt.Sprintf("subject-%d", subjectSeq
 
 func TestFlowStore_PassesSuite(t *testing.T) {
 	t.Parallel()
-	authtest.FlowStoreSuite(func(t *testing.T) store.FlowStore {
-		return newFlowStore(t, sqlitestore.Config{})
+	flowtest.Suite(flowtest.Harness{
+		New:    func(t *testing.T) store.FlowStore { return newFlowStore(t, sqlitestore.Config{}) },
+		Atomic: []string{"Put", "Take"}, // each is one statement
 	})(t)
 }
 

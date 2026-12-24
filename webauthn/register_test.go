@@ -16,6 +16,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 
 	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/flowtest"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
@@ -163,7 +164,7 @@ func newHarness(t *testing.T, edit func(*webauthn.Config)) *harness {
 	return &harness{
 		rp:    rp,
 		clock: clk,
-		flows: &flowRecorder{FlowStore: authtest.NewMemoryFlowStore()},
+		flows: &flowRecorder{FlowStore: flowtest.NewMemoryStore()},
 		creds: authtest.NewMemoryWebAuthnStore(),
 	}
 }

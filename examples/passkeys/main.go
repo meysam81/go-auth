@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/flowtest"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
@@ -108,7 +109,7 @@ func run(log *slog.Logger) error {
 
 	s := &server{
 		rp:    rp,
-		flows: authtest.NewMemoryFlowStore(),
+		flows: flowtest.NewMemoryStore(),
 		store: authtest.NewMemoryWebAuthnStore(),
 		log:   log,
 	}

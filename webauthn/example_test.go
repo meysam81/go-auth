@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/flowtest"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
@@ -43,7 +44,7 @@ func newExampleEnv(synced bool) (*exampleEnv, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &exampleEnv{rp: rp, flows: authtest.NewMemoryFlowStore(), creds: authtest.NewMemoryWebAuthnStore(), key: key}, nil
+	return &exampleEnv{rp: rp, flows: flowtest.NewMemoryStore(), creds: authtest.NewMemoryWebAuthnStore(), key: key}, nil
 }
 
 // register enrolls the passkey for exampleSub, as the registration example does.
