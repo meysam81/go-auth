@@ -66,7 +66,7 @@ func (rp *RP) BeginPasskey(ctx context.Context, flows store.FlowStore, opts Pass
 // Verified.Methods holds mfa under the rule of FinishSecondFactor. A passkey
 // sign-in never establishes user verification: nothing stands beside it. The
 // assertion of an Unconfirmed credential verifies like any other; the application
-// gives it no session.
+// gives it no session (see FingerprintInputs).
 //
 // A user handle no subject holds, or a credential ID that subject does not
 // hold for this RP ID, is ErrUnknownCredential: the credential's holder may

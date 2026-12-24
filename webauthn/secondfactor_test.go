@@ -136,6 +136,7 @@ func TestSecondFactor_WithoutUV(t *testing.T) {
 	now := h.clock.Now()
 	want := webauthn.Verified{
 		Subject: alice.ID, CredentialID: a.CredentialID(), AAGUID: aaguid,
+		Proof:   webauthn.ProofOf(h.only(t, alice)),
 		Methods: []amr.Method{amr.HWK}, At: now,
 	}
 	if !reflect.DeepEqual(v, want) {

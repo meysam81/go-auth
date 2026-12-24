@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/protocol/webauthncose"
@@ -216,7 +217,8 @@ func (rp *RP) finishRegistration(ctx context.Context, flows store.FlowStore, cre
 		UVInitialized:  got.Flags.UserVerified && !p.Conditional,
 		Confirmation:   Confirmed,
 		Discoverable:   got.Extensions.RK,
-		CreatedAt:      rp.now(),
+		// As exact as a store keeps it: ProofOf must give one id before and after.
+		CreatedAt: rp.now().Truncate(time.Microsecond),
 	}
 	if p.Conditional {
 		// Nothing shows that a person was asked for anything: whoever holds the

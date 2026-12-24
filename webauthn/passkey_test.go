@@ -275,6 +275,7 @@ func TestPasskey_SyncedPasskey(t *testing.T) {
 	now := h.clock.Now()
 	want := webauthn.Verified{
 		Subject: alice.ID, CredentialID: a.CredentialID(), UserVerified: true,
+		Proof:          webauthn.ProofOf(h.only(t, alice)),
 		BackupEligible: true, BackupState: true, AAGUID: aaguid,
 		Methods: []amr.Method{amr.SWK, amr.MFA}, At: now,
 	}

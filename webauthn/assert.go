@@ -114,6 +114,7 @@ func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credenti
 	return Verified{
 		Subject:        stored.Subject,
 		CredentialID:   stored.ID,
+		Proof:          ProofOf(stored),
 		UserVerified:   flags.HasUserVerified(),
 		BackupEligible: be,
 		BackupState:    bs,

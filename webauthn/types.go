@@ -165,10 +165,11 @@ type Expect struct{ FlowID, Purpose, Subject string }
 type Verified struct {
 	Subject        string
 	CredentialID   []byte
-	UserVerified   bool
+	Proof          amr.Proof // names the credential in amr.CredentialState; see ProofOf
+	UserVerified   bool      // the flag of this assertion, whatever Methods holds
 	BackupEligible bool
 	BackupState    bool
-	AAGUID         [16]byte
+	AAGUID         [16]byte     // as stored: unsigned, never a basis for policy
 	Methods        []amr.Method // hwk or swk, plus mfa under the rule of FinishSecondFactor
 	At             time.Time
 }
