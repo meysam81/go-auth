@@ -40,6 +40,23 @@ func build(edit func(*oauthrs.IntrospectorConfig)) (*oauthrs.Introspector, error
 	return oauthrs.NewIntrospector(cfg)
 }
 
+// CWE-532: a construction error reaches the start-up log, so it says what an
+// Endpoint must be and never quotes the one given, which may hold a secret.
+func TestNewIntrospector_EndpointErrorHoldsNoSecret(t *testing.T) {
+	t.Parallel()
+	secret := rand.Text()
+	for _, endpoint := range []string{
+		"https://id:" + secret + "@auth.example.test/x", "https://id:" + secret + " value@auth.example.test/x",
+		"https://id:" + secret + "/x", "https://auth.example.test/x?client_secret=" + secret,
+		"https://auth.example.test/x#" + secret, "https://auth.example.test/" + secret + "%zz", secret,
+	} {
+		_, err := build(func(c *oauthrs.IntrospectorConfig) { c.Endpoint = endpoint })
+		if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "Endpoint must be") {
+			t.Errorf("%s: err = %v; want what an Endpoint must be, without the value", endpoint, err)
+		}
+	}
+}
+
 // CWE-1188: a choice left at its zero value answers a security question nobody
 // asked, so construction fails and names the field.
 func TestNewIntrospector_ZeroChoicesRefused(t *testing.T) {

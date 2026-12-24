@@ -195,8 +195,8 @@ type IntrospectorConfig struct {
 // with one, the endpoint must be https or on a loopback host.
 func NewIntrospector(cfg IntrospectorConfig) (*Introspector, error) {
 	u, err := outbound.ParseURL(cfg.Endpoint)
-	if err != nil {
-		return nil, fmt.Errorf("oauthrs: Endpoint: %w", err)
+	if err != nil { // err quotes the URL, which may hold a secret in just the parts that are refused
+		return nil, errors.New("oauthrs: Endpoint must be an absolute http or https URL with a host and no user info, query or fragment")
 	}
 	client, err := outbound.Client(cfg.HTTPClient)
 	if err != nil {
