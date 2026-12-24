@@ -144,10 +144,10 @@ func TestIntrospector_AudienceStringOrArray(t *testing.T) {
 	}
 }
 
-// F-02 and RFC 7662 section 2.2: only an active access token from the issuer
-// passes. Hydra answers a refresh token active:true with token_use
-// refresh_token, so a refresh token presented as a bearer must be refused
-// here, not by each caller. Under NoRefusalCache every refusal is asked again.
+// RFC 7662 section 2.2: only an active access token from the issuer passes.
+// Hydra answers a refresh token active:true with token_use refresh_token, so a
+// refresh token presented as a bearer must be refused here, not by each caller.
+// Under NoRefusalCache every refusal is asked again.
 func TestIntrospector_RefusesWhatIsNotAnActiveAccessToken(t *testing.T) {
 	t.Parallel()
 	tests := map[string]string{
