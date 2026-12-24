@@ -28,6 +28,7 @@
 #
 # Format: <package path relative to the module root> <floor percent>
 amr 97
+audit 96
 authtest 85
 hydra 93
 internal/outbound 90
