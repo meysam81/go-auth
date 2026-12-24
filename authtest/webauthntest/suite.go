@@ -538,7 +538,7 @@ func recordAssertionRaisesUVInitialized(t *testing.T, s probe) {
 // Two assertions of a synced passkey both apply, in either order, and the one that
 // does not raise UVInitialized must not undo the one that does.
 func concurrentRecordAssertionKeepsUVInitialized(t *testing.T, s probe) {
-	const credentials = 16
+	const credentials = raceCallers / 2 // two callers each
 	subject := s.newSubject(t)
 	creds := make([]webauthn.Credential, credentials)
 	var errs [credentials][2]error
