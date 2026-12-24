@@ -39,3 +39,5 @@ authtest/webauthntest none
 examples/passkeys none
 internal/mutant none
 internal/roundtrip none
+token 98
+authtest/tokentest none

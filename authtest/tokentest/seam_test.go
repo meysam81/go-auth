@@ -2,6 +2,7 @@ package tokentest
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -42,6 +43,8 @@ func harnessWith(edit func(*Harness)) Harness {
 // coreStore is a store without a capability.
 type coreStore struct{ token.Store }
 
+func newUnits(*testing.T) token.Store { return newUnitStore(lockFaults{}, func() {}) }
+
 func newCore(*testing.T) token.Store { return coreStore{NewMemoryStore()} }
 
 func TestSuite_MemoryStore(t *testing.T) {
@@ -66,7 +69,7 @@ func TestSuite_CoreStoreOnly(t *testing.T) {
 func TestSuite_LockingStorePasses(t *testing.T) {
 	t.Parallel()
 	Suite(Harness{
-		New:          func(*testing.T) token.Store { return newUnitStore(lockFaults{}, func() {}) },
+		New:          newUnits,
 		NewSubject:   newSubject,
 		Capabilities: everything,
 		Seam:         func(_ *testing.T, between func()) token.Store { return newUnitStore(lockFaults{}, between) },
@@ -184,7 +187,7 @@ func misuses() []mutant.Mutant {
 		return mutant.Mutant{Name: name, Fails: fails, Suite: Suite(harnessWith(edit))}
 	}
 	unbound := func(_ *testing.T, st token.Store, fn func(token.Store) error) error { return fn(st) }
-	rows := make([]mutant.Mutant, 0, 13+3*len(allMethods))
+	rows := make([]mutant.Mutant, 0, 17+3*len(allMethods))
 	rows = append(rows,
 		bad("NoNew", "Harness", func(h *Harness) { h.New = nil }),
 		bad("NoNewSubject", "Harness", func(h *Harness) { h.NewSubject = nil }),
@@ -198,7 +201,9 @@ func misuses() []mutant.Mutant {
 		bad("FindUndeclared", "Capabilities", func(h *Harness) { h.Capabilities.Find = false }),
 		bad("ImportDeclaredAndAbsent", "Capabilities", func(h *Harness) { h.New, h.Capabilities = newCore, Capabilities{Import: true} }),
 		bad("ImportUndeclared", "Capabilities", func(h *Harness) { h.Capabilities.Import, h.Atomic = false, coreMethods }),
-		bad("NewReturnsNil", "Capabilities", func(h *Harness) { h.New = func(*testing.T) token.Store { return nil } }),
+		bad("NewReturnsNil", "Capabilities", func(h *Harness) {
+			h.New, h.Capabilities, h.Atomic = func(*testing.T) token.Store { return nil }, Capabilities{}, coreMethods
+		}),
 		bad("SeamStoreLacksACapability", "InterleavedInsert/OneWinner", func(h *Harness) {
 			h.Seam = func(t *testing.T, _ func()) token.Store { return newCore(t) }
 		}),
@@ -207,7 +212,7 @@ func misuses() []mutant.Mutant {
 			h.Capabilities, h.Unit = everything, func(*testing.T, token.Store, func(token.Store) error) error { return nil }
 		}),
 		bad("UnitDropsTheError", "UnitRollsBack", func(h *Harness) {
-			h.New = func(*testing.T) token.Store { return newUnitStore(lockFaults{}, func() {}) }
+			h.New = newUnits
 			h.Capabilities, h.Unit = everything, func(t *testing.T, st token.Store, fn func(token.Store) error) error {
 				t.Helper()
 				if err := inUnit(t, st, fn); err != nil {
@@ -216,8 +221,19 @@ func misuses() []mutant.Mutant {
 				return nil
 			}
 		}),
+		bad("UnitRunsItsFunctionTwice", "UnitRollsBack", func(h *Harness) {
+			h.New = newUnits
+			h.Capabilities, h.Unit = everything, func(t *testing.T, st token.Store, fn func(token.Store) error) error {
+				t.Helper()
+				return errors.Join(inUnit(t, st, fn), inUnit(t, st, fn))
+			}
+		}),
 		bad("BoundStoreLacksACapability", "UnitRollsBack", func(h *Harness) {
-			h.Capabilities, h.Unit = everything, func(_ *testing.T, st token.Store, fn func(token.Store) error) error { return fn(coreStore{st}) }
+			h.New = newUnits
+			h.Capabilities, h.Unit = everything, func(t *testing.T, st token.Store, fn func(token.Store) error) error {
+				t.Helper()
+				return inUnit(t, st, func(bound token.Store) error { return fn(coreStore{bound}) })
+			}
 		}),
 	)
 	for _, m := range allMethods {

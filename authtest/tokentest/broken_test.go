@@ -30,6 +30,7 @@ type broken struct {
 	consume, find   readFunc
 	invalidate      invalidateFunc
 	imports         importFunc
+	other           string      // the method an undeclared fault races against, when it is another
 	seam            string      // the method that is not atomic; "" declares them all atomic
 	undeclared      bool        // it claims to be atomic and is not
 	locks           *lockFaults // of a unitStore
@@ -59,6 +60,7 @@ func (s *brokenStore) Replace(_ context.Context, r token.Record, now time.Time) 
 	if replace == nil {
 		replace = (*brokenStore).rightReplace
 	}
+	s.comeSecond("Replace", r.Subject)
 	err := replace(s, r, now)
 	s.gates.arrive("Replace " + r.Subject)
 	return err
@@ -69,6 +71,7 @@ func (s *brokenStore) Consume(_ context.Context, p token.Purpose, digests []keyr
 	if consume == nil {
 		consume = (*brokenStore).rightConsume
 	}
+	s.comeSecond("Consume", s.subjectOf(digests))
 	r, err := consume(s, p, digests, now)
 	if err == nil {
 		s.gates.arrive("Consume " + r.Subject)
@@ -81,6 +84,7 @@ func (s *brokenStore) Invalidate(_ context.Context, p token.Purpose, subject str
 	if invalidate == nil {
 		invalidate = (*brokenStore).rightInvalidate
 	}
+	s.comeSecond("Invalidate", subject)
 	n, err := invalidate(s, p, subject, now)
 	s.gates.arrive("Invalidate " + subject)
 	return n, err
@@ -199,7 +203,30 @@ func (s *brokenStore) meet(key string) {
 // waits until a call of the other method for the subject has finished.
 func (s *brokenStore) letIn(method, subject string) {
 	s.between()
+	s.gates.arrive("first step for " + subject)
 	s.gates.await(method+" "+subject, 1)
+}
+
+// comeSecond holds the method that an undeclared fault races against until the
+// faulty one has done its first step for the subject. Without it the right
+// method may finish first for every subject, and the fault never shows.
+func (s *brokenStore) comeSecond(method, subject string) {
+	if method == s.broken.other {
+		s.gates.await("first step for "+subject, 1)
+	}
+}
+
+// subjectOf returns the subject of the first held record among digests.
+func (s *brokenStore) subjectOf(digests []keyring.Digest) (subject string) {
+	s.do(func() {
+		for _, d := range digests {
+			if r, ok := s.records[string(d)]; ok {
+				subject = r.Subject
+				return
+			}
+		}
+	})
+	return subject
 }
 
 func (b *broken) suite() func(*testing.T) {

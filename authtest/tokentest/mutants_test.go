@@ -50,8 +50,8 @@ func brokenConsumes() []broken {
 		// Declared atomic and not: only real concurrency can catch these.
 		{name: "ConsumeRacesUndeclared", fails: "ConcurrentConsume_OneWinner", undeclared: true, consume: consumeInSteps(false, meetOnDigest, writesNothingElse)},
 		{name: "ConsumeTwoKeysRacesUndeclared", fails: "ConcurrentConsume_TwoKeysOneWinner", undeclared: true, consume: consumeTwoKeysInTwoSteps},
-		{name: "ConsumeRacesInvalidateUndeclared", fails: "ConcurrentConsumeAndInvalidate", undeclared: true, consume: consumeInSteps(true, letInFor("Invalidate"), writesNothingElse)},
-		{name: "ConsumeWritesStaleSubjectUndeclared", fails: "ConcurrentConsumeAndReplace", undeclared: true, consume: consumeInSteps(true, letInFor("Replace"), writeStale)},
+		{name: "ConsumeRacesInvalidateUndeclared", fails: "ConcurrentConsumeAndInvalidate", undeclared: true, other: "Invalidate", consume: consumeInSteps(true, letInFor("Invalidate"), writesNothingElse)},
+		{name: "ConsumeWritesStaleSubjectUndeclared", fails: "ConcurrentConsumeAndReplace", undeclared: true, other: "Replace", consume: consumeInSteps(true, letInFor("Replace"), writeStale)},
 
 		// Which records match.
 		{name: "ConsumeIgnoresPurpose", fails: "OtherPurposeLeavesTokenUsable", consume: consumeWhere(func(r *token.Record, _ token.Purpose, now time.Time) bool { return isLive(r, r.Purpose, now) })},
@@ -235,7 +235,7 @@ func brokenReplaces() []broken {
 		{name: "ReplaceMarksThenInserts", fails: "InterleavedReplace/InvalidateInside", seam: "Replace", replace: replaceMarksThenInserts},
 		{name: "ReplaceRacesUndeclared", fails: "ConcurrentReplace_OneLeft", undeclared: true, replace: replaceReadsThenWrites},
 		{name: "ReplaceSameDigestUndeclared", fails: "ConcurrentReplace_SameDigestOneWinner", undeclared: true, replace: replaceSameDigestTwice},
-		{name: "ReplaceMarksThenInsertsUndeclared", fails: "ConcurrentReplaceAndInvalidate", undeclared: true, replace: replaceMarksThenInserts},
+		{name: "ReplaceMarksThenInsertsUndeclared", fails: "ConcurrentReplaceAndInvalidate", undeclared: true, other: "Invalidate", replace: replaceMarksThenInserts},
 	}
 }
 
@@ -265,8 +265,8 @@ func brokenInvalidates() []broken {
 		{name: "InvalidateMarksAfterConsume", fails: "InterleavedInvalidate/ConsumeInside", seam: "Invalidate", invalidate: marksAfterConsume},
 		{name: "InvalidateWritesStaleSubject", fails: "InterleavedInvalidate/ReplaceInside", seam: "Invalidate", invalidate: writesStale},
 		{name: "InvalidateRacesUndeclared", fails: "ConcurrentInvalidate_CountsOnce", undeclared: true, invalidate: countsThenMarks},
-		{name: "InvalidateMarksAfterConsumeUndeclared", fails: "ConcurrentConsumeAndInvalidate", undeclared: true, invalidate: marksAfterConsume},
-		{name: "InvalidateWritesStaleSubjectUndeclared", fails: "ConcurrentReplaceAndInvalidate", undeclared: true, invalidate: writesStale},
+		{name: "InvalidateMarksAfterConsumeUndeclared", fails: "ConcurrentConsumeAndInvalidate", undeclared: true, other: "Consume", invalidate: marksAfterConsume},
+		{name: "InvalidateWritesStaleSubjectUndeclared", fails: "ConcurrentReplaceAndInvalidate", undeclared: true, other: "Replace", invalidate: writesStale},
 	}
 }
 
@@ -389,13 +389,14 @@ func brokenImports() []broken {
 // The lock of the subject comes first, is one per subject, and lasts to the end
 // of the unit.
 func brokenLocks() []broken {
-	rows := make([]broken, 0, len(allMethods)+3)
+	rows := make([]broken, 0, len(allMethods)+4)
 	for _, method := range allMethods {
 		rows = append(rows, broken{name: method + "WithoutLock", fails: "UnitHoldsTheSubjectLock/" + method, locks: &lockFaults{without: method}})
 	}
 	return append(rows,
 		broken{name: "LockPerPurpose", fails: "UnitHoldsTheSubjectLock/Replace", locks: &lockFaults{perPurpose: true}},
 		broken{name: "LockEndsWithTheMethod", fails: "UnitConsumeThenInvalidate_ReplaceWaits", locks: &lockFaults{endsEarly: true}},
+		broken{name: "UnitDoesNotSeeItsOwnWrites", fails: "UnitConsumeThenInvalidate_ReplaceWaits", locks: &lockFaults{blind: true}},
 		broken{name: "ReplaceRefusedKeepsItsWrites", fails: "UnitRefusedReplaceLeavesNothing", locks: &lockFaults{keepsRefused: true}},
 	)
 }

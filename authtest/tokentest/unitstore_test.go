@@ -19,6 +19,7 @@ type lockFaults struct {
 	without      string // the method that takes no lock
 	perPurpose   bool   // the lock is of a subject and a purpose
 	endsEarly    bool   // the lock ends with the method and not with the unit
+	blind        bool   // a unit does not see what it wrote
 	keepsRefused bool   // a refused Replace in a unit leaves its marks
 }
 
@@ -71,7 +72,9 @@ func (db *unitDB) view(u *unit) *MemoryStore {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	m := &MemoryStore{records: maps.Clone(db.records)}
-	maps.Copy(m.records, u.own)
+	if !db.faults.blind {
+		maps.Copy(m.records, u.own)
+	}
 	return m
 }
 

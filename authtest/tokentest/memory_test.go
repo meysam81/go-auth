@@ -1,6 +1,7 @@
 package tokentest
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -35,7 +36,8 @@ func TestMemoryStore_DeepCopies(t *testing.T) {
 	} {
 		s := NewMemoryStore()
 		r := memoryRecord(t, "s")
-		want := clone(r)
+		want := r
+		want.Digest, want.Binding = bytes.Clone(r.Digest), bytes.Clone(r.Binding)
 		if err := write(s, r); err != nil {
 			t.Fatal(err)
 		}
