@@ -3,6 +3,7 @@ package webauthn
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 
@@ -45,6 +46,11 @@ func refuseNonCanonical(response []byte) error {
 		}
 		return false, checkCanonical(credentialMembers, name, value)
 	})
+	// One sentinel per failure, also for input that is not an object, which
+	// refuseKeyMaterial stops before it gets here.
+	if _, refused := errors.AsType[*failure](err); err != nil && !refused {
+		return fail(ErrInvalidCredentials, audit.ReasonMalformed, "unreadable response", err)
+	}
 	return err
 }
 
