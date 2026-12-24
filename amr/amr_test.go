@@ -331,25 +331,34 @@ func TestStandard_ReturnsIndependentCopies(t *testing.T) {
 	}
 }
 
+// A clock that is unset or runs backwards makes nothing fresh (CWE-613).
 func TestFresh(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	noon := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	within := 5 * time.Minute
 	tests := []struct {
-		name string
-		auth time.Time
-		want bool
+		name   string
+		auth   time.Time
+		within time.Duration
+		now    time.Time
+		want   bool
 	}{
-		{"zero authTime", time.Time{}, false},
-		{"authTime after now", now.Add(time.Nanosecond), false},
-		{"authTime equals now", now, true},
-		{"exactly within", now.Add(-within), true},
-		{"within plus 1ns", now.Add(-within - time.Nanosecond), false},
+		{"zero authTime", time.Time{}, within, noon, false},
+		{"authTime after now", noon.Add(time.Nanosecond), within, noon, false},
+		{"authTime equals now", noon, within, noon, true},
+		{"exactly within", noon.Add(-within), within, noon, true},
+		{"within plus 1ns", noon.Add(-within - time.Nanosecond), within, noon, false},
+		{"zero now", noon, within, time.Time{}, false},
+		{"zero authTime and zero now", time.Time{}, within, time.Time{}, false},
+		{"now went back a second", noon, within, noon.Add(-time.Second), false},
+		{"within zero, authTime equals now", noon, 0, noon, true},
+		{"within zero, 1ns earlier", noon.Add(-time.Nanosecond), 0, noon, false},
+		{"negative within", noon, -time.Nanosecond, noon, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := amr.Fresh(tt.auth, within, now); got != tt.want {
+			if got := amr.Fresh(tt.auth, tt.within, tt.now); got != tt.want {
 				t.Errorf("Fresh = %v, want %v", got, tt.want)
 			}
 		})

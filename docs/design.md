@@ -122,7 +122,7 @@ what its row lists, beside the standard library.
 
 | Package                                                                 | Status                  | Owns                                                                                                                                                                  | Imports from this module                                                                  | Other modules                                                             |
 | ----------------------------------------------------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `amr`                                                                   | built, changes designed | methods, factor classes, policy, credential state                                                                                                                     | none                                                                                      | none                                                                      |
+| `amr`                                                                   | built                   | methods, factor classes, policy, credential state                                                                                                                     | none                                                                                      | none                                                                      |
 | `store`                                                                 | built, changes designed | the single-use `FlowStore`, shared sentinels, flow ids                                                                                                                | none                                                                                      | none                                                                      |
 | `audit`                                                                 | designed                | the closed event vocabulary, a required `Logger`, `Discard`, a `log/slog` adapter                                                                                     | `amr`                                                                                     | none                                                                      |
 | `keyring`                                                               | designed                | key ids and states, per-purpose subkeys, self-describing digests and sealed values, two-phase rotation, the `Secret` type                                             | none                                                                                      | `golang.org/x/crypto`                                                     |
@@ -437,47 +437,182 @@ that is not built has one line, until the change that builds it brings its text:
 enforces, the rules it asks of the application, and how it is proven. The doc comment of each package and its
 conformance suite are its contract.
 
-### 6.1 `amr`: methods, factors and policy
+### 6.1 `amr`: methods, factors and credential state
 
-A session records which methods proved it, as a set of RFC 8176 values plus any
-the application defines. The library classifies the set; the application decides
-which classifications may hold a session. The verdict is derived from the
-methods every time it is needed, never stored: Kratos's GHSA-wc43-73w7-x2f5 was a
-stored "available level" going stale.
+The vocabulary every verifying package shares: which methods proved a sign-in, what each is worth, and
+which credentials a subject holds now. It verifies nothing, stores nothing, reads nothing and keeps no
+verdict.
 
-The library issues or interprets `pwd`, `otp`, `hwk` (a WebAuthn assertion from
-a credential that is not backup-eligible), `swk` (backup-eligible) and
-`mfa` (the assertion itself verified the user). A `Policy`
-maps each method to a `Factor` (class `Knowledge`, `Possession` or `Federated`,
-and whether it is phishing-resistant); `Standard()` classifies `pwd`, `otp`,
-`hwk` and `swk`, and the application extends a copy with its own (a
-recovery code, an emailed code, a federated login).
-`Satisfies(methods, requirement)` answers `AnyFactor`, `MultiFactor` or
-`PhishingResistant`.
+```go
+type Method string
 
-- A method absent from the policy counts for nothing, and so does an undefined
-  requirement: unknown is never a pass.
-- A first factor is a `Knowledge` or `Federated` method; multi-factor needs a
-  first factor plus a `Possession` method, never two first factors: a password
-  plus a federated login proves nothing about a device the user holds. Whether a
-  federated login alone vouches for more is the application's call, outside
-  `Satisfies`.
-- `mfa` counts only beside `hwk` or `swk` from the same assertion: `{swk, mfa}`
-  is multi-factor (a user-verifying authenticator is a multi-factor
-  cryptographic authenticator in NIST SP 800-63B-4); `{mfa}` alone is nothing.
-- `hwk` versus `swk` comes from the backup-eligibility flag the authenticator
-  asserts. Neither says the key is hardware the verifier checked, so `amr` claims
-  no AAL3; an attestation policy (later) can.
-- Freshness is a separate question from strength: `Fresh(authTime, within, now)`
-  answers "recent enough for a settings change". Kratos once conflated the two
-  and it was a reported vulnerability.
-- `Satisfies` is table-tested over every subset of the methods in the policy.
+const (
+	PWD Method = "pwd" // password
+	OTP Method = "otp" // time-based one-time password
+	HWK Method = "hwk" // WebAuthn assertion, credential not backup-eligible
+	SWK Method = "swk" // WebAuthn assertion, backup-eligible credential
+	MFA Method = "mfa" // the WebAuthn assertion itself verified the user
+	FED Method = "fed" // a sign-in proved by an upstream identity provider
+)
 
-The method set holds only methods this application verified itself: a flat set
-cannot say which assertion `mfa` came from, so an upstream identity provider's
-`amr` claim never enters it; a federated sign-in is one application-defined
-`Federated` method. The application persists the set as a JSON array on its
-session row or in its token, beside the time of authentication.
+type Class uint8 // Unknown (counts for nothing), Knowledge, Possession, Federated
+
+type InputKind uint8 // NoInput, then PasswordInput=1, PasskeyInput=2, TOTPInput=3,
+                     // RecoveryInput=4, FederatedInput=5, OtherInput=6
+
+type Factor struct {
+	Class             Class
+	PhishingResistant bool
+	Input             InputKind // the credential kind that must still be held
+}
+
+type Policy struct{ Factors map[Method]Factor }
+func Standard() Policy                       // pwd, otp, hwk, swk, fed, each with its Input
+func (p Policy) With(m Method, f Factor) Policy // a copy; classifying mfa is ignored
+
+type Requirement uint8 // NoRequirement (never met), AnyFactor, MultiFactor, PhishingResistant
+const Unmeetable Requirement = 255          // the floor of an incomplete state; never met
+func (p Policy) Satisfies(methods []Method, r Requirement) bool
+
+type Proof struct {
+	Kind InputKind
+	ID   []byte // new on every change to the credential
+}
+func (p Policy) Backed(methods []Method, proofs []Proof, state CredentialState) bool
+
+type Inputs struct{ /* unexported */ }        // the answer for one kind; zero is unanswered
+func Held(ids ...[]byte) Inputs
+func NoneHeld() Inputs                        // offered, none held
+func NotOffered() Inputs                      // the application has no such credential
+func (in Inputs) Suspend(ids ...[]byte) Inputs // held, but may not prove
+// Answered, Any, Contains (held and not suspended), IDs (all, sorted, unique)
+
+type CredentialState struct {
+	Epoch     uint64 // required: rises with every credential change, never falls; zero is unanswered
+	Password  Inputs
+	Passkeys  Inputs
+	TOTP      Inputs
+	Recovery  Inputs
+	Federated Inputs
+	Other     Inputs
+}
+func (s CredentialState) Complete() bool        // every kind answered and Epoch not zero
+func (s CredentialState) Of(k InputKind) Inputs // NoInput and undefined kinds: unanswered
+func (s CredentialState) Floor() Requirement
+
+func PasswordVersion(v uint64) []byte // v as 8 big-endian bytes
+type Fingerprint string              // keyed digest of subject and state; empty matches nothing
+func Fresh(authTime time.Time, within time.Duration, now time.Time) bool
+```
+
+**Policy and requirements.** `pwd` is `Knowledge`; `otp`, `hwk` and `swk` are `Possession` (the passkey
+two phishing-resistant); `fed` is `Federated`. `mfa` is a modifier and is never classified; `fed` is this
+library's name, not an RFC 8176 value, and an application with its own name for it classifies that name
+with the same `Factor`. A method the policy does not classify, or one of class `Unknown`, counts for
+nothing. `AnyFactor` needs one classified method; `MultiFactor` needs a `Knowledge` or `Federated` method
+and a `Possession` one (never two of the first two), or `mfa` beside an `hwk` or `swk` classed
+`Possession`; `PhishingResistant` needs `MultiFactor` and at least one phishing-resistant method. It says
+that one method of the set was bound to the origin and that the set is multi-factor, not that that method
+alone verified the user. Every other value, `NoRequirement` and `Unmeetable` included, is never met. The
+`mfa` pair is read as one assertion that verified the user, so only methods this application verified
+itself may enter a set. Requirements are ordered: where two apply the higher is demanded, and a caller
+that lowers a floor leaves `Unmeetable` as it is.
+
+**`Backed`** asks not how strong a set is but whether every part of it still rests on a credential. It is
+true only when the state is complete; every proof, used by a method or not, names an id its kind still
+`Contains` (what a session records is what its next request checks); every method but `mfa` is in the
+policy and its `Input` has a proof; at least one method is not `mfa`; and `mfa` stands beside a proved
+`hwk` or `swk`. A method has a credential behind it or it is not a method: a step with none, such as an
+emailed code used to brake recovery, never enters a set. A recovery code is a method only while its sheet
+is held, so an exchange that used a code does not replace the sheet before its mint, and a session resting
+on a sheet ends when the sheet is replaced or removed unless it is re-authenticated with the methods of
+the fresh proof, without the code. A method whose `Input` is unset cannot mint a session.
+
+**Inputs and floor.** `Held` with no ids answers as `NoneHeld`. An empty id makes the value unanswered.
+`Suspend` adds ids held but unable to prove (an id given to both is suspended); with no ids it changes
+nothing, and on an unanswered or `NotOffered` value it yields an unanswered one. Ids are copied in and
+out. `NoneHeld` and `NotOffered` yield the same empty `IDs`, so offering a new kind signs nobody out.
+`Floor` is `Unmeetable` for an incomplete state, `MultiFactor` when a TOTP secret or passkey is held,
+suspended or not, and `AnyFactor` otherwise. Recovery codes, a federated link and an `OtherInput`
+credential do not raise it; an application that treats its own credential as a second factor raises the
+requirement at admission. Suspension exists because a clone-marked passkey answered as not held would
+drop the floor to `AnyFactor`; suspended, it still raises the floor and proves nothing. A subject whose
+only second factor cannot prove cannot sign in; the application offers a way out that does not lower the
+floor on a password alone.
+
+**The credential-state contract.** The application answers `CredentialState`; `session` and `challenge`
+act on it.
+
+1. **Answer every kind and the epoch.** A kind at its zero value or an epoch of zero is an incomplete
+   state, which `session` reports as an infrastructure failure: a reader that forgot a kind must not read
+   as "holds none", and a reader fault must not sign people out. For a subject id no account holds, which
+   a sign-in reads so an unknown identifier costs what a wrong password costs, answer every kind
+   (`NoneHeld` or `NotOffered`) and a constant non-zero epoch; an error there would answer unknown
+   identifiers alone with a server error (CWE-204).
+2. **Read the writer, at one instant**, never a replica or a lagging cache. Several statements need a
+   transaction whose statements see one snapshot, which READ COMMITTED does not give. A read error is an
+   error, never an empty state.
+3. **Held means usable as this subject's credential.** A pending credential (a TOTP secret whose first code
+   has not arrived) is not held: it would raise the floor with nothing able to meet it. A recovery sheet is
+   held from generation until replaced or removed, spent codes included, or the last code would refuse the
+   sign-in it just made.
+4. **An id is new on every change to what it names.** The password's is a version that increases on every
+   set, change, reset, invalidation or removal, never on a rehash, and never restarts, so keep it with the
+   subject. A passkey's is what `webauthn.FingerprintInputs` builds, the credential id with its creation
+   instant, because an authenticator chooses the id and may choose it again. TOTP and recovery use the
+   secret and sheet ids; federated uses the application's link record id, new on every linking. A reused
+   database row id is not such an id (SQLite without `AUTOINCREMENT`); where none can be given, the
+   application revokes the subject's sessions on that change itself.
+5. **A federated link is written before it is read.** A sign-in naming a link record commits it before the
+   fingerprint is read, and one with no record has no proof and is refused.
+6. **A credential in doubt is suspended, never omitted**, a clone-marked passkey for one, a conditionally
+   created passkey not yet confirmed, or a second factor
+   not yet converted from another system (§9). Before lifting a suspension, revoke every session of the
+   subject, the requester's included, and lift only once that succeeded: suspending changes no id, so a
+   session kept across the lift would work again wherever a raise of the epoch was forgotten.
+7. **Revoke on every credential change.** Every add, change, invalidation and removal calls
+   `session.RevokeSubject`, keeping at most the acting session; a rehash, a spent recovery code and a
+   suspension are not such changes. Where credentials and sessions share a database the change and the
+   revoke commit together; otherwise the application records the revoke as owed in the commit that makes
+   the change, revokes, retries until acknowledged, does not report the change done before that, and runs
+   an owed revoke before any further change. The revoke is what ends sessions and nothing on the request
+   path writes it; the fingerprint and epoch are the fence for the moments between and for a revoke that
+   is late or lost. The acting session is kept by re-authenticating it with methods that meet the new
+   floor, or, where it already meets the floor and added the credential itself, kept by `session.Restamp`
+   with its own methods, proofs and authentication time, raising nothing. A passkey registration proves no
+   key, so a first passkey needs an assertion first.
+8. **Raise the epoch with every credential change.** One counter per subject, never zero, raised in the unit that writes the change (or that records the
+   revoke as owed), exactly once and by one however many credentials the unit writes, which is what lets a
+   restamp see a second change: a password set, change, reset,
+   invalidation or removal; an enrolment or removal of any other credential; a link or unlink; and a clone
+   mark set or cleared. A ceremony sets a clone mark itself, so the application raises the epoch on a
+   `*webauthn.CloneSuspectedError` with `New` set, in the transaction that commits the mark. A rehash, a
+   spent code, a passkey counter and an accepted TOTP step raise nothing; the counter never falls. A set of
+   credential ids returns to an earlier value when what was added is removed, so a number that only rises
+   closes that, and the ids stay beside it so a forgotten raise does not pass. After a restore from backup,
+   revoke every session.
+
+**Persisted values, never changed:** `Method` strings; `InputKind`, `Requirement` and `Class` numbers
+(`Unmeetable` is 255); the 8-byte `PasswordVersion`; and `Epoch`, which `session` writes into the
+fingerprint as 8 big-endian bytes. New kinds are appended. A `Fingerprint` is opaque outside `session`,
+which verifies it under the key it names and refuses an empty one on either side; two values are never
+compared with `==`, since a key promotion would end every session and two empty values would be equal.
+
+**Audit events:** none. **Dependencies:** the standard library only.
+
+**Out.** No assurance level is computed or claimed; nothing attests an authenticator. A provider's `amr`
+claim never enters a method set; a federated sign-in is one `Federated` method. No verdict is stored: it
+is derived from methods, proofs and state each time. The library cannot check that a reader's answer is
+true or fresh.
+
+**Proof.** `Satisfies` is table-tested over every subset of methods against every requirement; `Backed`,
+`Floor`, `Inputs` and the zero values have a named test per condition, the floor never absorbing
+`Unmeetable`; golden values pin the numbers and encodings. There is nothing to parse, so no fuzz target.
+The contract's duties are tested where they are carried out, in `session`, `totp`, `recovery`,
+`webauthn`, the password tests and the example application: pending and spent credentials, new ids on
+every re-enrolment, relink and re-registration, the link written before it is read, an unknown identifier
+answered as a wrong password, the epoch raised and a lower one refused, a removal without its revoke, an
+owed revoke, and a suspension lifted only after a revoke.
 
 ### 6.2 `store`: single-use ceremony state and the shared sentinels
 
