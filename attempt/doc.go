@@ -143,8 +143,9 @@
 //
 // The condition that Sweep repeats is load-bearing. Without it PostgreSQL, under
 // read committed, deletes a window that a concurrent Hit reopened after the inner
-// select, which refills a budget. MySQL evaluates assignments from left to right,
-// so there n is assigned before reset_at.
+// select, which refills a budget (measured on version 17). MySQL evaluates
+// assignments from left to right, so there n is assigned before reset_at: the
+// other way round a closed window counts on (measured on version 8.4).
 //
 // On Redis, Hit is one script and a TTL collects closed windows in place of
 // Sweep. The server must not evict under memory pressure: anyone can create keys,
@@ -209,6 +210,15 @@
 //   - A Lift beside a Begin of the same identifier can be undone by it, which
 //     costs the owner one more step-up.
 //   - An account with two identifiers has two budgets and two marks.
+//   - The identifier is counted within its window. When that closes the count
+//     starts again, while a mark stays.
+//   - An unknown identifier, or an account without a password, reads fewer rows
+//     than an account with many credentials.
+//   - The mailed link works only in the browser that made the attempt. An owner
+//     whose mail opens elsewhere copies the link, or resets the password.
+//   - Someone who holds the password can void the owner's pending link with a new
+//     one, as often as the mail budget allows. Anyone who knows an address can
+//     spend the budget of its reset mails.
 //   - Friction is known before the compare. An application that asks for it only
 //     afterwards has added a notice and not a gate.
 package attempt

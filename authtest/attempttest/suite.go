@@ -559,7 +559,8 @@ func sweepHonoursTheLimit(t *testing.T, s probe) {
 		s.open(t, keys[i], 2, future)
 	}
 	before := future.Add(2 * window)
-	// SQLite reads a negative LIMIT as none. A store may refuse either.
+	// SQLite reads a negative LIMIT as none (measured on version 3.54). A store may
+	// refuse either.
 	for _, limit := range []int{0, -1} {
 		if got, err := s.sweeper.Sweep(s.ctx, before, limit); err == nil && got != 0 {
 			t.Fatalf("Sweep with a limit of %d reported %d windows, want 0", limit, got)

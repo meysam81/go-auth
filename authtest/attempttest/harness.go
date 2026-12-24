@@ -77,7 +77,7 @@ type Harness struct {
 	// Capabilities declares what the store implements beside attempt.Counter.
 	Capabilities Capabilities
 
-	// Seam returns a store like New's on which every call of a raced method that
+	// Seam returns a store like New's, empty as well, on which every call of a raced method that
 	// touches the data more than once runs between after its first access and
 	// before its second. The suite runs a competing call there. A method with one
 	// access never calls it.
@@ -86,7 +86,8 @@ type Harness struct {
 	// when it waits for a lock the first call holds. Let a blocked call wait well
 	// beyond that: on SQLite, a busy timeout of at least five seconds.
 	//
-	// It may be nil only when Atomic names every raced method.
+	// It is called once for each interleaving and once before the subtests. It may
+	// be nil only when Atomic names every raced method.
 	Seam func(t *testing.T, between func()) attempt.Counter
 
 	// Atomic names the raced methods, of "Hit" and "Sweep", that touch the data
