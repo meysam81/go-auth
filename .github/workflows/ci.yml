@@ -441,6 +441,50 @@ jobs:
           go mod tidy -diff || { echo "::error::run go mod tidy in examples/passkeys/e2e"; exit 1; }
           go test -count=1 -v ./...
 
+  # hydra and oauthrs against the real server their doc comments name: what it
+  # answers, byte for byte, where the packages compare a body, and whole
+  # authorization-code flows. The unit tests answer with doubles, so only this
+  # job sees a Hydra release that rewords an error, on the pull request that
+  # bumps the image. The browser of the tests never follows the login and
+  # consent addresses. scheduled.yml repeats the job every night.
+  hydra-interop:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      hydra:
+        image: oryd/hydra:v26.2.0@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9
+        ports:
+          - 127.0.0.1:4444:4444
+          - 127.0.0.1:4445:4445
+        env:
+          DSN: memory
+          DEV: "true"
+          SECRETS_SYSTEM: ${{ github.sha }} # Hydra needs some value; nothing outside this run trusts it
+          TTL_LOGIN_CONSENT_REQUEST: 15s
+          URLS_SELF_ISSUER: http://127.0.0.1:4444/
+          URLS_LOGIN: http://127.0.0.1:1/login
+          URLS_CONSENT: http://127.0.0.1:1/consent
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      # No other job compiles the files behind this build tag.
+      - name: Vet the interop tests
+        run: go vet -tags interop ./...
+      # The tests wait for the server and fail without one; they never skip.
+      - name: Run the interop tests
+        env:
+          GOAUTH_TEST_HYDRA_ADMIN_URL: http://127.0.0.1:4445
+          GOAUTH_TEST_HYDRA_PUBLIC_URL: http://127.0.0.1:4444
+        run: go test -tags interop -race -shuffle=on -count=1 -v ./internal/interop
+
   # The authtest conformance suites against a real database: the reference
   # SQLite store in examples/sqlitestore runs the flowtest and
   # webauthntest suites, plus the SQL-specific cases the suites cannot see
@@ -653,6 +697,7 @@ jobs:
       - api-diff
       - workflows
       - browser
+      - hydra-interop
       - sql-store
     permissions:
       contents: read

@@ -6,6 +6,22 @@ What an application that uses this library changes when it moves to a newer vers
 
 Newest first.
 
+### `hydra`: only Hydra's own answers count
+
+No call changes its signature. A 404 is `ErrInvalidChallenge`, or a done
+deletion, only with the error body Ory Hydra v26.2.0 sends for that call; any other 404 is now a plain error, so a
+test double must answer `{"error":"Not Found","error_description":"Unable to locate the requested resource"}` for a
+challenge and `{"error":"Unable to locate the resource","error_description":""}` for a client. The revocations and
+`DeleteClient` need status 204 exactly. An accept or reject whose `redirect_to` is not an absolute `http` or `https` URL is
+an error, and so is a page token the server repeats. `AcceptConsent` gains `GrantAudience`: leave it nil to grant
+none, as before; set it when the resource server uses `oauthrs.RequireAudience`. The package comment said that a later
+answer to a challenge overwrites the first. Each answer has a redirect of its own, and the one the browser follows
+counts (measured on Ory Hydra v26.2.0). An accept is final once issued, so run every check before it. A sign-in or a
+grant begins when the browser follows the accept's redirect, and a revocation covers those that have begun. When it must
+also cover what was accepted just before it, revoke again once `ttl.login_consent_request` has passed since the accept.
+`DeleteClient` refuses an id that ends in a slash, as it did an empty one, `.` and `..`: such an id does not survive as a
+path segment. Its error matches no sentinel.
+
 ### `oauthrs`: `NewIntrospector` requires seven more choices
 
 Code compiles and then fails at start-up until `Audience`, `Auth`, `TokenUse`, `ClientTokens`,
