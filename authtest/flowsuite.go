@@ -158,6 +158,7 @@ func flowRoundTripsEveryField(t *testing.T, s flowProbe) {
 	s.take(t, "every field set", id, f, flowFuture)
 }
 
+// The attack: a finished response is sent again (replay, CWE-294).
 func flowSecondTakeIsNotFound(t *testing.T, s flowProbe) {
 	id, f := randID(t, "flow-"), flowOf("p", flowFuture.Add(time.Hour))
 	s.put(t, id, f, flowFuture)
@@ -175,6 +176,17 @@ func flowPutExistingID(t *testing.T, s flowProbe) {
 	s.put(t, id, first, flowFuture)
 	s.putDuplicate(t, "an id that holds a live flow", id, flowFuture)
 	s.take(t, "the first flow after a refused overwrite", id, first, flowFuture)
+
+	// A refused Put changes nothing, the expiry included: one that rewrites it
+	// keeps a stored flow usable for as long as a later caller asks (CWE-613).
+	kept := randID(t, "flow-")
+	s.put(t, kept, first, flowFuture)
+	later := first
+	later.ExpiresAt = first.ExpiresAt.Add(time.Hour)
+	if err := s.store.Put(s.ctx, kept, later, flowFuture); !errors.Is(err, store.ErrDuplicate) {
+		t.Fatalf("Put of a held id with a later expiry: error = %v, want store.ErrDuplicate", err)
+	}
+	s.takeNotFound(t, "after the first flow's expiry", kept, first.Kind, first.ExpiresAt.Add(time.Minute))
 }
 
 func flowExpiredIsNotFound(t *testing.T, s flowProbe) {
@@ -186,7 +198,7 @@ func flowExpiredIsNotFound(t *testing.T, s flowProbe) {
 	s.takeNotFound(t, "an hour after expiry", id, flowKind, flowFuture)
 }
 
-// A flow is usable until its expiry, not at it.
+// A flow is usable until its expiry, not at it (CWE-613).
 func flowExpiryBoundary(t *testing.T, s flowProbe) {
 	expires := flowFuture.Truncate(time.Microsecond).Add(time.Hour) // every store keeps it exactly
 	before, at, after := randID(t, "flow-"), randID(t, "flow-"), randID(t, "flow-")
@@ -202,11 +214,16 @@ func flowExpiryBoundary(t *testing.T, s flowProbe) {
 // A store that reads its own clock sees every flow of 2001 as expired and
 // every flow of 2100 as live, so it fails here whatever its clock says.
 func flowInstantsDecide(t *testing.T, s flowProbe) {
-	for _, now := range []time.Time{flowPast, flowFuture} {
+	// Each now also arrives in a zone far from UTC, as a server's local clock
+	// does: a store that compares the clock reading and drops the offset keeps
+	// an expired flow usable for hours, or re-arms a held id (CWE-613).
+	behind, ahead := time.FixedZone("-12", -12*3600), time.FixedZone("+14", 14*3600)
+	for _, now := range []time.Time{flowPast, flowFuture, flowPast.In(behind), flowFuture.In(behind), flowPast.In(ahead), flowFuture.In(ahead)} {
 		live, expired := randID(t, "flow-"), randID(t, "flow-")
 		f := flowOf("p", now.Add(time.Hour))
 		s.put(t, live, f, now)
 		s.put(t, expired, f, now)
+		s.putDuplicate(t, "a held id, one minute before expiry", live, now.Add(59*time.Minute))
 		s.take(t, "one minute before expiry", live, f, now.Add(59*time.Minute))
 		s.takeNotFound(t, "one minute after expiry", expired, flowKind, now.Add(61*time.Minute))
 	}
@@ -214,7 +231,7 @@ func flowInstantsDecide(t *testing.T, s flowProbe) {
 
 // An id stays held until its flow expires, consumed or not: an id the
 // application derives, one offer per session say, is single-use only if a
-// second Put after the Take does not re-arm it.
+// second Put after the Take does not re-arm it (replay, CWE-294).
 func flowPutAfterTake(t *testing.T, s flowProbe) {
 	expires := flowFuture.Truncate(time.Microsecond).Add(time.Hour)
 	id, f := randID(t, "flow-"), flowOf("p", expires)
@@ -251,7 +268,7 @@ func flowPutOverExpiredID(t *testing.T, s flowProbe) {
 	}
 }
 
-// An id seen in one ceremony and posted to another burns nothing.
+// An id seen in one ceremony and posted to another burns nothing (CWE-841).
 func flowOtherKind(t *testing.T, s flowProbe) {
 	id, f := randID(t, "flow-"), flowOf("p", flowFuture.Add(time.Hour))
 	s.put(t, id, f, flowFuture)
@@ -295,7 +312,8 @@ func flowRefusedTakeWritesNothing(t *testing.T, s flowProbe) {
 	s.take(t, "an id first taken while unknown", missing, f, flowFuture)
 }
 
-// Every flow, an expired one included, is unexpired against a zero now.
+// Every flow, an expired one included, is unexpired against a zero now
+// (CWE-613).
 func flowZeroNowRefused(t *testing.T, s flowProbe) {
 	id, f := randID(t, "flow-"), flowOf("p", flowFuture.Add(time.Hour))
 	s.putRefused(t, "a flow at a zero now", id, f, time.Time{})
@@ -335,7 +353,8 @@ func flowPutRefusesBytes(t *testing.T, s flowProbe) {
 	s.putRefused(t, "an id that holds a NUL byte", "a\x00b", f, flowFuture)
 }
 
-// A case-insensitive, padding or normalizing collation merges distinct ids.
+// A case-insensitive, padding or normalizing collation merges distinct ids
+// (CWE-178).
 func flowIDsCompareAsBytes(t *testing.T, s flowProbe) {
 	id := randID(t, "flow-")
 	ids := []string{id, strings.ToUpper(id), id + " ", id + "\u00e9", id + "e\u0301"}
@@ -395,6 +414,7 @@ func raceFlow(t *testing.T, method string, lost error, call func(caller int) err
 	}
 }
 
+// The attack: one response sent in many requests at once (CWE-367).
 func flowConcurrentTake(t *testing.T, s flowProbe) {
 	id := randID(t, "flow-")
 	s.put(t, id, flowOf("p", flowFuture.Add(time.Hour)), flowFuture)
