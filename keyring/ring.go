@@ -48,9 +48,9 @@ type Key struct {
 // A nil or zero Ring refuses everything: Digest, Candidates and Seal return an
 // error, Verify and VerifyTag false, Open ErrOpen and ActiveID "".
 type Ring struct {
-	// For a verb that does not fit a value, fmt follows one pointer to a struct,
-	// slice, array or map and prints what is there. It never follows two.
-	s **ringState
+	// The keys are behind a closure: neither fmt nor a dumper that walks by
+	// reflection can follow what a function captured.
+	state func() *ringState
 }
 
 // ringState holds the active key first, then the others in the order given.
@@ -95,7 +95,7 @@ func New(keys ...Key) (*Ring, error) {
 		return nil, errors.New("keyring: no active key; a ring needs exactly one")
 	}
 	state := &ringState{keys: checked}
-	return &Ring{s: &state}, nil
+	return &Ring{state: func() *ringState { return state }}, nil
 }
 
 // newMasterKey checks what one key can break alone.
@@ -152,10 +152,10 @@ func punct(c byte) bool { return c == '.' || c == '_' || c == '-' }
 
 // load returns nil for a nil or zero ring.
 func (r *Ring) load() *ringState {
-	if r == nil || r.s == nil {
+	if r == nil || r.state == nil {
 		return nil
 	}
-	return *r.s
+	return r.state()
 }
 
 // ActiveID returns the id of the active key.
