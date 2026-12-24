@@ -9,9 +9,26 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
+
+	"github.com/meysam81/go-auth/v2/audit"
 )
 
-const userHandleSize = 64 // bytes from crypto/rand, created once per subject; also WebAuthn's maximum
+const (
+	userHandleSize = 64  // bytes from crypto/rand, created once per subject; also WebAuthn's maximum
+	maxSubjectSize = 255 // bytes
+)
+
+// checkSubject refuses a subject no store has to hold. The key is opaque, so
+// nothing but its length is judged.
+func checkSubject(id string) error {
+	switch n := len(id); {
+	case n == 0:
+		return errors.New("webauthn: subject ID is required")
+	case n > maxSubjectSize:
+		return fmt.Errorf("webauthn: subject ID of %d bytes, longer than %d", n, maxSubjectSize)
+	}
+	return nil
+}
 
 // user adapts a subject and its stored credentials to go-webauthn's User.
 type user struct {
@@ -86,7 +103,7 @@ func (e *storeFaultError) Error() string { return "webauthn: store fault: " + e.
 // fault, and unchanged otherwise.
 func refuseStoreFault(err error) error {
 	if fault, ok := errors.AsType[*storeFaultError](err); ok {
-		return fail(ErrInvalidCredentials, "store fault: "+fault.reason, nil)
+		return fail(ErrInvalidCredentials, audit.ReasonMalformed, "store fault: "+fault.reason, nil)
 	}
 	return err
 }

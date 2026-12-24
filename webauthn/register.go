@@ -11,6 +11,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 
+	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -33,6 +34,9 @@ type RegistrationOptions struct {
 // contract is a store fault: both are infrastructure failures that match no
 // sentinel.
 func (rp *RP) BeginRegistration(ctx context.Context, flows store.FlowStore, creds CredentialStore, handles HandleStore, sub Subject, opts RegistrationOptions) (Begun, error) {
+	if err := rp.usable(); err != nil {
+		return Begun{}, err
+	}
 	if err := validateRegistration(sub, opts); err != nil {
 		return Begun{}, err
 	}
@@ -73,9 +77,10 @@ func (rp *RP) BeginRegistration(ctx context.Context, flows store.FlowStore, cred
 }
 
 func validateRegistration(sub Subject, opts RegistrationOptions) error {
+	if err := checkSubject(sub.ID); err != nil {
+		return err
+	}
 	switch {
-	case sub.ID == "":
-		return errors.New("webauthn: subject ID is required")
 	case sub.Name == "":
 		return errors.New("webauthn: subject name is required")
 	case opts.Purpose == "":
@@ -137,8 +142,20 @@ func (rp *RP) registrationOptions(u *user, opts RegistrationOptions) []gowebauth
 // that fails to parse included, and that Take must persist when Finish fails:
 // pass a FlowStore outside any transaction you roll back on failure.
 func (rp *RP) FinishRegistration(ctx context.Context, flows store.FlowStore, creds CredentialStore, e Expect, response []byte) (Credential, error) {
+	if err := rp.usable(); err != nil {
+		return Credential{}, err
+	}
+	c, err := rp.finishRegistration(ctx, flows, creds, e, response)
+	if err != nil {
+		return Credential{}, rp.refused(ctx, ceremony{purpose: e.Purpose, subject: e.Subject}, err)
+	}
+	return c, nil
+}
+
+// finishRegistration is FinishRegistration without the event of a refusal.
+func (rp *RP) finishRegistration(ctx context.Context, flows store.FlowStore, creds CredentialStore, e Expect, response []byte) (Credential, error) {
 	if len(response) > maxResponseSize {
-		return Credential{}, fail(ErrInvalidCredentials, "response larger than 64 KiB", nil)
+		return Credential{}, fail(ErrInvalidCredentials, audit.ReasonInput, "response larger than 64 KiB", nil)
 	}
 	p, err := rp.takeFlow(ctx, flows, e, KindRegistration)
 	if err != nil {
@@ -150,7 +167,7 @@ func (rp *RP) FinishRegistration(ctx context.Context, flows store.FlowStore, cre
 	}
 	parsed, err := protocol.ParseCredentialCreationResponseBytes(response)
 	if err != nil {
-		return Credential{}, fail(ErrInvalidCredentials, "unreadable registration response", err)
+		return Credential{}, fail(ErrInvalidCredentials, audit.ReasonMalformed, "unreadable registration response", err)
 	}
 	// go-webauthn checks the challenge, type, origin, crossOrigin and
 	// topOrigin, the RP ID hash, UP (unless conditional), UV when the session
@@ -158,11 +175,11 @@ func (rp *RP) FinishRegistration(ctx context.Context, flows store.FlowStore, cre
 	// BE=0 with BS=1.
 	got, err := rp.wa.CreateCredential(newUser(p.Handle, "", "", nil), p.Session, parsed)
 	if err != nil {
-		return Credential{}, fail(ErrInvalidCredentials, "registration response refused", err)
+		return Credential{}, fail(ErrInvalidCredentials, audit.ReasonClaims, "registration response refused", err)
 	}
 	alg, err := keyAlgorithm(got.PublicKey)
 	if err != nil {
-		return Credential{}, fail(ErrInvalidCredentials, "unreadable credential public key", err)
+		return Credential{}, fail(ErrInvalidCredentials, audit.ReasonMalformed, "unreadable credential public key", err)
 	}
 
 	c := Credential{
@@ -184,11 +201,18 @@ func (rp *RP) FinishRegistration(ctx context.Context, flows store.FlowStore, cre
 		c.Transports = append(c.Transports, string(t))
 	}
 
+	// The event goes first: the store has no delete, so a credential could
+	// otherwise exist without one.
+	registered := audit.PasskeyRegistered{
+		Subject: c.Subject, CredentialRef: audit.CredentialRef(c.ID), UserVerified: got.Flags.UserVerified,
+	}
+	err = rp.record(ctx, registered)
+	if err != nil {
+		return Credential{}, err
+	}
 	if err = creds.Insert(ctx, c); err != nil {
 		if errors.Is(err, store.ErrDuplicate) {
-			// The store's words stay in the text; only store.ErrDuplicate is
-			// wrapped, so no sentinel in the store's chain reaches the result.
-			return Credential{}, fmt.Errorf("webauthn: credential ID already registered: %w (store: %s)", store.ErrDuplicate, err.Error())
+			return Credential{}, &duplicateError{store: err.Error()}
 		}
 		return Credential{}, fmt.Errorf("webauthn: insert credential: %w", err)
 	}

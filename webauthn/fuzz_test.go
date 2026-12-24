@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/authtest/flowtest"
 	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/store"
@@ -23,7 +24,7 @@ type fuzzRig struct {
 
 func newFuzzRig(tb testing.TB, a *webauthntest.Authenticator) *fuzzRig {
 	tb.Helper()
-	rp, err := webauthn.New(webauthn.Config{RPID: rpID, RPName: "Example", Origins: []string{origin}})
+	rp, err := webauthn.New(webauthn.Config{RPID: rpID, RPName: "Example", Origins: []string{origin}, Audit: audit.Discard()})
 	if err != nil {
 		tb.Fatalf("New: %v", err)
 	}

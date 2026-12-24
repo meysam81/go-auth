@@ -9,6 +9,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 
+	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -37,10 +38,13 @@ type SecondFactorOptions struct {
 // infrastructure failures that match no sentinel. Error text is for logs,
 // never for a client.
 func (rp *RP) BeginSecondFactor(ctx context.Context, flows store.FlowStore, creds CredentialStore, handles HandleStore, subject string, opts SecondFactorOptions) (Begun, error) {
-	switch {
-	case subject == "":
-		return Begun{}, errors.New("webauthn: subject is required")
-	case opts.Purpose == "":
+	if err := rp.usable(); err != nil {
+		return Begun{}, err
+	}
+	if err := checkSubject(subject); err != nil {
+		return Begun{}, err
+	}
+	if opts.Purpose == "" {
 		return Begun{}, errors.New("webauthn: purpose is required")
 	}
 	list, err := rp.credentials(ctx, creds, subject)
@@ -48,7 +52,8 @@ func (rp *RP) BeginSecondFactor(ctx context.Context, flows store.FlowStore, cred
 		return Begun{}, err
 	}
 	if len(list) == 0 {
-		return Begun{}, fail(ErrInvalidCredentials, "subject holds no credential for this RP ID", nil)
+		return Begun{}, rp.refused(ctx, ceremony{purpose: opts.Purpose, subject: subject},
+			fail(ErrInvalidCredentials, audit.ReasonUnknown, "subject holds no credential for this RP ID", nil))
 	}
 	handle, err := ensureHandle(ctx, handles, subject)
 	if err != nil {
@@ -113,31 +118,50 @@ func (rp *RP) BeginSecondFactor(ctx context.Context, flows store.FlowStore, cred
 // failure, and commit MarkCloneSuspected (or give it a store of its own)
 // before rolling back. Error text is for logs, never for a client.
 func (rp *RP) FinishSecondFactor(ctx context.Context, flows store.FlowStore, creds CredentialStore, e Expect, response []byte) (Verified, error) {
+	if err := rp.usable(); err != nil {
+		return Verified{}, err
+	}
+	v, regressed, err := rp.finishSecondFactor(ctx, flows, creds, e, response)
+	if err != nil {
+		return Verified{}, rp.refused(ctx, ceremony{purpose: e.Purpose, subject: e.Subject}, err)
+	}
+	if err := rp.record(ctx, audit.SecondFactorVerified{
+		Subject: v.Subject, CredentialRef: audit.CredentialRef(v.CredentialID),
+		UserVerified: v.UserVerified, CounterRegressed: regressed,
+	}); err != nil {
+		return Verified{}, err
+	}
+	return v, nil
+}
+
+// finishSecondFactor is FinishSecondFactor without its event. It reports whether
+// the counter of a backup-eligible credential did not advance.
+func (rp *RP) finishSecondFactor(ctx context.Context, flows store.FlowStore, creds CredentialStore, e Expect, response []byte) (Verified, bool, error) {
 	if len(response) > maxResponseSize {
-		return Verified{}, fail(ErrInvalidCredentials, "response larger than 64 KiB", nil)
+		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonInput, "response larger than 64 KiB", nil)
 	}
 	p, err := rp.takeFlow(ctx, flows, e, KindSecondFactor)
 	if err != nil {
-		return Verified{}, err
+		return Verified{}, false, err
 	}
 	err = refuseKeyMaterial(response)
 	if err != nil {
-		return Verified{}, err
+		return Verified{}, false, err
 	}
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(response)
 	if err != nil {
-		return Verified{}, fail(ErrInvalidCredentials, "unreadable assertion response", err)
+		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonMalformed, "unreadable assertion response", err)
 	}
 
 	// Check 6, against the credentials the subject holds now: one removed
 	// since Begin is simply absent.
 	list, err := rp.credentials(ctx, creds, p.Subject)
 	if err != nil {
-		return Verified{}, refuseStoreFault(err)
+		return Verified{}, false, refuseStoreFault(err)
 	}
 	i := indexOf(list, parsed.RawID)
 	if i < 0 {
-		return Verified{}, fail(ErrInvalidCredentials, "credential not among the subject's credentials for this RP ID", nil)
+		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonUnknown, "credential not among the subject's credentials for this RP ID", nil)
 	}
 	u := newUser(p.Handle, "", "", list)
 	u.creds[i] = assertionCredential(&list[i], parsed.Response.AuthenticatorData.Flags)
@@ -150,7 +174,7 @@ func (rp *RP) FinishSecondFactor(ctx context.Context, flows store.FlowStore, cre
 	// BS=1. Its *protocol.ErrorUnknownCredential, like every refusal here, is
 	// ErrInvalidCredentials.
 	if _, err = rp.wa.ValidateLogin(u, p.Session, parsed); err != nil {
-		return Verified{}, fail(ErrInvalidCredentials, "assertion refused", err)
+		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonSignature, "assertion refused", err)
 	}
 	return rp.settle(ctx, creds, list[i], &parsed.Response.AuthenticatorData, rp.now())
 }

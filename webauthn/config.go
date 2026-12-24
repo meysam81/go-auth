@@ -13,6 +13,8 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
+
+	"github.com/meysam81/go-auth/v2/audit"
 )
 
 const (
@@ -38,22 +40,26 @@ type Config struct {
 	RPID       string           // registrable domain or the origin's host; fixed for the life of every credential
 	RPName     string           // shown by credential managers
 	Origins    []string         // exact origins; https, except http://localhost for development
+	Audit      audit.Logger     // required; audit.Discard() records nothing by name
 	Algorithms []int            // COSE; default -8, -7, -257
 	Timeout    time.Duration    // default 5 min, within 30 s to 15 min
 	Now        func() time.Time // nil = time.Now
 }
 
-// RP is a configured relying party.
+// RP is a configured relying party. Every method of a nil or zero RP but ID
+// returns an error.
 type RP struct {
 	id         string
 	algorithms []int
 	timeout    time.Duration
 	now        func() time.Time
+	audit      audit.Logger
 	wa         *gowebauthn.WebAuthn
 }
 
 // New validates cfg and returns the relying party. It refuses an origin whose
-// host is neither the RP ID nor a subdomain of it.
+// host is neither the RP ID nor a subdomain of it, and a nil Audit, a typed nil
+// included.
 func New(cfg Config) (*RP, error) {
 	if err := validateRPID(cfg.RPID); err != nil {
 		return nil, err
@@ -73,6 +79,9 @@ func New(cfg Config) (*RP, error) {
 		if err := validateOrigin(o, cfg.RPID); err != nil {
 			return nil, err
 		}
+	}
+	if err := audit.Require(cfg.Audit); err != nil {
+		return nil, fmt.Errorf("webauthn: %w", err)
 	}
 	algs, err := resolveAlgorithms(cfg.Algorithms)
 	if err != nil {
@@ -106,11 +115,25 @@ func New(cfg Config) (*RP, error) {
 	if err != nil {
 		return nil, fmt.Errorf("webauthn: configuration refused: %w", err)
 	}
-	return &RP{id: cfg.RPID, algorithms: algs, timeout: timeout, now: now, wa: wa}, nil
+	return &RP{id: cfg.RPID, algorithms: algs, timeout: timeout, now: now, audit: cfg.Audit, wa: wa}, nil
 }
 
-// ID returns the relying party ID.
-func (rp *RP) ID() string { return rp.id }
+// ID returns the relying party ID, "" on a nil or zero RP.
+func (rp *RP) ID() string {
+	if rp == nil {
+		return ""
+	}
+	return rp.id
+}
+
+// usable refuses an RP that New did not build: it has no clock, no logger and
+// nothing to verify with.
+func (rp *RP) usable() error {
+	if rp == nil || rp.wa == nil {
+		return errors.New("webauthn: the relying party was not built by New")
+	}
+	return nil
+}
 
 func validateRPID(id string) error {
 	switch {

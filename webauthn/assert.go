@@ -10,6 +10,7 @@ import (
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 
 	"github.com/meysam81/go-auth/v2/amr"
+	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -32,21 +33,24 @@ func assertionCredential(stored *Credential, flags protocol.AuthenticatorFlags) 
 // already marked clone-suspected and applies the counter rule (check 8),
 // records the assertion (check 9) and returns the verified facts.
 //
+// A clone suspicion leaves its own event, after the mark: the typed error stands
+// also when that event is lost, because the owner must still be told.
+//
 // asserted is the assertion's own authenticator data. The credential
 // go-webauthn returns is not read: its UV flag is the stored uvInitialized
 // latch, not this assertion's, and after a regression its counter is the
 // stored one.
-func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credential, asserted *protocol.AuthenticatorData, now time.Time) (Verified, error) {
+func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credential, asserted *protocol.AuthenticatorData, now time.Time) (Verified, bool, error) {
 	// A marked credential stays refused, whatever its counter, until the
 	// application clears the mark: a clone that signs past the stored counter,
 	// or the real authenticator, would otherwise sign in again. The signature
 	// verified, so the refusal is no oracle; it neither marks again nor
 	// records a use.
 	if !stored.CloneSuspectedAt.IsZero() {
-		return Verified{}, &CloneSuspectedError{
+		return Verified{}, false, rp.cloneSuspected(ctx, &CloneSuspectedError{
 			Subject: stored.Subject, CredentialID: stored.ID,
 			reason: "credential marked clone-suspected at " + stored.CloneSuspectedAt.UTC().Format(time.RFC3339),
-		}
+		})
 	}
 	received := asserted.Counter
 	// Both zero is a synced passkey, which never counts; a counter above the
@@ -55,14 +59,14 @@ func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credenti
 	if stored.SignCount != 0 && received <= stored.SignCount {
 		switch err := creds.MarkCloneSuspected(ctx, stored.Subject, stored.ID, now); {
 		case errors.Is(err, store.ErrNotFound):
-			return Verified{}, fail(ErrInvalidCredentials, "credential removed during the ceremony", nil)
+			return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonUnknown, "credential removed during the ceremony", nil)
 		case err != nil:
-			return Verified{}, fmt.Errorf("webauthn: mark clone suspected: %w", err)
+			return Verified{}, false, fmt.Errorf("webauthn: mark clone suspected: %w", err)
 		}
-		return Verified{}, &CloneSuspectedError{
+		return Verified{}, false, rp.cloneSuspected(ctx, &CloneSuspectedError{
 			Subject: stored.Subject, CredentialID: stored.ID, New: true,
 			reason: fmt.Sprintf("signature counter %d did not advance past the stored %d", received, stored.SignCount),
-		}
+		})
 	}
 
 	flags := asserted.Flags
@@ -79,11 +83,11 @@ func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credenti
 	})
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return Verified{}, fail(ErrInvalidCredentials, "credential removed during the ceremony", nil)
+		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonUnknown, "credential removed during the ceremony", nil)
 	case err != nil:
-		return Verified{}, fmt.Errorf("webauthn: record assertion: %w", err)
+		return Verified{}, false, fmt.Errorf("webauthn: record assertion: %w", err)
 	case !applied:
-		return Verified{}, fail(ErrInvalidCredentials, "assertion not recorded: no row matched the stored counter", nil)
+		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonReplayed, "assertion not recorded: no row matched the stored counter", nil)
 	}
 
 	methods := []amr.Method{amr.HWK}
@@ -102,5 +106,5 @@ func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credenti
 		AAGUID:         stored.AAGUID,
 		Methods:        methods,
 		At:             now,
-	}, nil
+	}, false, nil
 }

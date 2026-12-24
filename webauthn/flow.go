@@ -11,6 +11,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 
+	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -70,32 +71,32 @@ func (rp *RP) putFlow(ctx context.Context, flows store.FlowStore, kind string, p
 // is.
 func (rp *RP) takeFlow(ctx context.Context, flows store.FlowStore, e Expect, kind string) (flowPayload, error) {
 	if !store.ValidFlowID(e.FlowID) {
-		return flowPayload{}, fail(ErrInvalidCredentials, "malformed flow ID", nil)
+		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "malformed flow ID", nil)
 	}
 	f, err := flows.Take(ctx, e.FlowID, kind, rp.now())
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return flowPayload{}, fail(ErrInvalidCredentials, "flow missing, expired, already used or of another ceremony", nil)
+		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "flow missing, expired, already used or of another ceremony", nil)
 	case err != nil:
 		return flowPayload{}, fmt.Errorf("webauthn: take flow: %w", err)
 	case f.Kind != kind:
-		return flowPayload{}, fail(ErrInvalidCredentials, "store fault: flow of another ceremony", nil)
+		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "store fault: flow of another ceremony", nil)
 	}
 
 	var p flowPayload
 	if err = json.Unmarshal(f.Payload, &p); err != nil {
-		return flowPayload{}, fail(ErrInvalidCredentials, "store fault: unreadable flow payload", err)
+		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "store fault: unreadable flow payload", err)
 	}
 	switch {
 	case p.RPID != rp.id:
-		return flowPayload{}, fail(ErrInvalidCredentials, "flow of another relying party", nil)
+		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "flow of another relying party", nil)
 	case p.Purpose != e.Purpose:
-		return flowPayload{}, fail(ErrInvalidCredentials, "flow for another purpose", nil)
+		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "flow for another purpose", nil)
 	case p.Subject != e.Subject:
-		return flowPayload{}, fail(ErrInvalidCredentials, "flow for another subject", nil)
+		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "flow for another subject", nil)
 	}
 	if reason := rp.payloadFault(&p, kind); reason != "" {
-		return flowPayload{}, fail(ErrInvalidCredentials, "store fault: "+reason, nil)
+		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "store fault: "+reason, nil)
 	}
 	return p, nil
 }

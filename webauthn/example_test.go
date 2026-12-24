@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/authtest/flowtest"
 	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/store"
@@ -32,6 +33,7 @@ func newExampleEnv(synced bool) (*exampleEnv, error) {
 		RPID:    "example.test",
 		RPName:  "Example",
 		Origins: []string{exampleOrigin},
+		Audit:   audit.Discard(),
 	})
 	if err != nil {
 		return nil, err

@@ -11,11 +11,12 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 
+	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
 func validConfig() Config {
-	return Config{RPID: "example.test", RPName: "Example", Origins: []string{"https://app.example.test"}}
+	return Config{RPID: "example.test", RPName: "Example", Origins: []string{"https://app.example.test"}, Audit: audit.Discard()}
 }
 
 func TestNew_RejectsBadConfig(t *testing.T) {
@@ -121,7 +122,7 @@ func TestNew_Boundaries(t *testing.T) {
 
 func TestNew_AcceptsLocalhostHTTP(t *testing.T) {
 	t.Parallel()
-	rp, err := New(Config{RPID: "localhost", RPName: "Dev", Origins: []string{"http://localhost:8080"}})
+	rp, err := New(Config{RPID: "localhost", RPName: "Dev", Origins: []string{"http://localhost:8080"}, Audit: audit.Discard()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +195,7 @@ func TestRP_ID(t *testing.T) {
 func TestFailure(t *testing.T) {
 	t.Parallel()
 	cause := &protocol.Error{Type: "verification_error", Details: "bad"}
-	err := fail(ErrInvalidCredentials, "assertion", cause)
+	err := fail(ErrInvalidCredentials, audit.ReasonSignature, "assertion", cause)
 	if !errors.Is(err, ErrInvalidCredentials) || errors.Is(err, ErrCloneSuspected) {
 		t.Fatal("Is must match only its sentinel")
 	}
@@ -205,11 +206,11 @@ func TestFailure(t *testing.T) {
 	if want := "webauthn: assertion: " + cause.Error(); err.Error() != want {
 		t.Fatalf("Error() = %q, want %q", err.Error(), want)
 	}
-	wrapped := fmt.Errorf("outer: %w", fail(ErrUnknownCredential, "handle", nil))
+	wrapped := fmt.Errorf("outer: %w", fail(ErrUnknownCredential, audit.ReasonSignature, "handle", nil))
 	if !errors.Is(wrapped, ErrUnknownCredential) {
 		t.Fatal("Is through wrap")
 	}
-	if got := fail(ErrInvalidCredentials, "counter", nil).Error(); got != "webauthn: counter" {
+	if got := fail(ErrInvalidCredentials, audit.ReasonSignature, "counter", nil).Error(); got != "webauthn: counter" {
 		t.Fatalf("Error() = %q", got)
 	}
 }
@@ -240,12 +241,12 @@ func TestCloneSuspectedError(t *testing.T) {
 func TestFailure_MatchesExactlyOneSentinel(t *testing.T) {
 	t.Parallel()
 	sentinels := []error{ErrInvalidCredentials, ErrUnknownCredential, ErrCloneSuspected}
-	inner := fail(ErrUnknownCredential, "inner", nil)
+	inner := fail(ErrUnknownCredential, audit.ReasonSignature, "inner", nil)
 	causes := []error{nil, errors.New("plain"), &protocol.Error{Details: "x"}, fmt.Errorf("w: %w", inner), inner,
 		&CloneSuspectedError{}}
 	for _, sent := range sentinels[:2] { // fail builds these two; ErrCloneSuspected is a *CloneSuspectedError
 		for _, cause := range causes {
-			err := fail(sent, "r", cause)
+			err := fail(sent, audit.ReasonSignature, "r", cause)
 			n := 0
 			for _, s := range sentinels {
 				if errors.Is(err, s) {
@@ -261,8 +262,24 @@ func TestFailure_MatchesExactlyOneSentinel(t *testing.T) {
 		}
 	}
 	var pe *protocol.Error
-	if !errors.As(fail(ErrInvalidCredentials, "r", &protocol.Error{}), &pe) {
+	if !errors.As(fail(ErrInvalidCredentials, audit.ReasonSignature, "r", &protocol.Error{}), &pe) {
 		t.Fatal("a sentinel-free cause must stay reachable")
+	}
+}
+
+// A refusal without a reason would leave an event that says nothing.
+func TestFail_RequiresAReason(t *testing.T) {
+	t.Parallel()
+	for _, sentinel := range []error{ErrInvalidCredentials, ErrUnknownCredential} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("fail(%v) without a reason did not panic", sentinel)
+				}
+			}()
+			err := fail(sentinel, audit.NoReason, "r", nil)
+			t.Errorf("fail(%v) without a reason = %v", sentinel, err)
+		}()
 	}
 }
 
@@ -276,7 +293,7 @@ func TestFail_RejectsForeignSentinel(t *testing.T) {
 					t.Fatalf("fail must panic for %v", sentinel)
 				}
 			}()
-			err := fail(sentinel, "r", nil)
+			err := fail(sentinel, audit.ReasonSignature, "r", nil)
 			t.Fatalf("fail returned %v", err)
 		})
 	}

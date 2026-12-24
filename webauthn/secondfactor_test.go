@@ -61,7 +61,7 @@ func (h *harness) enrollKey(t *testing.T, a *webauthntest.Authenticator, sub web
 func (h *harness) enrollOtherRP(t *testing.T, a *webauthntest.Authenticator, sub webauthn.Subject) {
 	t.Helper()
 	other, err := webauthn.New(webauthn.Config{
-		RPID: "app.example.test", RPName: "Other", Origins: []string{origin}, Now: h.clock.Now,
+		RPID: "app.example.test", RPName: "Other", Origins: []string{origin}, Audit: h.log, Now: h.clock.Now,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

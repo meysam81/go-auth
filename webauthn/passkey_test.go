@@ -903,7 +903,7 @@ func TestPasskey_CredentialOfOtherRPID(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
 	other, err := webauthn.New(webauthn.Config{
-		RPID: "app.example.test", RPName: "Other", Origins: []string{origin}, Now: h.clock.Now,
+		RPID: "app.example.test", RPName: "Other", Origins: []string{origin}, Audit: h.log, Now: h.clock.Now,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
