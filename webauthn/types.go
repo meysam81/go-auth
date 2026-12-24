@@ -141,7 +141,7 @@ type CredentialStore interface {
 	// mark.
 	//
 	// ctx keeps the request's values and not its cancellation, so that a client
-	// that hangs up cannot lose the mark, and it ends after ten seconds: heed it.
+	// that hangs up does not lose the mark, and it ends after ten seconds: heed it.
 	MarkCloneSuspected(ctx context.Context, subject string, id []byte, at time.Time) error
 }
 

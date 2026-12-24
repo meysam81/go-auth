@@ -23,7 +23,8 @@ In your credential store:
   store that writes that by itself must stop: an imported credential (`ImportedVersion`) with a non-zero
   counter keeps its version when an assertion claims backup eligibility.
 - `MarkCloneSuspected` gets a context that the end of the request does not cancel and that ends after ten
-  seconds. Pass it to your database.
+  seconds. Pass it to your database. When the assertion runs in a transaction, begin that with a context
+  that outlives the request: `database/sql` rolls back one whose context ends.
 - Run `webauthntest.Suite`: it checks the first three.
 
 What changes without a compile error:

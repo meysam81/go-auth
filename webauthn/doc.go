@@ -111,9 +111,10 @@
 //   - Remove behind a step-up, and never leave a subject with nothing but suspended
 //     second factors.
 //   - Commit the transaction around an assertion on [ErrCloneSuspected], or write
-//     the mark again after a rollback, and tell the owner of a new mark. To clear
-//     one, step up with something else, revoke every session of the subject and
-//     clear only when that succeeded.
+//     the mark again after a rollback, and tell the owner of a new mark. Begin that
+//     transaction with a context that outlives the request: database/sql rolls back
+//     one whose context ends. To clear a mark, step up with something else, revoke
+//     every session of the subject and clear only when that succeeded.
 //   - Turn [ErrUnknownCredential] into the browser's signalUnknownCredential only
 //     while the credential store is known to be complete. After a restore it would
 //     make browsers delete passkeys that work.

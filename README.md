@@ -272,7 +272,8 @@ onto a table or cache with an atomic take. Pass stores bound to your request's
 transaction, so a new credential and your own writes commit together, with two
 writes that must persist even when a `Finish` fails: the flow `Take` and
 `MarkCloneSuspected` (commit it, or give it a store of its own, before rolling
-back). For the first, call `store.TakeFirst` with a `FlowStore` outside the
+back, and begin the transaction with a context that outlives the request, or a
+client that hangs up rolls the mark back). For the first, call `store.TakeFirst` with a `FlowStore` outside the
 transaction, naming the ceremony (`webauthn.KindRegistration`,
 `webauthn.KindPasskey` or `webauthn.KindSecondFactor`), and pass the store it
 returns to the `Finish` inside it.

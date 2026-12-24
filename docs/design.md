@@ -1319,10 +1319,11 @@ addition:
     credential's proof, or end the session. A password alone never removes the only passkey. A removal never leaves only suspended second-factor
     entries: a migration placeholder is cleared with it, and a removal that would leave only a marked or
     unconfirmed passkey is refused.
-12. **Clone marks.** The owner is notified of a new mark. A client that hangs up cannot lose it:
+12. **Clone marks.** The owner is notified of a new mark. A client that hangs up does not lose it:
     `MarkCloneSuspected` is called with the request's values, without its cancellation, and with ten
     seconds of its own. A store that does not answer in that time is an infrastructure error, and no event
-    is recorded. The mark survives a rolled-back request (the transaction commits on
+    is recorded. A transaction around an assertion is begun with a context that outlives the request, since
+    `database/sql` rolls back one whose context ends. The mark survives a rolled-back request (the transaction commits on
     `ErrCloneSuspected`, or the mark is written again). A new mark raises the epoch, so every session of
     the subject ends at its next request. To clear one: step up with something else, revoke every
     family, and clear only if that succeeded, raising the epoch.
