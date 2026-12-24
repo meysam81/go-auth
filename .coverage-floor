@@ -34,7 +34,7 @@ internal/mutant 86
 internal/outbound 90
 internal/roundtrip 88
 keyring 93
-oauthrs 93
+oauthrs 96
 store 94
 webauthn 92
 examples/passkeys 0

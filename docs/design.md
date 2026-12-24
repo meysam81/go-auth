@@ -138,7 +138,7 @@ what its row lists, beside the standard library.
 | `webauthn`                                                              | built, changes designed | registration, second-factor and passkey ceremonies                                                                                                                    | `store`, `amr`, `audit`                                                                   | `github.com/go-webauthn/webauthn`                                         |
 | `oidcrp`                                                                | designed                | relying party for OpenID Connect and plain OAuth 2.0; presets as data: handshake in, verified facts out                                                               | `keyring`, `audit`, `store`, `httpx`                                                      | `github.com/coreos/go-oidc/v3` (with `go-jose/v4`), `golang.org/x/oauth2` |
 | `httpmw`                                                                | designed                | the session cookie, origin guards, client address, credential extraction, session and access-token middleware                                                         | `keyring`, `audit`, `amr`, `session`, `jwtx`                                              | none                                                                      |
-| `oauthrs`                                                               | built, changes designed | bearer extraction, introspection under required choices, protected-resource metadata, challenges                                                                      | `internal/outbound`                                                                       | none                                                                      |
+| `oauthrs`                                                               | built                   | bearer extraction, introspection under required choices, protected-resource metadata, challenges                                                                      | `internal/outbound`                                                                       | none                                                                      |
 | `hydra`                                                                 | built, changes designed | Ory Hydra admin client: login and consent answers with audience, revocation, clients                                                                                  | `internal/outbound`                                                                       | none                                                                      |
 | `sqlstore`                                                              | designed                | the typed stores and the flow store on SQLite and PostgreSQL                                                                                                          | `store`, `keyring`, `amr`, `session`, `token`, `attempt`, `challenge`, `totp`, `recovery` | none, no driver; PostgreSQL 15+ and SQLite 3.37+                          |
 | `sqlstore/webauthnstore`                                                | designed                | the WebAuthn stores on the same schema                                                                                                                                | `sqlstore`, `store`, `webauthn`                                                           | none                                                                      |
@@ -1183,39 +1183,127 @@ PRF removes its output before it posts the response.
 
 ### 6.17 `oauthrs`: protected resource
 
-The resource-server side of OAuth 2.0, for an application whose tokens come
-from an authorization server it does not run.
+#### Purpose
 
-- **Reading.** `BearerToken` reads the Authorization header only: one header,
-  the scheme case-insensitive, a b64token of at most 4096 bytes. It never reads
-  the body, so a form token is never seen, and it refuses a request carrying
-  `access_token` in its query, header or not: that URL is already in a log.
-  Every reading and verifying failure is `ErrInvalidToken`.
-- **Verifying.** `Introspector.Verify` asks an RFC 7662 endpoint for an access
-  token rather than checking the type afterwards (F-02): `active`, `token_use`
-  equal to `access_token`, `iss` equal to the configured issuer, a subject, a
-  client and a future `exp`. Ory Hydra answers a refresh token `active` too, and
-  RFC 7662 does not define `token_use`, so an endpoint that omits it is refused,
-  not trusted. The `ext` member comes back undecoded, for the application's own
-  struct.
-- **Outbound.** The application's `*http.Client` must carry a timeout; the
-  package never follows a redirect, which would carry the token to a host nobody
-  configured, and reads at most 64 KiB. A failure to get an answer matches no
-  sentinel: it is a server error, never a refused token.
-- **Cache.** Off by default. At most 60 s, never past a token's `exp`, keyed by
-  the token's SHA-256, bounded in entries, and holding verified tokens only: a
-  refusal is never cached, and a revoked token stops working within the TTL.
-  Concurrent calls for one token share one request, which runs on a context that
-  does not end when one caller hangs up; each caller still stops at its own.
-- **Metadata and challenges.** `Resource` validates the resource identifier,
-  the issuers and the scopes once and serves the RFC 9728 document as fixed
-  bytes, at the URL that inserts the well-known segment between host and path.
-  `WriteChallenge` writes `invalid_token` (401) or `insufficient_scope` (403)
-  with `resource_metadata` and scopes from the resource's own set, and never an
-  `error_description`: a reason is for logs. A request that presented no bearer
-  token (`HasBearer` false) gets `WriteAuthRequired` instead: the same 401 and
-  attributes with no error code, as RFC 6750 section 3.1 asks of a request that
-  lacks any authentication information.
+The resource-server side of OAuth 2.0: read a bearer token, verify it at an RFC 7662 introspection
+endpoint, publish RFC 9728 metadata and write RFC 6750 challenges. It never issues a token, never
+verifies a JWT itself, never sees a user record and never decides what a subject may do.
+
+#### Surface
+
+```go
+type AudienceRule struct{ /* unexported */ } // zero value refused
+func RequireAudience(resource string) AudienceRule
+func AudienceCheckedByCaller() AudienceRule
+
+type IntrospectionAuth struct{ /* unexported */ } // zero value refused; prints redacted
+func NoIntrospectionAuth() IntrospectionAuth
+func BasicIntrospectionAuth(clientID, clientSecret string) IntrospectionAuth
+func BearerIntrospectionAuth(token string) IntrospectionAuth
+
+type TokenUseRule uint8    // TokenUseUnset (refused), RequireAccessTokenUse, TokenUseNotReported
+type ClientTokenRule uint8 // ClientTokensUnset (refused), RefuseSubjectIsClientID, AcceptSubjectIsClientID
+
+const (
+	NoRefusalCache time.Duration = -1
+	NoLeeway       time.Duration = -1
+)
+
+type IntrospectorConfig struct {
+	Endpoint        string            // required
+	Issuer          string            // required, compared exactly
+	HTTPClient      *http.Client      // required, with a Timeout
+	Audience        AudienceRule      // required
+	Auth            IntrospectionAuth // required
+	TokenUse        TokenUseRule      // required
+	ClientTokens    ClientTokenRule   // required
+	MaxConcurrent   int               // required, 1 to 1024
+	CacheTTL        time.Duration     // 0 = no cache; at most 60 s
+	RefusalCacheTTL time.Duration     // required: NoRefusalCache, or up to 60 s
+	CacheSize       int               // 0 = 10,000; at most 1,048,576; per cache
+	Leeway          time.Duration     // required: NoLeeway, or up to 60 s; for nbf only
+	Now             func() time.Time  // nil = time.Now
+}
+
+func NewIntrospector(cfg IntrospectorConfig) (*Introspector, error)
+func (in *Introspector) Verify(ctx context.Context, token string) (Token, error)
+func BearerToken(r *http.Request) (string, error)
+func HasBearer(r *http.Request) bool
+
+// Token carries Subject, ClientID, Issuer, TokenUse, Scopes, Audience, ExpiresAt, IssuedAt,
+// NotBefore and Ext.
+func (t Token) HasScopes(required ...string) bool
+
+func NewResource(cfg ResourceConfig) (*Resource, error)
+func (r *Resource) Metadata() []byte
+func (r *Resource) MetadataURL() string
+func (r *Resource) MetadataPath() string
+func (r *Resource) WriteChallenge(w http.ResponseWriter, code ErrorCode, scopes ...string) error
+func (r *Resource) WriteAuthRequired(w http.ResponseWriter, scopes ...string) error
+
+var ErrInvalidToken = errors.New("oauthrs: invalid token")
+```
+
+Every zero choice is refused at construction, because a default would answer a security question nobody
+asked; so are empty credentials and ones holding CR or LF. `ErrorCode` is `invalid_token` or
+`insufficient_scope`; its zero value is refused by `WriteChallenge`. Calls on nil or zero values return
+a plain error and write nothing. Credentials are plain strings, since the package compiles only the
+standard library; Basic authentication form-encodes them first (RFC 6749 section 2.3.1). The new
+required values break every caller at run time while an API diff shows only added fields, so the change
+is declared as breaking.
+
+#### Invariants and order
+
+1. `https` is always accepted. `http` is accepted for a loopback host, and for any host only with
+   `NoIntrospectionAuth()`, which declares a network the application controls: a client credential is
+   never sent in clear. That second case departs from RFC 7662 section 4, and whoever can answer in the
+   server's place can then make any token active.
+2. A token that is not a b64token of at most 4096 bytes is refused without a request.
+3. Positive cache, then refusal cache, keyed by the token's SHA-256.
+4. One request per distinct token at a time.
+5. A request needs one of `MaxConcurrent` slots; with none free `Verify` fails at once and never queues,
+   so a flood cannot grow goroutines. A slot is held until its request ends. A panic in the transport is
+   an infrastructure error.
+6. One `POST`, at most 64 KiB read, no redirect. Transport failure, a status other than 200 or an
+   unreadable answer matches no sentinel.
+7. Refused in order: not `active`; a non-null `cnf` or `token_type` `DPoP` (a bound token accepted as a
+   bearer token loses its binding); a wrong `token_use`; another `iss`; no `sub` or `client_id`; `sub`
+   equal to `client_id` under `RefuseSubjectIsClientID`; the required audience absent; no `exp` or a
+   past one; `nbf` after now plus `Leeway`.
+8. A verified token is cached until the earlier of `CacheTTL` and `exp`, unless its `ext`, scopes and
+   audience exceed 8 KiB. A refusal is cached for `RefusalCacheTTL`, except not-yet-valid. A failure is
+   never cached. The two caches are bounded separately, so bad tokens cannot evict good ones.
+
+Duties of the application: require an audience whenever the server grants one (RFC 8707, RFC 9068), or
+compare its own binding claim on every call; know that the client-token rule sees only `sub` equal to
+`client_id`, so a machine client named another way passes as a user; under `TokenUseNotReported`, keep
+refresh tokens apart by audience or shape; treat `CacheTTL` as the bound by which revocation lags; give
+a few seconds to a minute of leeway; use a client that ignores environment proxies for a private
+endpoint; answer any other error as a server error and rate-limit unauthenticated requests.
+
+#### Store methods, persisted formats, audit events
+
+None. Caches live in the process. The package holds no application subject and sits on the request path,
+so the application logs.
+
+#### Dependencies
+
+The standard library and `internal/outbound`.
+
+#### Out, and residuals
+
+Local JWT access tokens (introspection is the revocation check); DPoP and mutual-TLS proof checking
+(bound tokens are refused); an evict method (it reaches one process); tolerant decoding of
+non-conforming answers; `invalid_request` with 400 (401 is stricter); a knob for the token cap. `http`
+on a loopback host stays accepted for authorization server identifiers. A flood of distinct tokens makes
+`Verify` fail for uncached tokens while the slots are full.
+
+#### Proof
+
+Named attack tests cover a token for another resource, client credentials as a user, a refresh token,
+a sender-constrained token, the not-yet-valid boundary, bounded in-flight work, a transport panic, the
+cache rules, refused zero choices, credentials in clear and redaction. Fuzz targets cover `BearerToken`
+and the introspection answer. A job runs the package against a real Ory Hydra.
 
 ### 6.18 `hydra`: authorization-server admin client
 
