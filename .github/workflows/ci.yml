@@ -174,6 +174,10 @@ jobs:
         run: npx --yes prettier@3.9.6 --check .
       - name: Run go vet
         run: go vet ./...
+      # Nothing else in the gate compiles the files behind this build tag; the
+      # nightly run (scheduled.yml) runs them against a real server.
+      - name: Run go vet on the interop tests
+        run: go vet -tags interop ./...
       # A go.mod or go.sum that `go mod tidy` would change is a dependency
       # change nobody reviewed, or a go.sum line nothing needs.
       - name: go.mod and go.sum are tidy
