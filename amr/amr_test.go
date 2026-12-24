@@ -66,6 +66,8 @@ func TestSatisfies_UndefinedRequirementFailsClosed(t *testing.T) {
 	}
 }
 
+// mfa names no factor of its own, so it cannot stand in for a second one
+// (CWE-308).
 func TestMFAIsNeverAFactor(t *testing.T) {
 	t.Parallel()
 	if _, ok := amr.Standard().Factors[amr.MFA]; ok {
@@ -121,11 +123,11 @@ func subsets(all []amr.Method, f func(set []amr.Method, in map[amr.Method]bool))
 func TestSatisfies_ExhaustiveImplications(t *testing.T) {
 	t.Parallel()
 	p := app.With("unk", amr.Factor{Class: amr.Unknown, PhishingResistant: true})
-	all := []amr.Method{"pwd", "otp", "hwk", "swk", "fed", "mfa", "sso", "rc", "xyz", "unk"}
+	all := []amr.Method{"pwd", "otp", "hwk", "swk", "fed", "mfa", "sso", "rc", "email", "xyz", "unk"}
 	subsets(all, func(set []amr.Method, in map[amr.Method]bool) {
 		// Oracle in set terms, independent of the implementation.
 		firstFactor := in["pwd"] || in["sso"] || in["fed"]
-		possession := in["otp"] || in["hwk"] || in["swk"] || in["rc"]
+		possession := in["otp"] || in["hwk"] || in["swk"] || in["rc"] || in["email"]
 		key := in["hwk"] || in["swk"]
 		wantAny := firstFactor || possession
 		wantMulti := (firstFactor && possession) || (in["mfa"] && key)
