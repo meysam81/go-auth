@@ -105,6 +105,7 @@ var unreadableResponses = []struct{ name, in string }{
 	{"whitespace", " \n\t "},
 	{"null", `null`},
 	{"an array", `[{"clientExtensionResults":{"prf":{"results":{"first":"AA"}}}}]`},
+	{"an array that pairs a name with a value", `["clientExtensionResults",{}]`},
 	{"a string", `"clientExtensionResults"`},
 	{"truncated inside results", `{"id":"AQ","clientExtensionResults":{"prf":{"results":{"first":"AA`},
 	{"truncated after results", `{"clientExtensionResults":{"prf":{"results":`},
@@ -202,13 +203,16 @@ func TestRefuseKeyMaterial_ErrorTextCarriesNoInput(t *testing.T) {
 	}
 }
 
-// An empty value is never read as null, so it can never answer "no key
+// An empty value is never read as null or as an object, so it can never answer "no key
 // material".
 func TestRefuseKeyMaterial_EmptyValueIsNotNull(t *testing.T) {
 	t.Parallel()
 	for _, v := range []string{"", " ", "\t\r\n"} {
 		if isNull(json.RawMessage(v)) {
 			t.Errorf("isNull(%q) = true, want false", v)
+		}
+		if isObject(json.RawMessage(v)) {
+			t.Errorf("isObject(%q) = true, want false", v)
 		}
 	}
 	for _, v := range []string{"null", " null\n"} {

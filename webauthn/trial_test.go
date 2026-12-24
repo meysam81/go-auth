@@ -65,7 +65,13 @@ func newTrial(t *testing.T, kind string, cfg *webauthntest.AuthenticatorConfig) 
 
 func (r *trial) begin(t *testing.T) {
 	t.Helper()
-	var err error
+	if err := r.tryBegin(t); err != nil {
+		t.Fatalf("begin %s: %v", r.kind, err)
+	}
+}
+
+func (r *trial) tryBegin(t *testing.T) (err error) {
+	t.Helper()
 	switch r.kind {
 	case webauthn.KindRegistration:
 		r.begun, err = r.h.rp.BeginRegistration(t.Context(), r.flows, r.creds, r.handles, alice, r.registration)
@@ -77,9 +83,7 @@ func (r *trial) begin(t *testing.T) {
 		r.begun, err = r.h.rp.BeginSecondFactor(t.Context(), r.flows, r.creds, r.handles, alice.ID, r.secondFactor)
 		r.expect = webauthn.Expect{FlowID: r.begun.FlowID, Purpose: r.secondFactor.Purpose, Subject: alice.ID}
 	}
-	if err != nil {
-		t.Fatalf("begin %s: %v", r.kind, err)
-	}
+	return err
 }
 
 func (r *trial) answer(t *testing.T, tampers ...webauthntest.Tamper) {

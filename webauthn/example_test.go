@@ -2,7 +2,11 @@ package webauthn_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
+	"os"
+	"time"
 
 	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/authtest/flowtest"
@@ -194,4 +198,123 @@ func ExampleRP_BeginSecondFactor() {
 	// subject: user-1
 	// user verified: true
 	// methods: [hwk mfa]
+}
+
+// Every ceremony leaves an event. NewSlog writes them to your log, a Logger of your
+// own anywhere else, and audit.Discard says by name that there are none.
+func ExampleNew() {
+	events, err := audit.NewSlog(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
+		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+			if a.Key == slog.TimeKey || a.Key == slog.LevelKey {
+				return slog.Attr{} // for an output that stays the same
+			}
+			return a
+		},
+	})))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	rp, err := webauthn.New(webauthn.Config{
+		RPID:    "example.test",
+		RPName:  "Example",
+		Origins: []string{exampleOrigin},
+		Audit:   events,
+	})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	stores := webauthntest.NewMemoryStore()
+	_, err = rp.FinishPasskey(context.Background(), flowtest.NewMemoryStore(), stores, stores,
+		webauthn.Expect{FlowID: "made up", Purpose: "login"}, []byte("{}"))
+	fmt.Println(errors.Is(err, webauthn.ErrInvalidCredentials))
+
+	// An origin is compared byte for byte, so New refuses one no browser sends.
+	_, err = webauthn.New(webauthn.Config{
+		RPID: "example.test", RPName: "Example", Origins: []string{"https://example.test:443"}, Audit: events,
+	})
+	fmt.Println(err != nil)
+	// Output:
+	// msg=webauthn_refused event=webauthn_refused purpose=login reason=flow
+	// true
+	// true
+}
+
+// What a subject's passkeys answer in its amr.CredentialState: all of them are held,
+// and one that is marked or unconfirmed proves nothing.
+func ExampleFingerprintInputs() {
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	creds := []webauthn.Credential{ // your CredentialStore's List
+		{ID: []byte("phone"), CreatedAt: created, Confirmation: webauthn.Confirmed},
+		{ID: []byte("key"), CreatedAt: created, Confirmation: webauthn.Confirmed, CloneSuspectedAt: created},
+		{ID: []byte("upgrade"), CreatedAt: created, Confirmation: webauthn.Unconfirmed},
+	}
+	inputs := webauthn.FingerprintInputs(creds)
+	fmt.Println("held:", len(inputs.IDs()))
+	for i := range creds {
+		fmt.Printf("%s may prove: %v\n", creds[i].ID, inputs.Contains(webauthn.ProofOf(creds[i]).ID))
+	}
+	// Output:
+	// held: 3
+	// phone may prove: true
+	// key may prove: false
+	// upgrade may prove: false
+}
+
+// inTx stands in for your database transaction: it commits when fn returns nil.
+func inTx(fn func() error) error { return fn() }
+
+// A sign-in inside a transaction of the application. The flow is taken outside it,
+// so it stays spent when the transaction rolls back; the transaction commits on a
+// suspected clone, so the mark survives, and the error is returned afterwards.
+func Example_takeFirst() {
+	ctx := context.Background()
+	env, err := newExampleEnv(false)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	if err = env.register(ctx, webauthn.Passkey); err != nil {
+		fmt.Println(err)
+		return
+	}
+	begun, err := env.rp.BeginPasskey(ctx, env.flows, webauthn.PasskeyOptions{Purpose: "login"})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	response, err := env.key.Assert(begun.Options, exampleOrigin)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	expect := webauthn.Expect{FlowID: begun.FlowID, Purpose: "login"}
+
+	taken := store.TakeFirst(ctx, env.flows, expect.FlowID, webauthn.KindPasskey, time.Now())
+	var verified webauthn.Verified
+	var clone error
+	err = inTx(func() error {
+		// With your stores on the transaction.
+		v, finishErr := env.rp.FinishPasskey(ctx, taken, env.creds, env.creds, expect, response)
+		var suspected *webauthn.CloneSuspectedError
+		if errors.As(finishErr, &suspected) {
+			clone = finishErr
+			// When suspected.New, raise the subject's credential epoch here: a new
+			// mark is a credential change.
+			return nil // commit: the mark must survive
+		}
+		verified = v
+		return finishErr
+	})
+	if err == nil {
+		err = clone
+	}
+	fmt.Println(verified.Subject, verified.Methods, err)
+
+	_, err = env.rp.FinishPasskey(ctx, env.flows, env.creds, env.creds, expect, response)
+	fmt.Println("again:", errors.Is(err, webauthn.ErrInvalidCredentials))
+	// Output:
+	// user-1 [hwk mfa] <nil>
+	// again: true
 }
