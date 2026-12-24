@@ -37,14 +37,15 @@ func ValidFlowID(id string) bool {
 		return false
 	}
 	for i := range len(id) {
-		c := id[i]
-		switch {
-		case 'A' <= c && c <= 'Z', 'a' <= c && c <= 'z', '0' <= c && c <= '9', c == '-', c == '_':
-		default:
+		if !base64URLChar(id[i]) {
 			return false
 		}
 	}
 	return true
+}
+
+func base64URLChar(c byte) bool {
+	return 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '-' || c == '_'
 }
 
 // AppFlowID returns [AppFlowPrefix] + name, an id for a flow of the
