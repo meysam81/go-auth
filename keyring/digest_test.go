@@ -395,7 +395,7 @@ func TestPurpose_RegistryAccepted(t *testing.T) {
 	t.Parallel()
 
 	r := mustRing(t, key("k1", 0, keyring.Active))
-	purposes := append(libraryPurposes(), "a", "a.-_9z", keyring.Purpose(strings.Repeat("a", 64)),
+	purposes := append(libraryPurposes(), "a", "z", "a.-_9z", keyring.Purpose(strings.Repeat("a", 64)),
 		keyring.Purpose("attempt.limit."+strings.Repeat("n", 48)))
 	for _, ending := range []string{".pair", ".ident", ".narrow", ".wide"} {
 		purposes = append(purposes, keyring.Purpose("attempt.guard."+strings.Repeat("n", 40)+ending))
