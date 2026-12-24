@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meysam81/go-auth/v2/internal/roundtrip"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -120,7 +121,7 @@ func (p flowProbe) take(t *testing.T, why, id string, want store.Flow, now time.
 	if err != nil {
 		t.Fatalf("%s: Take at %v: %v", why, now, err)
 	}
-	if field := diffFields(got, want); field != "" {
+	if field := roundtrip.Diff(got, want); field != "" {
 		t.Fatalf("%s: field %s did not round-trip: got %.200q, want %.200q", why, field, []any{got}, []any{want})
 	}
 }
@@ -142,15 +143,15 @@ func requireFlowRefusal(t *testing.T, what string, err error) {
 }
 
 func flowPutThenTake(t *testing.T, s flowProbe) {
-	id, f := randID(t, "flow-"), flowOf("payload", flowFuture.Add(time.Hour))
+	id, f := roundtrip.ID(t, "flow-"), flowOf("payload", flowFuture.Add(time.Hour))
 	s.put(t, id, f, flowFuture)
 	s.take(t, "a stored flow", id, f, flowFuture)
 }
 
 func flowRoundTripsEveryField(t *testing.T, s flowProbe) {
-	id := randID(t, "flow-")
+	id := roundtrip.ID(t, "flow-")
 	var f store.Flow
-	FillNonZero(t, &f)
+	roundtrip.Fill(t, &f)
 	f.Payload = []byte{0x00, 0x01, 0xff, 0x7f, 0x00, 0xfe, 0xff}
 	// In a zone behind UTC, so a store that drops the offset changes the instant.
 	f.ExpiresAt = flowFuture.Add(time.Hour).In(time.FixedZone("-12", -12*3600))
@@ -160,18 +161,18 @@ func flowRoundTripsEveryField(t *testing.T, s flowProbe) {
 
 // The attack: a finished response is sent again (replay, CWE-294).
 func flowSecondTakeIsNotFound(t *testing.T, s flowProbe) {
-	id, f := randID(t, "flow-"), flowOf("p", flowFuture.Add(time.Hour))
+	id, f := roundtrip.ID(t, "flow-"), flowOf("p", flowFuture.Add(time.Hour))
 	s.put(t, id, f, flowFuture)
 	s.take(t, "first take", id, f, flowFuture)
 	s.takeNotFound(t, "second take (a flow is single-use)", id, flowKind, flowFuture)
 }
 
 func flowUnknownIsNotFound(t *testing.T, s flowProbe) {
-	s.takeNotFound(t, "an unknown id", randID(t, "flow-"), flowKind, flowFuture)
+	s.takeNotFound(t, "an unknown id", roundtrip.ID(t, "flow-"), flowKind, flowFuture)
 }
 
 func flowPutExistingID(t *testing.T, s flowProbe) {
-	id := randID(t, "flow-")
+	id := roundtrip.ID(t, "flow-")
 	first := store.Flow{Kind: "first", Payload: []byte("one"), ExpiresAt: flowFuture.Add(time.Hour)}
 	s.put(t, id, first, flowFuture)
 	s.putDuplicate(t, "an id that holds a live flow", id, flowFuture)
@@ -179,7 +180,7 @@ func flowPutExistingID(t *testing.T, s flowProbe) {
 
 	// A refused Put changes nothing, the expiry included: one that rewrites it
 	// keeps a stored flow usable for as long as a later caller asks (CWE-613).
-	kept := randID(t, "flow-")
+	kept := roundtrip.ID(t, "flow-")
 	s.put(t, kept, first, flowFuture)
 	later := first
 	later.ExpiresAt = first.ExpiresAt.Add(time.Hour)
@@ -190,7 +191,7 @@ func flowPutExistingID(t *testing.T, s flowProbe) {
 }
 
 func flowExpiredIsNotFound(t *testing.T, s flowProbe) {
-	id := randID(t, "flow-")
+	id := roundtrip.ID(t, "flow-")
 	// Written in a zone far ahead of UTC: a store that keeps the wall clock and
 	// drops the offset reads an hour ago as the future.
 	expires := flowFuture.Add(-time.Hour).In(time.FixedZone("+14", 14*3600))
@@ -201,7 +202,7 @@ func flowExpiredIsNotFound(t *testing.T, s flowProbe) {
 // A flow is usable until its expiry, not at it (CWE-613).
 func flowExpiryBoundary(t *testing.T, s flowProbe) {
 	expires := flowFuture.Truncate(time.Microsecond).Add(time.Hour) // every store keeps it exactly
-	before, at, after := randID(t, "flow-"), randID(t, "flow-"), randID(t, "flow-")
+	before, at, after := roundtrip.ID(t, "flow-"), roundtrip.ID(t, "flow-"), roundtrip.ID(t, "flow-")
 	f := flowOf("p", expires)
 	for _, id := range []string{before, at, after} {
 		s.put(t, id, f, flowFuture)
@@ -219,7 +220,7 @@ func flowInstantsDecide(t *testing.T, s flowProbe) {
 	// an expired flow usable for hours, or re-arms a held id (CWE-613).
 	behind, ahead := time.FixedZone("-12", -12*3600), time.FixedZone("+14", 14*3600)
 	for _, now := range []time.Time{flowPast, flowFuture, flowPast.In(behind), flowFuture.In(behind), flowPast.In(ahead), flowFuture.In(ahead)} {
-		live, expired := randID(t, "flow-"), randID(t, "flow-")
+		live, expired := roundtrip.ID(t, "flow-"), roundtrip.ID(t, "flow-")
 		f := flowOf("p", now.Add(time.Hour))
 		s.put(t, live, f, now)
 		s.put(t, expired, f, now)
@@ -234,7 +235,7 @@ func flowInstantsDecide(t *testing.T, s flowProbe) {
 // second Put after the Take does not re-arm it (replay, CWE-294).
 func flowPutAfterTake(t *testing.T, s flowProbe) {
 	expires := flowFuture.Truncate(time.Microsecond).Add(time.Hour)
-	id, f := randID(t, "flow-"), flowOf("p", expires)
+	id, f := roundtrip.ID(t, "flow-"), flowOf("p", expires)
 	s.put(t, id, f, flowFuture)
 	s.take(t, "first take", id, f, flowFuture)
 	s.putDuplicate(t, "an id whose flow was taken", id, flowFuture)
@@ -250,7 +251,7 @@ func flowPutAfterTake(t *testing.T, s flowProbe) {
 func flowPutOverExpiredID(t *testing.T, s flowProbe) {
 	for _, taken := range []bool{false, true} {
 		why := "over an expired flow never taken"
-		id, first := randID(t, "flow-"), flowOf("first", flowFuture.Add(time.Hour))
+		id, first := roundtrip.ID(t, "flow-"), flowOf("first", flowFuture.Add(time.Hour))
 		s.put(t, id, first, flowFuture)
 		if taken {
 			why = "over an expired flow that was taken"
@@ -270,7 +271,7 @@ func flowPutOverExpiredID(t *testing.T, s flowProbe) {
 
 // An id seen in one ceremony and posted to another burns nothing (CWE-841).
 func flowOtherKind(t *testing.T, s flowProbe) {
-	id, f := randID(t, "flow-"), flowOf("p", flowFuture.Add(time.Hour))
+	id, f := roundtrip.ID(t, "flow-"), flowOf("p", flowFuture.Add(time.Hour))
 	s.put(t, id, f, flowFuture)
 	for _, kind := range []string{"suite.other", strings.ToUpper(flowKind), flowKind + " ", ""} {
 		s.takeNotFound(t, "a take of kind "+kind, id, kind, flowFuture)
@@ -284,7 +285,7 @@ func flowRefusedTakeWritesNothing(t *testing.T, s flowProbe) {
 
 	// The callers' clocks differ: a refusal by the one that runs ahead must not
 	// consume the flow for the one that does not.
-	expired := randID(t, "flow-")
+	expired := roundtrip.ID(t, "flow-")
 	s.put(t, expired, f, flowFuture)
 	s.takeNotFound(t, "after expiry", expired, flowKind, expires.Add(time.Minute))
 	s.take(t, "a clock that steps back before expiry", expired, f, flowFuture)
@@ -298,7 +299,7 @@ func flowRefusedTakeWritesNothing(t *testing.T, s flowProbe) {
 		{"another kind", "suite.other", flowFuture},
 		{"after expiry", flowKind, expires.Add(time.Minute)},
 	} {
-		id := randID(t, "flow-")
+		id := roundtrip.ID(t, "flow-")
 		s.put(t, id, f, flowFuture)
 		s.take(t, "first take", id, f, flowFuture)
 		s.takeNotFound(t, "second take, "+tc.why, id, tc.kind, tc.now)
@@ -306,7 +307,7 @@ func flowRefusedTakeWritesNothing(t *testing.T, s flowProbe) {
 		s.takeNotFound(t, "after the refused Put, "+tc.why, id, flowKind, flowFuture)
 	}
 
-	missing := randID(t, "flow-")
+	missing := roundtrip.ID(t, "flow-")
 	s.takeNotFound(t, "an unknown id", missing, flowKind, flowFuture)
 	s.put(t, missing, f, flowFuture)
 	s.take(t, "an id first taken while unknown", missing, f, flowFuture)
@@ -315,12 +316,12 @@ func flowRefusedTakeWritesNothing(t *testing.T, s flowProbe) {
 // Every flow, an expired one included, is unexpired against a zero now
 // (CWE-613).
 func flowZeroNowRefused(t *testing.T, s flowProbe) {
-	id, f := randID(t, "flow-"), flowOf("p", flowFuture.Add(time.Hour))
+	id, f := roundtrip.ID(t, "flow-"), flowOf("p", flowFuture.Add(time.Hour))
 	s.putRefused(t, "a flow at a zero now", id, f, time.Time{})
 	s.takeNotFound(t, "after a refused Put", id, flowKind, flowFuture)
 	s.put(t, id, f, flowFuture)
 
-	expired := randID(t, "flow-")
+	expired := roundtrip.ID(t, "flow-")
 	s.put(t, expired, flowOf("p", flowFuture.Add(-time.Hour)), flowFuture.Add(-2*time.Hour))
 	for _, tc := range []struct{ why, id string }{{"a live flow", id}, {"an expired flow", expired}} {
 		got, err := s.store.Take(s.ctx, tc.id, flowKind, time.Time{})
@@ -338,7 +339,7 @@ func flowPutRefusesSizes(t *testing.T, s flowProbe) {
 	s.putRefused(t, "a 256-byte id", strings.Repeat("a", maxFlowID+1), f, flowFuture)
 	s.putRefused(t, "a 128-character id of 256 bytes", strings.Repeat("é", 128), f, flowFuture)
 
-	id, noKind := randID(t, "flow-"), f
+	id, noKind := roundtrip.ID(t, "flow-"), f
 	noKind.Kind = ""
 	s.putRefused(t, "an empty kind", id, noKind, flowFuture)
 	s.put(t, id, f, flowFuture)
@@ -356,7 +357,7 @@ func flowPutRefusesBytes(t *testing.T, s flowProbe) {
 // A case-insensitive, padding or normalizing collation merges distinct ids
 // (CWE-178).
 func flowIDsCompareAsBytes(t *testing.T, s flowProbe) {
-	id := randID(t, "flow-")
+	id := roundtrip.ID(t, "flow-")
 	ids := []string{id, strings.ToUpper(id), id + " ", id + "\u00e9", id + "e\u0301"}
 	expires := flowFuture.Add(time.Hour)
 	for _, v := range ids {
@@ -371,10 +372,10 @@ func flowIDsCompareAsBytes(t *testing.T, s flowProbe) {
 // truncated to one merge.
 func flowSizeFloors(t *testing.T, s flowProbe) {
 	const maxKind = 64
-	prefix := randID(t, "flow-")
+	prefix := roundtrip.ID(t, "flow-")
 	prefix += strings.Repeat("a", maxFlowID-1-len(prefix))
 	flow := func() store.Flow {
-		return store.Flow{Kind: strings.Repeat("k", maxKind), Payload: randBytes(t, 64<<10), ExpiresAt: flowFuture.Add(time.Hour)}
+		return store.Flow{Kind: strings.Repeat("k", maxKind), Payload: roundtrip.Bytes(t, 64<<10), ExpiresAt: flowFuture.Add(time.Hour)}
 	}
 	first, second := flow(), flow()
 	s.put(t, prefix+"1", first, flowFuture)
@@ -416,7 +417,7 @@ func raceFlow(t *testing.T, method string, lost error, call func(caller int) err
 
 // The attack: one response sent in many requests at once (CWE-367).
 func flowConcurrentTake(t *testing.T, s flowProbe) {
-	id := randID(t, "flow-")
+	id := roundtrip.ID(t, "flow-")
 	s.put(t, id, flowOf("p", flowFuture.Add(time.Hour)), flowFuture)
 	raceFlow(t, "Take", store.ErrNotFound, func(int) error {
 		_, err := s.store.Take(s.ctx, id, flowKind, flowFuture)
@@ -425,10 +426,10 @@ func flowConcurrentTake(t *testing.T, s flowProbe) {
 }
 
 func flowConcurrentPut(t *testing.T, s flowProbe) {
-	id := randID(t, "flow-")
+	id := roundtrip.ID(t, "flow-")
 	payloads := make([][]byte, raceCallers)
 	for i := range payloads {
-		payloads[i] = randBytes(t, 32)
+		payloads[i] = roundtrip.Bytes(t, 32)
 	}
 	var winner atomic.Int32
 	raceFlow(t, "Put", store.ErrDuplicate, func(i int) error {

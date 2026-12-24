@@ -118,31 +118,6 @@ func TestMemoryWebAuthnStore_Delete(t *testing.T) {
 	}
 }
 
-type fillProbe struct {
-	S  string
-	B  []byte
-	N  int
-	U  uint32
-	F  bool
-	A  [16]byte
-	TS []string
-	P  *bool
-	T  time.Time
-}
-
-func TestFillNonZero_SetsEveryFieldDistinct(t *testing.T) {
-	t.Parallel()
-	var p fillProbe
-	authtest.FillNonZero(t, &p)
-	if p.S == "" || len(p.B) == 0 || p.N == 0 || p.U == 0 || !p.F || p.A == [16]byte{} ||
-		len(p.TS) == 0 || p.P == nil || !*p.P || p.T.IsZero() || p.T.Location() != time.UTC || p.T.Nanosecond()%1000 == 0 {
-		t.Fatalf("a field was left zero: %+v", p)
-	}
-	if p.N == int(p.U) {
-		t.Fatalf("values are not distinct: %+v", p)
-	}
-}
-
 func TestMemoryFlowStore_PutExistingIDIsDuplicate(t *testing.T) {
 	t.Parallel()
 	s := authtest.NewMemoryFlowStore()
@@ -198,21 +173,5 @@ func TestMemoryWebAuthnStore_ZeroValueAndForeignPaths(t *testing.T) {
 	}
 	if err := m.MarkCloneSuspected(ctx, "a", []byte{9}, time.Now()); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("MarkCloneSuspected of an unknown credential error = %v, want store.ErrNotFound", err)
-	}
-}
-
-type namedString string
-
-type fillNamed struct {
-	Tags    []namedString
-	private int //nolint:unused // proves FillNonZero and diffFields skip unexported fields
-}
-
-func TestFillNonZero_NamedStringSlice(t *testing.T) {
-	t.Parallel()
-	var p fillNamed
-	authtest.FillNonZero(t, &p)
-	if len(p.Tags) != 2 || p.Tags[0] == "" {
-		t.Fatalf("named string slice not filled: %+v", p)
 	}
 }

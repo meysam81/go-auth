@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meysam81/go-auth/v2/internal/roundtrip"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
@@ -50,9 +51,9 @@ func WebAuthnStoreSuite(h WebAuthnHarness) func(t *testing.T) {
 		newCred := func(t *testing.T, subject, rp string) webauthn.Credential {
 			t.Helper()
 			var c webauthn.Credential
-			FillNonZero(t, &c)
+			roundtrip.Fill(t, &c)
 			c.Subject, c.RPID = subject, rp
-			c.ID = randBytes(t, 16)
+			c.ID = roundtrip.Bytes(t, 16)
 			c.Version = 1
 			c.SignCount = 5
 			c.BackupEligible, c.BackupState = false, false
@@ -88,7 +89,7 @@ func WebAuthnStoreSuite(h WebAuthnHarness) func(t *testing.T) {
 		}
 		assertSame := func(t *testing.T, got, want webauthn.Credential, why string) {
 			t.Helper()
-			if field := diffFields(got, want); field != "" {
+			if field := roundtrip.Diff(got, want); field != "" {
 				t.Fatalf("%s: field %s differs: got %+v, want %+v", why, field, got, want)
 			}
 		}
@@ -161,7 +162,7 @@ func WebAuthnStoreSuite(h WebAuthnHarness) func(t *testing.T) {
 			// One credential ID, each caller under its own subject: a SELECT
 			// then INSERT, or a unique index on (subject, ID), lets more than
 			// one through.
-			id := randBytes(t, 16)
+			id := roundtrip.Bytes(t, 16)
 			subjects := make([]string, callers)
 			for i := range subjects {
 				subjects[i] = h.NewSubject(t)
@@ -366,7 +367,7 @@ func WebAuthnStoreSuite(h WebAuthnHarness) func(t *testing.T) {
 			subject := h.NewSubject(t)
 			c := newCred(t, subject, rpID)
 			insert(t, cs, c)
-			if err := cs.MarkCloneSuspected(ctx, subject, randBytes(t, 16), t1); !errors.Is(err, store.ErrNotFound) {
+			if err := cs.MarkCloneSuspected(ctx, subject, roundtrip.Bytes(t, 16), t1); !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("MarkCloneSuspected of an unknown credential ID: error = %v, want store.ErrNotFound", err)
 			}
 			for _, attempt := range []string{"first", "identical second"} {
@@ -392,7 +393,7 @@ func WebAuthnStoreSuite(h WebAuthnHarness) func(t *testing.T) {
 				name string
 				edit func(c *webauthn.Credential)
 			}{
-				{"a 1024-byte credential ID", func(c *webauthn.Credential) { c.ID = randBytes(t, 1024) }},
+				{"a 1024-byte credential ID", func(c *webauthn.Credential) { c.ID = roundtrip.Bytes(t, 1024) }},
 				{"an empty public key", func(c *webauthn.Credential) { c.PublicKey = nil }},
 				{"an empty RP ID", func(c *webauthn.Credential) { c.RPID = "" }},
 				{"a zero creation time", func(c *webauthn.Credential) { c.CreatedAt = time.Time{} }},
@@ -409,7 +410,7 @@ func WebAuthnStoreSuite(h WebAuthnHarness) func(t *testing.T) {
 		t.Run("Ensure_CreatesOnce", func(t *testing.T) {
 			_, hs := h.NewStores(t)
 			subject := h.NewSubject(t)
-			first, second := randBytes(t, 64), randBytes(t, 64)
+			first, second := roundtrip.Bytes(t, 64), roundtrip.Bytes(t, 64)
 			got, err := hs.Ensure(ctx, subject, first)
 			if err != nil || !bytes.Equal(got, first) {
 				t.Fatalf("first Ensure = (%x, %v), want (%x, nil)", got, err, first)
@@ -432,7 +433,7 @@ func WebAuthnStoreSuite(h WebAuthnHarness) func(t *testing.T) {
 			errs := make([]error, callers)
 			start := make(chan struct{})
 			for i := range callers {
-				proposed := randBytes(t, 64)
+				proposed := roundtrip.Bytes(t, 64)
 				wg.Go(func() {
 					<-start
 					results[i], errs[i] = hs.Ensure(ctx, subject, proposed)
@@ -456,7 +457,7 @@ func WebAuthnStoreSuite(h WebAuthnHarness) func(t *testing.T) {
 		t.Run("SubjectByHandle", func(t *testing.T) {
 			_, hs := h.NewStores(t)
 			a, b := h.NewSubject(t), h.NewSubject(t)
-			ha, hb := randBytes(t, 64), randBytes(t, 64)
+			ha, hb := roundtrip.Bytes(t, 64), roundtrip.Bytes(t, 64)
 			// Each Ensure returns the handle it stored, not another subject's.
 			for _, e := range []struct {
 				subject string
@@ -492,7 +493,7 @@ func WebAuthnStoreSuite(h WebAuthnHarness) func(t *testing.T) {
 		t.Run("EnsureHandleOfAnotherSubject_Refused", func(t *testing.T) {
 			_, hs := h.NewStores(t)
 			owner, other := h.NewSubject(t), h.NewSubject(t)
-			held := randBytes(t, 64)
+			held := roundtrip.Bytes(t, 64)
 			if got, err := hs.Ensure(ctx, owner, held); err != nil || !bytes.Equal(got, held) {
 				t.Fatalf("Ensure(owner) = (%x, %v), want (%x, nil)", got, err, held)
 			}
@@ -502,7 +503,7 @@ func WebAuthnStoreSuite(h WebAuthnHarness) func(t *testing.T) {
 			if got, err := hs.Subject(ctx, held); err != nil || got != owner {
 				t.Fatalf("Subject of the owner's handle after the refused Ensure = (%q, %v), want %q", got, err, owner)
 			}
-			fresh := randBytes(t, 64)
+			fresh := roundtrip.Bytes(t, 64)
 			if got, err := hs.Ensure(ctx, other, fresh); err != nil || !bytes.Equal(got, fresh) {
 				t.Fatalf("Ensure(other) after the refusal = (%x, %v), want its own fresh handle %x: the refusal stored nothing", got, err, fresh)
 			}
@@ -518,7 +519,7 @@ func WebAuthnStoreSuite(h WebAuthnHarness) func(t *testing.T) {
 			// 64 bytes encode to 86 base64 characters and "==". The 86th carries
 			// the last byte's two low bits and four zero bits, so it is one of A,
 			// Q, g and w, and the variant keeps it.
-			text := append(randLetters(t, 85), "AQgw"[randBytes(t, 1)[0]%4], '=', '=')
+			text := append(randLetters(t, 85), "AQgw"[roundtrip.Bytes(t, 1)[0]%4], '=', '=')
 			variant := append(swapCase(text[:85]), text[85:]...)
 			b64, err := base64.StdEncoding.Strict().DecodeString(string(text))
 			if err != nil {
@@ -547,7 +548,7 @@ func WebAuthnStoreSuite(h WebAuthnHarness) func(t *testing.T) {
 
 		t.Run("UnknownHandle_ErrNotFound", func(t *testing.T) {
 			_, hs := h.NewStores(t)
-			if _, err := hs.Subject(ctx, randBytes(t, 64)); !errors.Is(err, store.ErrNotFound) {
+			if _, err := hs.Subject(ctx, roundtrip.Bytes(t, 64)); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("Subject of an unknown handle error = %v, want store.ErrNotFound", err)
 			}
 		})
@@ -559,9 +560,9 @@ func WebAuthnStoreSuite(h WebAuthnHarness) func(t *testing.T) {
 			cs, _ := h.NewStores(t)
 			subject := h.NewSubject(t)
 			var want webauthn.Credential
-			FillNonZero(t, &want)
+			roundtrip.Fill(t, &want)
 			want.Subject, want.RPID = subject, rpID
-			want.ID = randBytes(t, 16)
+			want.ID = roundtrip.Bytes(t, 16)
 			shape(&want)
 			insert(t, cs, want)
 			assertSame(t, byID(t, cs, subject, want.ID), want, "round trip")
@@ -613,10 +614,10 @@ func WebAuthnStoreSuite(h WebAuthnHarness) func(t *testing.T) {
 
 		t.Run("CredentialRoundTrips_LargestValues", func(t *testing.T) {
 			roundTrip(t, func(c *webauthn.Credential) {
-				c.ID = randBytes(t, 1023) // WebAuthn's longest credential ID
+				c.ID = roundtrip.Bytes(t, 1023) // WebAuthn's longest credential ID
 				// Past any key the configured algorithms produce (an RSA-4096
 				// COSE key is about 550 bytes): a fixed-width column truncates.
-				c.PublicKey = randBytes(t, 2048)
+				c.PublicKey = roundtrip.Bytes(t, 2048)
 			})
 		})
 	}
@@ -627,7 +628,7 @@ func WebAuthnStoreSuite(h WebAuthnHarness) func(t *testing.T) {
 func randLetters(t *testing.T, n int) []byte {
 	t.Helper()
 	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-	b := randBytes(t, n)
+	b := roundtrip.Bytes(t, n)
 	for i := range b {
 		b[i] = alphabet[int(b[i])%len(alphabet)]
 	}
@@ -651,10 +652,10 @@ func asRegistered(t *testing.T, subject, rpID string) webauthn.Credential {
 	t.Helper()
 	return webauthn.Credential{
 		Version:   webauthn.CurrentVersion,
-		ID:        randBytes(t, 16),
+		ID:        roundtrip.Bytes(t, 16),
 		Subject:   subject,
 		RPID:      rpID,
-		PublicKey: randBytes(t, 77),
+		PublicKey: roundtrip.Bytes(t, 77),
 		Algorithm: -7,
 		CreatedAt: time.Date(2026, 1, 2, 3, 4, 5, 987_653_321, time.UTC),
 	}
