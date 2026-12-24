@@ -23,11 +23,15 @@ comment is its contract.
 - Stores: each package declares the narrow typed interface it calls, beside the
   caller; stores are passed per call, never held. Every invariant that needs
   atomicity is one named store method whose doc states its SQL shape, and an
-  `authtest` suite races it. Ceremony state lives only in `store.FlowStore`.
+  `authtest` suite races it. Ceremony state lives in `store.FlowStore`;
+  `challenge`, which needs compare-and-set, declares a typed store.
   New store methods take `now`, as an argument or as the times inside the record
   they write; a store never reads a clock.
 - A published interface never gains a method (a new capability is a new
-  interface found by type assertion); a struct may gain fields. An incompatible
+  interface that the method needing it takes as its parameter; a security
+  capability is never discovered by type assertion, and the one assertion
+  allowed, for a capability the configuration demands, fails when it is
+  absent); a struct may gain fields. An incompatible
   change carries `!` in the pull request title: the squash commit is the title
   and release-please reads nothing else.
 - Keep every check in this module even where go-webauthn also performs it.
