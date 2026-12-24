@@ -26,8 +26,8 @@
 //     authorizes, rolls back with it: nothing was granted and nothing changed.
 //     The caller never keeps part of such a unit.
 //  4. A grant is not handed out. When its event cannot be recorded, the caller
-//     gets no token, no secret and no verified fact. Each package says what
-//     becomes of what was already written.
+//     gets no token, no secret and no verified fact. The section on grants says
+//     what becomes of what was already written.
 //  5. A refusal stays a refusal. It matches its own sentinel and typed error,
 //     and also ErrNotRecorded, so an outage of the sink changes no answer. A
 //     verification failure matches exactly one verification sentinel, and
@@ -54,6 +54,28 @@
 //  9. The vocabulary grows. A new event, field or reason may arrive in a minor
 //     release, so a Logger that switches on event types keeps a default arm
 //     that records the [Kind].
+//
+// # Grants whose event cannot be recorded
+//
+// What becomes of the write, by rule 4:
+//
+//   - Session mint, re-authentication, restamp: the family is revoked; a family
+//     being replaced stays live.
+//   - Refresh: not activated, so the presented token stays current. A refresh is
+//     never revoked for this: a short sink outage would sign out every session
+//     that refreshed during it.
+//   - One-time token issue and consume: the plaintext is discarded; a consumed
+//     token stays spent (rule 3).
+//   - Challenge start and completion: the started record is consumed; a consumed
+//     challenge stays consumed (rule 3).
+//   - TOTP enrollment and verification, recovery codes: nothing is returned; a
+//     spent code stays spent (rule 3).
+//   - TOTP confirmation: the enrollment stands. Undoing it would leave no factor
+//     or restore a replaced secret.
+//   - Passkey registration: logged before the write, so nothing is written.
+//   - Passkey assertion, federation: nothing is returned.
+//   - The password guard's success and lift: logged before the write, so counts
+//     and mark stay.
 //
 // # What it does not do
 //
