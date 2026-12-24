@@ -75,6 +75,28 @@ func TestHang(t *testing.T) {
 	}
 }
 
+// A child ends before its parent's deadline, or the parent has no time left to
+// say which mutant hung.
+func TestChildTime(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		left    time.Duration
+		limited bool
+		want    time.Duration
+	}{
+		{0, false, 5 * time.Minute},
+		{time.Hour, true, 5 * time.Minute},
+		{time.Minute, true, 50 * time.Second},
+		{11 * time.Second, true, time.Second},
+		{5 * time.Second, true, time.Second},
+		{-time.Second, true, time.Second},
+	} {
+		if got := childTime(tc.left, tc.limited); got != tc.want {
+			t.Errorf("childTime(%v, %v) = %v, want %v", tc.left, tc.limited, got, tc.want)
+		}
+	}
+}
+
 func failing(name string) func(*testing.T) {
 	return func(t *testing.T) {
 		t.Run(name, func(t *testing.T) { t.Fatal("caught it") }) //nolint:paralleltest // it only fails

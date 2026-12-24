@@ -55,14 +55,14 @@ func Fill(t testing.TB, v any) {
 
 type filler struct {
 	t testing.TB
-	n int // the values written so far; each value is made from its own number
+	n int // counts the values visited; each one is made from its own number
 }
 
 func (f *filler) value(path string, v reflect.Value) {
 	f.t.Helper()
+	f.n++
 	switch {
 	case v.Type() == timeType:
-		f.n++
 		at := firstInstant.Add(time.Duration(f.n) * time.Hour)
 		v.Set(reflect.ValueOf(at))
 	case v.Kind() == reflect.Struct:
@@ -71,7 +71,6 @@ func (f *filler) value(path string, v reflect.Value) {
 		v.Set(reflect.New(v.Type().Elem()))
 		f.value(path, v.Elem())
 	case v.Kind() == reflect.Slice && v.Type().Elem().Kind() == reflect.Uint8:
-		f.n++
 		v.SetBytes([]byte{0xff, byte(f.n >> 8), byte(f.n)}) // never valid UTF-8
 	case v.Kind() == reflect.Slice:
 		v.Set(reflect.MakeSlice(v.Type(), 2, 2))
@@ -79,7 +78,6 @@ func (f *filler) value(path string, v reflect.Value) {
 			f.value(element(path, i), v.Index(i))
 		}
 	default:
-		f.n++
 		f.leaf(path, v)
 	}
 	if v.IsZero() {

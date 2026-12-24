@@ -99,12 +99,10 @@ func runChild(t *testing.T, ctx context.Context, test string, m Mutant) error { 
 	if err != nil {
 		return fmt.Errorf("mutant %s: %w", m.Name, err)
 	}
-	budget := childBudget
-	if deadline, ok := t.Deadline(); ok {
-		budget = max(min(budget, time.Until(deadline)-childMargin), time.Second)
-	}
+	deadline, limited := t.Deadline()
+	budget := childTime(time.Until(deadline), limited)
 	// The child ends itself first: a parent that was killed cannot stop it.
-	ctx, cancel := context.WithTimeout(ctx, budget+childMargin/2)
+	ctx, cancel := context.WithTimeout(ctx, budget+time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, //nolint:gosec // G204: this test binary, with arguments built here
 		"-test.run=^"+regexp.QuoteMeta(test)+"$", "-test.count=1", "-test.timeout="+budget.String())
@@ -115,6 +113,15 @@ func runChild(t *testing.T, ctx context.Context, test string, m Mutant) error { 
 		return fmt.Errorf("mutant %s: %w; its output ends:\n%s", m.Name, err, output[max(0, len(output)-tailBytes):])
 	}
 	return nil
+}
+
+// childTime returns how long a child may run when left is what remains until the
+// deadline of its parent, if it has one.
+func childTime(left time.Duration, limited bool) time.Duration {
+	if !limited {
+		return childBudget
+	}
+	return max(min(childBudget, left-childMargin), time.Second)
 }
 
 var (

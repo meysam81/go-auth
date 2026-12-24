@@ -79,6 +79,11 @@ func TestFill_SetsEveryFieldDistinct(t *testing.T) {
 	if p.T.Year() != 2100 || p.T.Location() != time.UTC || p.T.Nanosecond()%1000 == 0 || p.T.Nanosecond()/1000%2 != 1 {
 		t.Fatalf("instant = %v, want one of 2100 in UTC, at an odd microsecond with a remainder below it", p.T)
 	}
+	for i := range p.A {
+		if p.A[i] != p.A[0]+byte(i) {
+			t.Fatalf("array = %v, want each byte one more than the last", p.A)
+		}
+	}
 	if -p.N == int(p.U) {
 		t.Fatalf("values are not distinct: %+v", p)
 	}
@@ -87,16 +92,22 @@ func TestFill_SetsEveryFieldDistinct(t *testing.T) {
 type namedString string
 
 type fillNamed struct {
-	Tags    []namedString
-	private int //nolint:unused // proves Fill and Diff skip unexported fields
+	namedString // embedded, unexported and no struct: nothing of it is promoted
+	Tags        []namedString
+	private     inner
 }
 
 func TestFill_NamedStringSlice(t *testing.T) {
 	t.Parallel()
 	var p fillNamed
 	Fill(t, &p)
-	if len(p.Tags) != 2 || p.Tags[0] == "" || p.Tags[0] == p.Tags[1] || p.private != 0 {
-		t.Fatalf("named string slice not filled: %+v", p)
+	if len(p.Tags) != 2 || p.Tags[0] == "" || p.Tags[0] == p.Tags[1] || p.namedString != "" || p.private.Name != "" {
+		t.Fatalf("named string slice not filled, or an unexported field was: %+v", p)
+	}
+	other := p
+	other.namedString, other.private.Name = "x", "x"
+	if field := Diff(p, other); field != "" {
+		t.Fatalf("Diff compared the unexported field %s", field)
 	}
 }
 
@@ -254,6 +265,7 @@ func TestFill_NeedsAStructPointer(t *testing.T) {
 // The 256th value is zero in one byte: a store that drops it would pass.
 func TestFill_WrappedZeroFails(t *testing.T) {
 	t.Parallel()
+	// The record itself is the first value.
 	record := func(before int, last reflect.Type) any {
 		fields := make([]reflect.StructField, 0, before+1)
 		for i := range before {
@@ -263,10 +275,10 @@ func TestFill_WrappedZeroFails(t *testing.T) {
 		return reflect.New(reflect.StructOf(fields)).Interface()
 	}
 	for _, last := range []reflect.Type{reflect.TypeFor[uint8](), reflect.TypeFor[int8](), reflect.TypeFor[[1]byte]()} {
-		if got := fatalOf(record(254, last)); got != "" {
+		if got := fatalOf(record(253, last)); got != "" {
 			t.Errorf("the 255th value, a %s: Fill failed with %q", last, got)
 		}
-		requireFatal(t, "the 256th value, a "+last.String(), record(255, last), "field Last ", "zero")
+		requireFatal(t, "the 256th value, a "+last.String(), record(254, last), "field Last ", "zero")
 	}
 }
 
