@@ -55,6 +55,7 @@ var subtests = []struct {
 	{"Insert_OtherRefusal_NotErrDuplicate", insertOtherRefusalNotErrDuplicate},
 	{"Ensure_CreatesOnce", ensureCreatesOnce},
 	{"ConcurrentEnsure_AllAgree", concurrentEnsureAllAgree},
+	{"ConcurrentEnsure_OneSubjectPerHandle", concurrentEnsureOneSubjectPerHandle},
 	{"SubjectByHandle", subjectByHandle},
 	{"EnsureHandleOfAnotherSubject_Refused", ensureHandleOfAnotherSubjectRefused},
 	{"SubjectByHandle_CaseVariant_ErrNotFound", subjectByHandleCaseVariantErrNotFound},
@@ -619,6 +620,26 @@ func concurrentEnsureAllAgree(t *testing.T, s probe) {
 		}
 	}
 	s.resolves(t, results[0], subject)
+}
+
+// The attack: two subjects are given one handle at the same moment, and the
+// passkeys of one sign in as the other (CWE-367). A store that declares Ensure
+// atomic proves it here: a look-up of the handle before the write, with no
+// unique index on it, lets both through.
+func concurrentEnsureOneSubjectPerHandle(t *testing.T, s probe) {
+	handle := roundtrip.Bytes(t, 64)
+	var subjects [raceCallers]string
+	for i := range subjects {
+		subjects[i] = s.newSubject(t)
+	}
+	refused := errors.New("refused") // the contract names no sentinel: any error refuses
+	won := mutant.Concurrent(t, "Ensure", raceCallers, refused, func(i int) error {
+		if _, err := s.handles.Ensure(s.ctx, subjects[i], handle); err != nil {
+			return refused
+		}
+		return nil
+	})
+	s.resolves(t, handle, subjects[won])
 }
 
 func subjectByHandle(t *testing.T, s probe) {

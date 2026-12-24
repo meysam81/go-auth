@@ -383,6 +383,18 @@ func brokenStores() []broken {
 			return err
 		}},
 
+		// Declared atomic and not: only real concurrency can catch these.
+		{name: "PutOverExpiredRacesUndeclared", fails: "ConcurrentPutOverExpired_AtMostOne", undeclared: true, put: func(s *brokenStore, id string, f store.Flow, now time.Time) error {
+			if _, ok := s.held(id); !ok {
+				return s.rightPut(id, f, now)
+			}
+			return putReadThenWrite(s, id, f, now)
+		}},
+		{name: "TakeDeletesThenMarksUndeclared", fails: "ConcurrentPutAndTake_IDStaysHeld", undeclared: true, take: takeInSteps(func(s *brokenStore, id string) {
+			s.remove(id)
+			s.between()
+		})},
+
 		// What Put refuses, and how ids compare.
 		{name: "PutAcceptsEmptyID", fails: "PutRefusesEmptyAndOverlongIDAndEmptyKind", put: accepting(func(id, _ string, _ time.Time) bool { return id == "" })},
 		{name: "PutAcceptsLongID", fails: "PutRefusesEmptyAndOverlongIDAndEmptyKind", put: accepting(func(id, _ string, _ time.Time) bool { return len(id) > maxID })},

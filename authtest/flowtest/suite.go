@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,6 +53,8 @@ var subtests = []struct {
 	{"SizeFloors", sizeFloors},
 	{"ConcurrentTake_OneWinner", concurrentTake},
 	{"ConcurrentPut_OneWinner", concurrentPut},
+	{"ConcurrentPutOverExpired_AtMostOne", concurrentPutOverExpired},
+	{"ConcurrentPutAndTake_IDStaysHeld", concurrentPutAndTake},
 }
 
 // interleaving is one forced interleaving of a raced method; see
@@ -440,6 +443,81 @@ func concurrentPut(t *testing.T, s probe) {
 		return s.store.Put(s.ctx, id, flows[i], future)
 	})
 	s.take(t, "the flow of the Put that answered nil", id, flows[won], future)
+}
+
+// Whether an expired id may be stored again is the store's choice, but two
+// callers must never both be told that they stored it (CWE-367). A store that
+// declares Put atomic proves it here.
+func concurrentPutOverExpired(t *testing.T, s probe) {
+	id, old := roundtrip.ID(t, "flow-"), flowOf("expired", future.Add(time.Hour))
+	s.put(t, id, old, future)
+	now := old.ExpiresAt.Add(time.Hour)
+	errs := make([]error, raceCallers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range errs {
+		f := flowOf("again", now.Add(time.Hour))
+		wg.Go(func() {
+			<-start
+			errs[i] = s.store.Put(s.ctx, id, f, now)
+		})
+	}
+	close(start)
+	wg.Wait()
+	stored := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			stored++
+		case !errors.Is(err, store.ErrDuplicate):
+			t.Fatalf("concurrent Put over an expired flow: error = %v, want nil or store.ErrDuplicate", err)
+		}
+	}
+	if stored > 1 {
+		t.Fatalf("%d concurrent Puts over an expired flow answered nil, want at most 1", stored)
+	}
+}
+
+// The attack: a Put of the same id lands while a Take runs and arms the
+// consumed id again (replay, CWE-294). A Take that deletes the row and writes
+// its mark afterwards leaves that window.
+func concurrentPutAndTake(t *testing.T, s probe) {
+	const putters, attempts = 4, 200
+	id, f := roundtrip.ID(t, "flow-"), flowOf("p", future.Add(time.Hour))
+	s.put(t, id, f, future)
+	taken := make(chan struct{})
+	var errs [putters]error
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range errs {
+		again := flowOf("again", f.ExpiresAt)
+		wg.Go(func() {
+			<-start
+			for range attempts {
+				if errs[i] = s.store.Put(s.ctx, id, again, future); !errors.Is(errs[i], store.ErrDuplicate) {
+					return
+				}
+				select {
+				case <-taken:
+					return
+				case <-time.After(time.Millisecond):
+				}
+			}
+		})
+	}
+	close(start)
+	_, takeErr := s.store.Take(s.ctx, id, suiteKind, future)
+	close(taken)
+	wg.Wait()
+	if takeErr != nil {
+		t.Fatalf("Take with concurrent Puts of its id: %v", takeErr)
+	}
+	for _, err := range errs {
+		if !errors.Is(err, store.ErrDuplicate) {
+			t.Fatalf("Put of a held id while its Take runs: error = %v, want store.ErrDuplicate", err)
+		}
+	}
+	s.takeNotFound(t, "after the Take and the refused Puts", id, suiteKind, future)
 }
 
 // The interleaved subtests write their fixtures through the store with the

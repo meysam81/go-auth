@@ -586,6 +586,22 @@ func brokenStores() []broken {
 			return s.hold(subject, h), nil
 		}},
 
+		{name: "EnsureHandleRacesUndeclared", fails: "ConcurrentEnsure_OneSubjectPerHandle", undeclared: true, ensure: func(s *brokenStore, subject string, h []byte) ([]byte, error) {
+			if have := s.handleOf(subject); have != nil {
+				return have, nil
+			}
+			if s.holderOf(h) != "" {
+				return nil, store.ErrDuplicate
+			}
+			s.between()
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if have, ok := s.handles[subject]; ok { // the subject alone is unique
+				return bytes.Clone(have), nil
+			}
+			return s.give(subject, h), nil
+		}},
+
 		// Handles compare as bytes.
 		{name: "HandlesMatchByPrefix", fails: "SubjectByHandle", subject: subjectWhere(func(held, asked []byte) bool {
 			return bytes.HasPrefix(held, asked) || bytes.HasPrefix(asked, held)
