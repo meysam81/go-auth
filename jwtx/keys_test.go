@@ -208,6 +208,15 @@ func TestNewKeySet_Ed25519KeyLength(t *testing.T) {
 	}
 }
 
+// A signer beside a verify-only key is checked and then left out.
+func TestNewKeySet_VerifyOnlyKeyMayHoldItsSigner(t *testing.T) {
+	t.Parallel()
+
+	k := active("k1", jwtx.ES256, ecKeys()[0])
+	k.State = keyring.VerifyOnly
+	mustSet(t, k)
+}
+
 func TestNewKeySet_SignerMustMatchPublic(t *testing.T) {
 	t.Parallel()
 
