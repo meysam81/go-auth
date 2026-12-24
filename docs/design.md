@@ -1088,11 +1088,15 @@ Constructors refuse a missing field or bound, a `RingKeys` set of another
 family, a `T` that is not a struct or names a reserved claim in any letter case
 (`iss aud sub jti sid iat exp nbf auth_time amr gav`), and key sets that are
 empty, repeat an id, hold two active keys or a wrong key type, RSA under 2048
-bits, a non-P-256 or off-curve ECDSA key, a short Ed25519 key or a mismatched
-signer, and a nil or zero issuer or verifier errors. `Issue` mints an empty
-`ID`, sets `IssuedAt`, defaults `ExpiresAt` to `now + Lifetime` and refuses an empty subject, a reserved name in `T`'s output, an
-expiry outside `(now, now + Lifetime]` or equal to `iat` after truncation, and a
-token over 8192 bytes.
+bits or with a modulus or exponent `crypto/rsa` refuses, a non-P-256 or off-curve
+ECDSA key, an Ed25519 key that is short or of small order (anyone can sign under
+one, and zeroed bytes are one) or a mismatched signer, and a nil or zero issuer
+or verifier errors. `Issue` mints an empty `ID`, sets `IssuedAt`, defaults
+`ExpiresAt` to `now + Lifetime` and refuses an empty subject, a reserved name in
+`T`'s output, an expiry outside `(now, now + Lifetime]` or equal to `iat` after truncation, a `T`
+that does not decode again, a signer's answer that has not the form of a
+signature, and a token over 8192 bytes. The claims it returns are the ones
+`Verify` reads.
 
 #### Verification order
 

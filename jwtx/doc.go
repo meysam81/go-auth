@@ -17,12 +17,15 @@
 // keyring, one per family, for an issuer and verifiers that share a secret.
 // [NewKeySet] holds asymmetric keys, for verifiers that must not be able to sign.
 // Its signing key is a crypto.Signer, so it may live in a key management service.
+// A key under which anyone could sign, or nothing could verify, is an error:
+// zeroed bytes in the place of an Ed25519 key are one (RFC 8725 section 3.4).
 // Do not print a [Key]: it shows whatever its Signer shows.
 //
 // The type parameter T is a struct of the family's own claims, flattened into the
 // payload. No field may be named like a reserved claim in any letter case, and
 // Issue checks the encoded T again. A T with an UnmarshalJSON method is given the
-// whole payload.
+// whole payload. Issue also reads T back and refuses one that encoding/json
+// writes and cannot read, such as an embedded pointer to an unexported struct.
 //
 // # Format
 //
@@ -65,10 +68,13 @@
 // its one type: a time is an integer, and null is never an absent claim. The text
 // of the error names the check that refused. It is for logs, never for a client.
 //
-// Issue refuses what a verifier would, and text that is not valid UTF-8 in a
-// reserved claim. Two edges stay with encoding/json: an invalid byte in a string
-// field of T is written as U+FFFD, and an escaped lone surrogate is read as
-// U+FFFD.
+// Issue refuses what no verifier of its family accepts, and text that is not valid
+// UTF-8 in a reserved claim. The exception is a NotBefore: Issue does not compare
+// it with the expiry, so a token that starts after it ends is signed and always
+// refused. Issue checks the form of a signer's answer and does not verify it.
+//
+// Two edges stay with encoding/json: an invalid byte in a string field of T is
+// written as U+FFFD, and an escaped lone surrogate is read as U+FFFD.
 //
 // # Leeway
 //
