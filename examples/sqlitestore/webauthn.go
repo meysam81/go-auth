@@ -182,8 +182,12 @@ WHERE subject = :subject AND credential_id = :credential_id AND sign_count = :pr
 
 // RecordAssertion applies u only while the stored counter still equals
 // u.PrevSignCount. applied is false when no row matched: the counter moved,
-// or no credential of u.Subject has the ID.
+// or no credential of u.Subject has the ID. It refuses a zero u.At, which is
+// stored as NULL, "never used".
 func (s *WebAuthnStore) RecordAssertion(ctx context.Context, u webauthn.AssertionUpdate) (applied bool, err error) {
+	if u.At.IsZero() {
+		return false, errors.New("sqlitestore: record assertion: zero time")
+	}
 	res, err := s.db.ExecContext(ctx, recordAssertion,
 		sql.Named("sign_count", int64(u.SignCount)),
 		sql.Named("backup_eligible", u.BackupEligible),

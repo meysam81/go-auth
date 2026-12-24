@@ -723,8 +723,7 @@ with instants far from the wall clock and every raced method run through the sea
 Its mutant stores (a get-then-delete `Take`, a `Take` that ignores expiry or kind, a `Put` that overwrites
 or accepts a consumed id, a zero `now` accepted, case-folded ids, a store clock) must each fail. The
 package tests cover `TakeFirst` and the id grammar, every package that takes a client's flow id tests that
-an application id makes no store call, and `ValidFlowID` is fuzzed. Until `authtest` is split, the suite
-is `authtest.FlowStoreSuite`, without the seam and the mutant stores.
+an application id makes no store call, and `ValidFlowID` is fuzzed.
 
 ### 6.3 `audit`: the events the primitives emit
 
@@ -1257,25 +1256,92 @@ Designed; not yet built. Its contract is published with the package.
 
 ### 6.21 `authtest`: the conformance suites and the virtual authenticator
 
-**Conformance suites the application runs against its own store.** `authtest`
-is an importable package. `FlowStoreSuite` and `WebAuthnStoreSuite` cover what
-an application otherwise gets wrong: `Take` and `Ensure` race N goroutines and
-exactly one wins (or all agree); a credential ID held by one subject cannot be
-inserted for another; `RecordAssertion` loses cleanly to a concurrent update;
-expiry is enforced on read, not by a sweeper; every exported field round-trips,
-and so does a credential as a registration stores it; not-found is never
-confused with success; `ErrDuplicate` means the credential ID is held and
-nothing else; handles compare as bytes, never as text under a collation. The
-races prove atomicity only when their callers hold separate database connections
-at once, so each store the harness builds opens its pool's connections first.
+`authtest/<pkg>test` holds one suite per contract, so running one compiles only what it tests. A suite
+never skips what it was asked to prove, and the root `authtest` package holds no code (`FlowStoreSuite`
+becomes `flowtest.Suite`, the WebAuthn suite and virtual authenticator move to `webauthntest`,
+`FillNonZero` is no longer exported).
 
-**A virtual authenticator.** `authtest.NewAuthenticator` (ES256 and Ed25519,
+| Package         | Contract                                       | Declared capabilities                                            |
+| --------------- | ---------------------------------------------- | ---------------------------------------------------------------- |
+| `flowtest`      | `store.FlowStore`                              | none                                                             |
+| `webauthntest`  | the WebAuthn stores; the virtual authenticator | none                                                             |
+| `sessiontest`   | `session.Store`                                | `Rotate`, `Touch`, `List`, `Purge`, `Attrs`, `SharedTransaction` |
+| `tokentest`     | `token.Store`                                  | `Find`, `Import`, `Units`                                        |
+| `attempttest`   | `attempt.Counter`                              | `Peek`, `Sweep`, `Marks`                                         |
+| `challengetest` | `challenge.Store`                              | none                                                             |
+| `totptest`      | `totp.Store`                                   | `Import`                                                         |
+| `recoverytest`  | `recovery.Store`                               | none                                                             |
+| `hashtest`      | the application's two password writes          | none                                                             |
+| `oidcrptest`    | a mock provider that attacks a relying party   | none                                                             |
+
+#### Surface
+
+```go
+// The shape of every store suite; the store type and capabilities differ.
+type Harness struct {
+	New          func(t *testing.T) token.Store // required: fresh for each subtest
+	NewSubject   func(t *testing.T) string      // required where records name a subject
+	Capabilities Capabilities                   // where the contract has capability interfaces
+
+	// Seam returns a store that runs between after each method's first data
+	// access and before its second.
+	Seam func(t *testing.T, between func()) token.Store
+	// Atomic names the raced methods that are one statement or one script.
+	Atomic []string
+}
+
+func Suite(h Harness) func(t *testing.T)
+func NewMemoryStore() *MemoryStore // correct, for tests and examples, never production
+```
+
+#### Rules of every suite
+
+1. A missing required field fails; nothing is skipped.
+2. Capabilities are checked both ways: a declared one is tested, and a store with one the harness did not
+   declare, or lacking one it did, fails.
+3. Each raced method is proved atomic by being named in `Atomic` (the seam must then never run inside it)
+   or by running the seam (which must then run). An unwired seam cannot pass, an unknown name fails.
+4. A forced interleaving never deadlocks a correct store: the competitor runs in its own goroutine, and
+   after two seconds counts as blocked. A harness therefore lets a blocked call wait well beyond that (on
+   SQLite a busy timeout of at least five seconds). The seam is armed for one call, so fixtures and the
+   competitor do not spend it.
+5. Real concurrency runs too, on a pool that already holds enough connections.
+6. Every exported field round-trips with distinct non-zero values, to the microsecond; a field the filler
+   does not know fails the suite.
+7. Instants are passed, far from the wall clock, so a store that reads its own clock fails.
+
+#### Persisted formats, audit events, dependencies
+
+None persisted and no events. Each suite imports the package it tests and two internal helpers
+(`internal/roundtrip`, the field filler; `internal/mutant`, the runner), with `store` and `amr` where its
+types need them; `webauthntest` adds a CBOR module. No suite imports another.
+
+#### Out
+
+No suite can prove that a write stays committed after the caller rolls back, or that a reader reads the
+writer and not a replica; those are contract text of the packages concerned.
+
+#### How it is proven
+
+A suite that passes a correct store says nothing about what it catches. So each suite package runs its
+`Suite` against copies of its memory store with exactly one invariant broken, each in a re-executed test
+binary, and requires the run to fail on the subtest that guards that invariant; a mutant that dies for
+another reason does not count. The suites that shipped without mutants get them: for `flowtest` a `Take`
+that ignores the kind among others; for `webauthntest` a store that loses `Confirmation`, a read-then-write or mark-clearing
+`RecordAssertion`, one that assigns or drops `UVInitialized`, a credential id unique only per subject, a
+moving `Ensure`, case-folded handles and a mark that succeeds on no row. Mutants never run inside an
+application's own `Suite` call. The seam rules have their own tests.
+
+**A virtual authenticator.** `webauthntest.NewAuthenticator` (ES256 and Ed25519,
 attestation `none`, settable flags and counters, and hooks that forge a wrong
 origin, RP ID hash, challenge or type) gives every check in §6.16 a test that
 produces the attack, not a mock that pretends to. A real browser drives the
 example in CI, because only a browser shows that what `toJSON()` sends is what
 the library accepts, and the suites run against a reference SQLite store
 (`examples/sqlitestore`).
+
+Built today: `flowtest` and `webauthntest`; every other suite arrives with its package, and the broken
+stores for `Confirmation` and `UVInitialized` with the change that adds the fields they need.
 
 ### 6.22 Examples
 

@@ -22,7 +22,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/flowtest"
+	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
@@ -48,7 +49,7 @@ var indexHTML []byte
 type server struct {
 	rp    *webauthn.RP
 	flows store.FlowStore
-	store *authtest.MemoryWebAuthnStore
+	store *webauthntest.MemoryStore
 	log   *slog.Logger
 }
 
@@ -108,8 +109,8 @@ func run(log *slog.Logger) error {
 
 	s := &server{
 		rp:    rp,
-		flows: authtest.NewMemoryFlowStore(),
-		store: authtest.NewMemoryWebAuthnStore(),
+		flows: flowtest.NewMemoryStore(),
+		store: webauthntest.NewMemoryStore(),
 		log:   log,
 	}
 

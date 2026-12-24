@@ -1,16 +1,8 @@
-// Package authtest is test support for go-auth and for the applications built
-// on it. It is a normal importable package, not a _test.go file, so an
-// application's own tests can use it.
+// Package authtest is the root of go-auth's test support and holds no code. Each
+// sub-package is for one contract, so a test that imports one compiles only what
+// it tests. Use them in tests only:
 //
-// [Authenticator] is a software WebAuthn authenticator: ES256 or Ed25519 keys,
-// attestation "none", flags and a signature counter set by configuration, and
-// [Tamper] hooks that edit what it is about to sign. It produces the responses
-// a browser's PublicKeyCredential.toJSON() would, so a relying party is tested
-// end to end against real signatures, and every security check can be shown
-// to refuse a forged origin, challenge, ceremony type, RP ID hash, flag or
-// counter rather than a mock that pretends to.
-//
-// The authenticator models a client an attacker may control: it signs
-// whatever its configuration and Tampers say, never what the relying party
-// asked for. Never use it outside tests.
+//   - flowtest: a conformance suite for a store.FlowStore, and one in memory.
+//   - webauthntest: a conformance suite for the two WebAuthn stores, both in
+//     memory, and a software authenticator.
 package authtest

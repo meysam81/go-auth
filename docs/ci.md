@@ -62,7 +62,7 @@ jobs run `go vet`, `go mod tidy -diff` and the tests. A change to the root
   unless `CI` is true).
 - `examples/sqlitestore` (modernc.org/sqlite) is a reference implementation of
   `store.FlowStore`, `webauthn.CredentialStore` and `webauthn.HandleStore`,
-  proven by `authtest.FlowStoreSuite` and `authtest.WebAuthnStoreSuite` plus
+  proven by the `flowtest` and `webauthntest` suites plus
   the SQL-specific cases the suites cannot see. It is an example to copy, not a
   supported package.
 

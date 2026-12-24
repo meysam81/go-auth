@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/flowtest"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -32,7 +32,7 @@ func BenchmarkTakeFirst(b *testing.B) {
 	b.ReportAllocs()
 	ctx, id := b.Context(), newFlowID(b)
 	for b.Loop() {
-		flows := authtest.NewMemoryFlowStore()
+		flows := flowtest.NewMemoryStore()
 		if err := flows.Put(ctx, id, takenFlow(), takeNow); err != nil {
 			b.Fatal(err)
 		}

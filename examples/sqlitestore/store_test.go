@@ -11,7 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/flowtest"
+	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/examples/sqlitestore"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
@@ -97,20 +98,49 @@ func newSubject(*testing.T) string { return fmt.Sprintf("subject-%d", subjectSeq
 
 func TestFlowStore_PassesSuite(t *testing.T) {
 	t.Parallel()
-	authtest.FlowStoreSuite(func(t *testing.T) store.FlowStore {
-		return newFlowStore(t, sqlitestore.Config{})
+	flowtest.Suite(flowtest.Harness{
+		New:    func(t *testing.T) store.FlowStore { return newFlowStore(t, sqlitestore.Config{}) },
+		Atomic: []string{"Put", "Take"}, // each is one statement
 	})(t)
 }
 
 func TestWebAuthnStore_PassesSuite(t *testing.T) {
 	t.Parallel()
-	authtest.WebAuthnStoreSuite(authtest.WebAuthnHarness{
-		NewStores: func(t *testing.T) (webauthn.CredentialStore, webauthn.HandleStore) {
+	webauthntest.Suite(webauthntest.Harness{
+		New: func(t *testing.T) (webauthn.CredentialStore, webauthn.HandleStore) {
 			s := newWebAuthnStore(t, nil)
 			return s, s
 		},
 		NewSubject: newSubject,
+		Atomic:     []string{"Insert", "RecordAssertion", "MarkCloneSuspected", "Ensure"}, // each is one statement
 	})(t)
+}
+
+// The refusal comes before the statement: on a closed database a zero instant
+// still answers its own error, and any other call the database's.
+func TestWebAuthnStore_ZeroInstantMakesNoStatement(t *testing.T) {
+	t.Parallel()
+	ctx, db := t.Context(), newDB(t)
+	s := newWebAuthnStore(t, db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	record := func(at time.Time) error {
+		_, err := s.RecordAssertion(ctx, webauthn.AssertionUpdate{Subject: "s", CredentialID: []byte{1}, At: at})
+		return err
+	}
+	mark := func(at time.Time) error { return s.MarkCloneSuspected(ctx, "s", []byte{1}, at) }
+	for _, tc := range []struct {
+		method string
+		call   func(at time.Time) error
+	}{{"RecordAssertion", record}, {"MarkCloneSuspected", mark}} {
+		if err := tc.call(time.Time{}); err == nil || !strings.Contains(err.Error(), "zero time") {
+			t.Errorf("%s at the zero time: error = %v, want its own refusal", tc.method, err)
+		}
+		if err := tc.call(time.Now()); err == nil || !strings.Contains(err.Error(), "database is closed") {
+			t.Errorf("%s at a real instant: error = %v, want the closed database's", tc.method, err)
+		}
+	}
 }
 
 // registered is a credential shaped as webauthn.FinishRegistration stores it:

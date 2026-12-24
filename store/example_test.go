@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/flowtest"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -15,7 +15,7 @@ import (
 // from what the client sent.
 func Example_applicationFlow() {
 	ctx := context.Background()
-	flows := authtest.NewMemoryFlowStore() // your database-backed store
+	flows := flowtest.NewMemoryStore() // your database-backed store
 	now := time.Now()
 	id := store.AppFlowID("passkey-offer/" + "session-42")
 

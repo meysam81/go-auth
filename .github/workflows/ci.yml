@@ -358,8 +358,8 @@ jobs:
           go test -count=1 -v ./...
 
   # The authtest conformance suites against a real database: the reference
-  # SQLite store in examples/sqlitestore runs FlowStoreSuite and
-  # WebAuthnStoreSuite, plus the SQL-specific cases the suites cannot see
+  # SQLite store in examples/sqlitestore runs the flowtest and
+  # webauthntest suites, plus the SQL-specific cases the suites cannot see
   # (time precision and zone, BLOB columns, the conditional updates under
   # concurrent callers). It is its own module, so the driver never enters the
   # library's dependency graph.

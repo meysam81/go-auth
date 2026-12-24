@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/flowtest"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -124,7 +124,7 @@ func TestTakeFirst_ApplicationIDMakesNoStoreCall(t *testing.T) {
 		}
 	}
 
-	flows := authtest.NewMemoryFlowStore()
+	flows := flowtest.NewMemoryStore()
 	if err := flows.Put(t.Context(), offer, takenFlow(), takeNow); err != nil {
 		t.Fatalf("Put: %v", err)
 	}

@@ -15,7 +15,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 
 	"github.com/meysam81/go-auth/v2/amr"
-	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
@@ -40,14 +40,14 @@ func (s *ensureCounter) Ensure(ctx context.Context, subject string, h []byte) ([
 
 // securityKeyAuthenticator returns an authenticator that keeps a non-discoverable
 // credential and verifies the user only when uv is set.
-func securityKeyAuthenticator(t *testing.T, uv bool) *authtest.Authenticator {
+func securityKeyAuthenticator(t *testing.T, uv bool) *webauthntest.Authenticator {
 	t.Helper()
-	return newAuthenticator(t, authtest.AuthenticatorConfig{UserVerified: uv})
+	return newAuthenticator(t, webauthntest.AuthenticatorConfig{UserVerified: uv})
 }
 
 // enrollKey registers a's credential for sub as a security key and returns
 // the stored credential.
-func (h *harness) enrollKey(t *testing.T, a *authtest.Authenticator, sub webauthn.Subject) webauthn.Credential {
+func (h *harness) enrollKey(t *testing.T, a *webauthntest.Authenticator, sub webauthn.Subject) webauthn.Credential {
 	t.Helper()
 	c, err := h.attempt(t, a, sub, securityKey, nil)
 	if err != nil {
@@ -58,7 +58,7 @@ func (h *harness) enrollKey(t *testing.T, a *authtest.Authenticator, sub webauth
 
 // enrollOtherRP registers a's credential for sub under app.example.test, a
 // relying party that shares h's stores and origin.
-func (h *harness) enrollOtherRP(t *testing.T, a *authtest.Authenticator, sub webauthn.Subject) {
+func (h *harness) enrollOtherRP(t *testing.T, a *webauthntest.Authenticator, sub webauthn.Subject) {
 	t.Helper()
 	other, err := webauthn.New(webauthn.Config{
 		RPID: "app.example.test", RPName: "Other", Origins: []string{origin}, Now: h.clock.Now,
@@ -95,7 +95,7 @@ func (h *harness) finishSecondFactor(t *testing.T, e webauthn.Expect, response [
 
 // secondFactor runs one second-factor ceremony for alice: Begin with opts, a
 // answers the options with tampers, and Finish.
-func (h *harness) secondFactor(t *testing.T, a *authtest.Authenticator, opts webauthn.SecondFactorOptions, tampers ...authtest.Tamper) (webauthn.Verified, error) {
+func (h *harness) secondFactor(t *testing.T, a *webauthntest.Authenticator, opts webauthn.SecondFactorOptions, tampers ...webauthntest.Tamper) (webauthn.Verified, error) {
 	t.Helper()
 	b := h.beginSecondFactor(t, alice, opts)
 	return h.finishSecondFactor(t, stepUpExpect(alice, b), assertion(t, a, b, tampers...))
@@ -125,7 +125,7 @@ func TestSecondFactor_WithoutUV(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
 	aaguid := [16]byte{0x5e, 15: 0xc0}
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{AAGUID: aaguid, CounterStep: 1})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{AAGUID: aaguid, CounterStep: 1})
 	h.enrollKey(t, a, alice)
 	h.clock.Advance(time.Minute)
 
@@ -221,9 +221,9 @@ func TestSecondFactor_UserHandle(t *testing.T) {
 			h := newHarness(t, nil)
 			a := passkeyAuthenticator(t)
 			h.enroll(t, a, alice)
-			var tamper authtest.Tamper
+			var tamper webauthntest.Tamper
 			if handle := tc.handle(t, h); handle != nil {
-				tamper = func(c *authtest.Ceremony) { c.UserHandle = handle }
+				tamper = func(c *webauthntest.Ceremony) { c.UserHandle = handle }
 			}
 			v, err := h.secondFactor(t, a, stepUp, tamper)
 			if tc.refuse {
@@ -472,7 +472,7 @@ func TestSecondFactor_CredentialAddedMidCeremony(t *testing.T) {
 func TestSecondFactor_CounterRegression(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{SignCount: 10, CounterStep: 1})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{SignCount: 10, CounterStep: 1})
 	cred := h.enrollKey(t, a, alice)
 	a.SetSignCount(4) // the next assertion signs 5
 	h.clock.Advance(time.Minute)
@@ -492,7 +492,7 @@ func TestSecondFactor_CounterRegression(t *testing.T) {
 func TestSecondFactor_CloneSuspectedCredential_Refused(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{SignCount: 10, CounterStep: 1})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{SignCount: 10, CounterStep: 1})
 	cred := h.enrollKey(t, a, alice)
 	a.SetSignCount(4) // the next assertion signs 5: a regression
 	h.clock.Advance(time.Minute)
@@ -524,7 +524,7 @@ func TestSecondFactor_CloneSuspectedCredential_Refused(t *testing.T) {
 func TestSecondFactor_CloneSuspectedCredential_ForgedSignature(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{SignCount: 10, CounterStep: 1})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{SignCount: 10, CounterStep: 1})
 	cred := h.enrollKey(t, a, alice)
 	marked := h.clock.Now()
 	if err := h.creds.MarkCloneSuspected(t.Context(), alice.ID, cred.ID, marked); err != nil {
@@ -535,7 +535,7 @@ func TestSecondFactor_CloneSuspectedCredential_ForgedSignature(t *testing.T) {
 	creds := &recordOverride{CredentialStore: h.creds}
 	b := h.beginSecondFactor(t, alice, stepUp)
 	_, err := h.rp.FinishSecondFactor(t.Context(), h.flows, creds, stepUpExpect(alice, b),
-		assertion(t, a, b, func(c *authtest.Ceremony) { c.CorruptSignature = true }))
+		assertion(t, a, b, func(c *webauthntest.Ceremony) { c.CorruptSignature = true }))
 	requireNotCloneError(t, err)
 	if got := creds.recorded(); len(got) != 0 {
 		t.Fatalf("a forged assertion called RecordAssertion %d times", len(got))
@@ -552,10 +552,10 @@ func TestSecondFactor_CloneSuspectedCredential_ForgedSignature(t *testing.T) {
 func TestSecondFactor_ForgedCounterRegression_DoesNotMark(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{SignCount: 10})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{SignCount: 10})
 	h.enrollKey(t, a, alice)
 	a.SetSignCount(5)
-	_, err := h.secondFactor(t, a, stepUp, func(c *authtest.Ceremony) { c.CorruptSignature = true })
+	_, err := h.secondFactor(t, a, stepUp, func(c *webauthntest.Ceremony) { c.CorruptSignature = true })
 	h.requireStepUpRefused(t, err, alice)
 }
 
@@ -599,7 +599,7 @@ func TestSecondFactor_Version1Credential_AdoptsFlags(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, nil)
-			a := newAuthenticator(t, authtest.AuthenticatorConfig{UserVerified: true, BackupEligible: true, BackupState: true})
+			a := newAuthenticator(t, webauthntest.AuthenticatorConfig{UserVerified: true, BackupEligible: true, BackupState: true})
 			h.enrollKey(t, a, alice)
 			h.rewrite(t, alice, func(c *webauthn.Credential) {
 				c.Version, c.BackupEligible, c.BackupState = tc.version, false, false
@@ -649,7 +649,7 @@ func TestSecondFactor_RecordAssertionNotApplied(t *testing.T) {
 func TestSecondFactor_ReplayedFlow(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{UserVerified: true, CounterStep: 1})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{UserVerified: true, CounterStep: 1})
 	h.enrollKey(t, a, alice)
 	b := h.beginSecondFactor(t, alice, stepUp)
 	if _, err := h.finishSecondFactor(t, stepUpExpect(alice, b), assertion(t, a, b)); err != nil {
@@ -730,7 +730,7 @@ func TestSecondFactor_TopOrigin(t *testing.T) {
 	h := newHarness(t, nil)
 	a := securityKeyAuthenticator(t, true)
 	h.enrollKey(t, a, alice)
-	_, err := h.secondFactor(t, a, stepUp, func(c *authtest.Ceremony) {
+	_, err := h.secondFactor(t, a, stepUp, func(c *webauthntest.Ceremony) {
 		c.CrossOrigin = true
 		c.TopOrigin = "https://evil.example"
 	})
@@ -743,7 +743,7 @@ func TestSecondFactor_TopOriginOnly(t *testing.T) {
 	h := newHarness(t, nil)
 	a := securityKeyAuthenticator(t, true)
 	h.enrollKey(t, a, alice)
-	_, err := h.secondFactor(t, a, stepUp, func(c *authtest.Ceremony) { c.TopOrigin = "https://evil.example" })
+	_, err := h.secondFactor(t, a, stepUp, func(c *webauthntest.Ceremony) { c.TopOrigin = "https://evil.example" })
 	h.requireStepUpRefused(t, err, alice)
 }
 
@@ -752,7 +752,7 @@ func TestSecondFactor_WrongOrigin(t *testing.T) {
 	h := newHarness(t, nil)
 	a := securityKeyAuthenticator(t, true)
 	h.enrollKey(t, a, alice)
-	_, err := h.secondFactor(t, a, stepUp, func(c *authtest.Ceremony) { c.Origin = "https://evil.example.test" })
+	_, err := h.secondFactor(t, a, stepUp, func(c *webauthntest.Ceremony) { c.Origin = "https://evil.example.test" })
 	h.requireStepUpRefused(t, err, alice)
 }
 

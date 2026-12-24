@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
@@ -58,7 +58,7 @@ var ceremonies = []ceremony{
 }
 
 // mustBegin runs c's Begin and returns the flow id with a's good answer.
-func (c ceremony) mustBegin(t *testing.T, h *harness, a *authtest.Authenticator) (id string, resp []byte) {
+func (c ceremony) mustBegin(t *testing.T, h *harness, a *webauthntest.Authenticator) (id string, resp []byte) {
 	t.Helper()
 	b, err := c.begin(t, h)
 	if err != nil {
@@ -72,7 +72,7 @@ func (c ceremony) mustBegin(t *testing.T, h *harness, a *authtest.Authenticator)
 
 // authenticator returns the authenticator that answers c: alice's enrolled one,
 // or a new one to register.
-func (c ceremony) authenticator(t *testing.T, h *harness) *authtest.Authenticator {
+func (c ceremony) authenticator(t *testing.T, h *harness) *webauthntest.Authenticator {
 	t.Helper()
 	a := passkeyAuthenticator(t)
 	if c.enrolled {
@@ -173,7 +173,7 @@ func TestTake_OtherCeremonyLeavesFlowUsable(t *testing.T) {
 				h := newHarness(t, nil)
 				enrolled := passkeyAuthenticator(t)
 				h.enroll(t, enrolled, alice)
-				answering := func(c ceremony) *authtest.Authenticator {
+				answering := func(c ceremony) *webauthntest.Authenticator {
 					if c.enrolled {
 						return enrolled
 					}

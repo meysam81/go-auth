@@ -24,7 +24,7 @@ contract.
 - Stores: each package declares the narrow typed interface it calls, beside the
   caller; stores are passed per call, never held. Every invariant that needs
   atomicity is one named store method whose doc states its SQL shape, and an
-  `authtest` suite races it. Ceremony state lives in `store.FlowStore`;
+  `authtest/<pkg>test` suite races it and ships a broken store that fails. Ceremony state lives in `store.FlowStore`;
   `challenge`, which needs compare-and-set, declares a typed store.
   New store methods take `now`, as an argument or as the times inside the record
   they write; a store never reads a clock.
