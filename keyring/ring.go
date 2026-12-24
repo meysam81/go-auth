@@ -1,7 +1,9 @@
 package keyring
 
 import (
+	"crypto/hkdf"
 	"crypto/hmac"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -13,6 +15,8 @@ const (
 	maxIDLen    = 32
 	minSecret   = 32
 	minDistinct = 8
+	maxPurpose  = 64
+	subkeySize  = 32
 )
 
 // State of a key.
@@ -176,4 +180,51 @@ func (r Ring) Format(f fmt.State, verb rune) {
 		}
 	}
 	write(f, "keyring.Ring["+strings.Join(keys, " ")+"]")
+}
+
+// Purpose names one use of the ring and selects its subkey: 1 to 64 lowercase
+// letters, digits, '.', '-', '_', starting with a letter.
+//
+// Library purposes begin with a package name. An application begins its own with
+// "app.", so the two never meet.
+type Purpose string
+
+func (p Purpose) valid() bool {
+	if p == "" || len(p) > maxPurpose || p[0] < 'a' || p[0] > 'z' {
+		return false
+	}
+	for i := range len(p) {
+		if !lowerAlnum(p[i]) && !punct(p[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// ready returns the keys of a ring that may serve p.
+func (r *Ring) ready(p Purpose) (*ringState, error) {
+	state := r.load()
+	if state == nil {
+		return nil, errors.New("keyring: a nil or zero ring has no key")
+	}
+	if !p.valid() {
+		return nil, fmt.Errorf("keyring: purpose %q is not 1 to %d of lowercase letters, digits, '.', '-', '_', starting with a letter", p, maxPurpose)
+	}
+	return state, nil
+}
+
+// find returns the key with that id, nil when the ring has none.
+func (s *ringState) find(id string) *masterKey {
+	for i := range s.keys {
+		if s.keys[i].id == id {
+			return &s.keys[i]
+		}
+	}
+	return nil
+}
+
+// subkey derives the key of one use. A purpose holds no '/', so the info string
+// reads one way.
+func (k *masterKey) subkey(kind string, p Purpose) ([]byte, error) {
+	return hkdf.Key(sha256.New, k.secret, nil, "go-auth/keyring/v1/"+kind+"/"+string(p), subkeySize)
 }

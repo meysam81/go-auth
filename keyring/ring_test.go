@@ -165,6 +165,7 @@ func TestNew_CopiesKeys(t *testing.T) {
 	keys := []keyring.Key{key("k1", 0, keyring.Active), key("k2", 40, keyring.VerifyOnly)}
 	r := mustRing(t, keys...)
 	printedBefore := fmt.Sprint(r)
+	digestBefore := mustDigest(t, r, "app.x", []byte("abc"))
 	for i := range keys {
 		keys[i] = key("other", 200, keyring.StateUnset)
 	}
@@ -173,6 +174,9 @@ func TestNew_CopiesKeys(t *testing.T) {
 	}
 	if got := fmt.Sprint(r); got != printedBefore {
 		t.Errorf("ring prints %q after the caller changed its slice, was %q", got, printedBefore)
+	}
+	if !digestBefore.Equal(mustDigest(t, r, "app.x", []byte("abc"))) {
+		t.Error("the digest changed after the caller changed its slice")
 	}
 }
 
@@ -200,16 +204,23 @@ func TestRing_FormatPrintsIDsAndStates(t *testing.T) {
 	}
 }
 
-func unusableRings() map[string]*keyring.Ring {
-	return map[string]*keyring.Ring{"nil": nil, "zero": {}}
-}
-
 func TestRing_NilAndZeroRefuse(t *testing.T) {
 	t.Parallel()
 
-	for name, r := range unusableRings() {
+	msg := []byte("abc")
+	d := keyring.Digest(unhex(t, digestVector))
+	for name, r := range map[string]*keyring.Ring{"nil": nil, "zero": {}} {
 		if got := r.ActiveID(); got != "" {
 			t.Errorf("%s ring: ActiveID() = %q", name, got)
+		}
+		if got, err := r.Digest("session.token", msg); got != nil || err == nil {
+			t.Errorf("%s ring: Digest = %x, %v", name, got, err)
+		}
+		if got, err := r.Candidates("session.token", msg); got != nil || err == nil {
+			t.Errorf("%s ring: Candidates = %x, %v", name, got, err)
+		}
+		if r.Verify("session.token", msg, d) || r.VerifyTag("session.token", "k1", msg, d.Tag()) {
+			t.Errorf("%s ring: verifies", name)
 		}
 	}
 }
