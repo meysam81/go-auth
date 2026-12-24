@@ -62,7 +62,11 @@ func TestVerify_InFlightBounded(t *testing.T) {
 			_, err := in.Verify(holders, "holder"+strconv.Itoa(i))
 			gone <- err
 		}()
-		<-entered
+		select {
+		case <-entered:
+		case err := <-gone:
+			t.Fatalf("holder %d returned %v before the endpoint saw its request", i, err)
+		}
 	}
 	before := runtime.NumGoroutine()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
