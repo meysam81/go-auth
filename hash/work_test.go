@@ -399,3 +399,49 @@ func TestEveryRunGetsTheInput(t *testing.T) {
 		t.Errorf("ran %+v, want %+v", got, want)
 	}
 }
+
+// Attack: the run made where there is no bcrypt string is cheaper than the
+// bcrypt strings of the population, and time tells an unknown account from an
+// imported one (CWE-208). The cost is read from the string the KDF is given, at
+// a dummyCost above the lowest.
+func TestBcryptDummyRunsAtDummyCost(t *testing.T) {
+	t.Parallel()
+	for _, cost := range []int{5, 7} {
+		p := cheap(t, func(c *Config) { c.Bcrypt = ImportBcrypt(cost) })
+		dummy := p.dummies[len(p.dummies)-1]
+		if s, err := parse(dummy.encoded, 1024); err != nil || s.bcryptCost != cost {
+			t.Errorf("ImportBcrypt(%d): the string of the dummy is read at cost %d, %v", cost, s.bcryptCost, err)
+		}
+		runs := record(p)
+		if err := p.Equalise(t.Context(), bytes.Repeat([]byte{'x'}, 8)); !errors.Is(err, ErrMismatch) {
+			t.Fatal(err)
+		}
+		if got := runs(); !slices.Contains(got, BcryptRun(cost, 8)) {
+			t.Errorf("ImportBcrypt(%d): Equalise ran %+v", cost, got)
+		}
+	}
+}
+
+// Attack: input that holds a NUL byte earns no rehash, and a shortcut that then
+// leaves out the run at Params answers faster for an imported account than for
+// any other, to whoever sends such input (CWE-208).
+func TestNULInputCostsWhatAnyInputCosts(t *testing.T) {
+	t.Parallel()
+	forEveryPolicy(t, func(t *testing.T, listed []Argon2id, imported bool, p *Policy) {
+		t.Helper()
+		runs := record(p)
+		password := []byte("password\x00password")
+		if err := p.Equalise(t.Context(), password); !errors.Is(err, ErrMismatch) {
+			t.Fatal(err)
+		}
+		want := runs()
+		for _, encoded := range []string{"unreadable", "", GoldenCurrent, GoldenBcrypt4} {
+			if _, err := p.Verify(t.Context(), password, encoded); err != nil && !errors.Is(err, ErrMismatch) {
+				t.Fatal(err)
+			}
+			if got := runs(); !slices.Equal(got, want) {
+				t.Errorf("%d listed, bcrypt %v, string %.12q: ran %+v, want %+v", len(listed), imported, encoded, got, want)
+			}
+		}
+	})
+}

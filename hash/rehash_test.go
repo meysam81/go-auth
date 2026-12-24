@@ -57,6 +57,7 @@ type rows struct {
 	beforeSwap       func()
 	afterSwap        func()
 	swapErr, readErr error
+	swapClaims       bool // what Swap answers beside swapErr
 	swaps, reads     int
 	admitted         []Stored
 	refuse           error
@@ -86,7 +87,7 @@ func (r *rows) Swap(_ context.Context, subject, old, encoded string) (bool, erro
 		defer r.afterSwap()
 	}
 	if r.swapErr != nil {
-		return false, r.swapErr
+		return r.swapClaims, r.swapErr
 	}
 	if subject != r.row.Subject || old != r.row.Encoded {
 		return false, nil
@@ -199,13 +200,17 @@ func TestRehashReverifyErrorRefuses(t *testing.T) {
 	}
 }
 
+// Attack: a commit that failed after the statement counted its row reads as a
+// kept rehash, and a sign-in with the old password outlives the reset (CWE-613).
 func TestRehashWriteErrorAfterResetRefuses(t *testing.T) {
 	t.Parallel()
-	p, r := cheapPolicy(t), newRows()
-	r.swapErr = errors.New("write timeout")
-	r.afterSwap = func() { r.reset(t, p, "password") }
-	got, err := r.signIn(t.Context(), t, p)
-	requireSignInRefused(t, got, err, hash.ErrMismatch)
+	for _, claims := range []bool{false, true} {
+		p, r := cheapPolicy(t), newRows()
+		r.swapErr, r.swapClaims = errors.New("write timeout"), claims
+		r.afterSwap = func() { r.reset(t, p, "password") }
+		got, err := r.signIn(t.Context(), t, p)
+		requireSignInRefused(t, got, err, hash.ErrMismatch)
+	}
 }
 
 func TestRehashWriteErrorUnchangedRowSignsIn(t *testing.T) {

@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -130,6 +132,44 @@ func TestLimiterSlotCoversTheWholeCall(t *testing.T) {
 		}
 		if runs.Load() != 8 {
 			t.Errorf("%d runs in two calls, want 8", runs.Load())
+		}
+	})
+}
+
+// Attack: a slot given back between two runs lets another call in, so under load
+// each call waits once per run, and a string that costs more runs shows in the
+// time of its answer (CWE-208). One slot covers a whole call.
+func TestLimiterSlotIsHeldBetweenRuns(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		p := cheap(t, func(c *Config) { c.Concurrency = 1 })
+		var (
+			mu    sync.Mutex
+			order []int // the input length of each run: it names the call
+		)
+		gate := make(chan struct{})
+		p.onRun = func(r run) {
+			mu.Lock()
+			order = append(order, r.inputLen)
+			first := len(order) == 1
+			mu.Unlock()
+			if first {
+				<-gate
+			}
+		}
+		errs := make(chan error, 2)
+		for _, password := range []string{"password", "passwords"} {
+			go func() { errs <- p.Equalise(t.Context(), []byte(password)) }()
+			synctest.Wait()
+		}
+		close(gate)
+		for range 2 {
+			if err := <-errs; !errors.Is(err, ErrMismatch) {
+				t.Error(err)
+			}
+		}
+		if want := []int{8, 8, 8, 8, 9, 9, 9, 9}; !slices.Equal(order, want) {
+			t.Errorf("the runs of two calls came in the order %v, want %v", order, want)
 		}
 	})
 }
