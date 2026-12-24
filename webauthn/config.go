@@ -173,8 +173,8 @@ func validateOrigin(o, rpid string) error {
 	if !isASCII(host) {
 		return fmt.Errorf("webauthn: origin %q must use the punycode form of its host", o)
 	}
-	if strings.ContainsAny(host, "*<>]") {
-		// Chrome escapes the first and refuses the others; net/url takes them.
+	if strings.ContainsAny(host, "*<>]%") {
+		// Chrome escapes the first and refuses the others; net/url takes them all.
 		return fmt.Errorf("webauthn: origin %q has a host that no browser writes so", o)
 	}
 	if err := validatePort(o, u); err != nil {

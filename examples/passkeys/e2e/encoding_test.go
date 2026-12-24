@@ -217,13 +217,16 @@ func TestChromeSerialisesOrigins(t *testing.T) {
 				t.Errorf("new URL(%q).origin = %q, want %q", o, got[o], w)
 			}
 		}
-		// The characters New refuses in a host although Go's parser takes them.
-		for _, c := range `*<>]` {
-			host := "https://a" + string(c) + "b.example.test"
+		// What New refuses in a host although Go's parser takes it: Chrome escapes
+		// the first and refuses the others.
+		for c, want := range map[string]string{
+			"*": "https://a%2Ab.example.test", "<": "refused", ">": "refused", "]": "refused", "%25": "refused",
+		} {
+			host := "https://a" + c + "b.example.test"
 			var o string
 			run(t, ctx, "serialize an origin", chromedp.Evaluate(fmt.Sprintf(`(() => { try { return new URL(%q).origin; } catch (e) { return "refused"; } })()`, host), &o))
-			if o == host {
-				t.Errorf("new URL(%q).origin keeps the host, so New could accept it", host)
+			if o != want {
+				t.Errorf("new URL(%q).origin = %q, want %q", host, o, want)
 			}
 		}
 	})
