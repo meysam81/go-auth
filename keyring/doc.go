@@ -56,7 +56,9 @@
 // A [Digest] is HMAC-SHA-256, not truncated, and at most 66 bytes long. A
 // [Sealed] value is XChaCha20-Poly1305 under a random nonce, and is its
 // plaintext plus 42 bytes plus the key id. Its authenticated data is
-// Frame(purpose, key id, aad).
+// Frame(purpose, key id, aad). The AEAD does not commit to its key. That opens
+// nothing here, because the keys of a ring are independent random values and the
+// key id is authenticated.
 //
 // Both name their version and key, so one column holds everything and a change
 // of keys needs no second column. A digest column is binary and compares as
@@ -94,5 +96,7 @@
 // Loading, generating and storing keys: the application passes bytes. A KMS or
 // hardware interface: the ring needs the master bytes to derive subkeys. Sealing
 // rows again in bulk: the library does not know the application's rows, and
-// rule 3 above is the whole procedure. Asymmetric keys.
+// rule 3 above is the whole procedure. Asymmetric keys. A deployment label
+// in the info string: rule 6 covers it, and a label copied along with the secret
+// protects nothing.
 package keyring
