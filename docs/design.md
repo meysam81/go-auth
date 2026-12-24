@@ -131,7 +131,7 @@ what its row lists, beside the standard library.
 | `token`                                                                 | designed                | one-time secrets: mint, keyed digest, check, single-winner consume, invalidation per subject                                                                          | `keyring`, `audit`, `store`                                                               | none                                                                      |
 | `attempt`                                                               | designed                | attempt budgets: fixed-window counters, keyed budget keys, the password sign-in guard, its step-up marks, client network buckets                                      | `keyring`, `audit`                                                                        | none                                                                      |
 | `jwtx`                                                                  | built                   | typed JWT issue and verify, one issuer and verifier per token family                                                                                                  | `keyring`, `amr`                                                                          | none                                                                      |
-| `session`                                                               | designed                | server-side session families: keyed token digests, minting against a credential fingerprint, rotation with reuse detection, re-authentication, revocation, attributes | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
+| `session`                                                               | built                   | server-side session families: keyed token digests, minting against a credential fingerprint, rotation with reuse detection, re-authentication, revocation, attributes | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `totp`                                                                  | designed                | RFC 6238 enrolment and verification, sealed secrets, durable replay guard, failure cap                                                                                | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `recovery`                                                              | designed                | single-use codes, keyed subject-bound digests, atomic spend                                                                                                           | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `challenge`                                                             | designed                | typed second-step and step-up store, opaque hand-off token, per-class budgets, the step-up rule                                                                       | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
@@ -1151,7 +1151,738 @@ interoperability test with another JOSE library comes with the SQL test module.
 
 ### 6.10 `session`: the server-side session record
 
-Designed; not yet built. Its contract is published with the package.
+`session` keeps one server-side record per sign-in, which is the source of truth
+for whether that sign-in still holds: it mints, verifies, rotates,
+re-authenticates, restamps, revokes, lists and erases sessions. It never creates
+or looks up a user, never verifies a credential, never writes a cookie and never
+treats a session's attributes as authorization.
+
+A **family** is one sign-in on one browser or client. The family row owns all
+mutable state and its id, which survives rotation, is the `sid` of an access
+token. **Token rows** are its children and hold a keyed digest of each token. An
+application with one long-lived cookie implements `Store` and never implements
+rotation.
+
+#### Shape
+
+```go
+// Store is the core. Every method is atomic and linearizable against the writer.
+type Store interface {
+	Create(ctx context.Context, r Record, t TokenRow, now time.Time) error
+	Activate(ctx context.Context, a Activation, now time.Time) (bool, error)
+	Get(ctx context.Context, family string) (Record, error)
+	Lookup(ctx context.Context, digests []keyring.Digest) (Record, TokenRow, error)
+	Rekey(ctx context.Context, k Rekey, now time.Time) (bool, error)
+	Revoke(ctx context.Context, subject, family string, now time.Time) (bool, error)
+	RevokeSubject(ctx context.Context, subject, except string, now time.Time) (int, error)
+}
+
+// Capabilities, each demanded in the signature that needs it.
+type Rotator interface {
+	Rotate(ctx context.Context, r Rotation, now time.Time) (RotateResult, error)
+	EraseSuccessors(ctx context.Context, rotatedBefore time.Time) (int, error)
+}
+type RotatingStore interface {
+	Store
+	Rotator
+}
+type Toucher interface {
+	Touch(ctx context.Context, family string, seen time.Time) error
+}
+type Lister interface {
+	List(ctx context.Context, subject string, now time.Time) ([]Record, error)
+}
+type Purger interface {
+	Purge(ctx context.Context, subject string, now time.Time) error
+}
+type AttrsWriter interface {
+	SetAttrs(ctx context.Context, family string, rev uint64, sealed keyring.Sealed, version uint16, now time.Time) (bool, error)
+}
+
+// What the application answers.
+type CredentialReader interface {
+	CredentialState(ctx context.Context, subject string) (amr.CredentialState, error)
+}
+type Admitter interface {
+	Admit(ctx context.Context, r AdmitRequest) (Admission, error)
+}
+type Admission struct {
+	Verdict           Verdict         // zero refuses
+	Code              string          // the application's refusal code
+	Require           amr.Requirement // raises the floor; zero keeps it
+	FederatedStandsIn bool            // named waiver of a held factor
+}
+
+type Config struct { // every field required
+	Ring       *keyring.Ring
+	Audit      audit.Logger
+	Policy     amr.Policy
+	Lifetime   time.Duration // absolute: 1 minute to 366 days
+	Idle       time.Duration // 1 minute to Lifetime
+	Deadline   time.Duration // 100ms to 30s, for one mint, refresh, re-authentication or restamp
+	TouchEvery time.Duration // above 0 and at most Idle/2, or NoTouch
+	Revocation Revocation    // LiveSessions(lag 0..60s) or Stateless(1s..15m)
+	Rotation   RotationPolicy // NoRotation() or Rotating(grace, skew, maxRotations):
+	// grace NoGrace or 1s to 10s, skew 0 to 5s, 1 to 1000000 rotations
+	Reads      ReadConsistency // ReadYourWrites
+}
+
+func New(cfg Config) (*Manager, error)
+
+func (m *Manager) Fingerprint(ctx context.Context, cr CredentialReader, subject string) (amr.Fingerprint, error)
+func (m *Manager) Mint(ctx context.Context, st Store, cr CredentialReader, ad Admitter, req MintRequest, now time.Time) (Issued, error)
+func (m *Manager) Verify(ctx context.Context, st Store, cr CredentialReader, token keyring.Secret, now time.Time) (Session, error)
+func (m *Manager) VerifyFamily(ctx context.Context, st Store, cr CredentialReader, family, subject string, now time.Time) (Session, error)
+func (m *Manager) Refresh(ctx context.Context, st RotatingStore, cr CredentialReader, ad Admitter, token keyring.Secret, now time.Time) (Issued, error)
+func (m *Manager) Reauthenticate(ctx context.Context, st Store, cr CredentialReader, ad Admitter, req ReauthRequest, now time.Time) (Issued, error)
+func (m *Manager) Restamp(ctx context.Context, st Store, cr CredentialReader, ad Admitter, req RestampRequest, now time.Time) (Issued, error)
+func (m *Manager) ConfirmTicket(ctx context.Context, st Store, cr CredentialReader, req RestampRequest, now time.Time) (keyring.Sealed, error)
+const ConfirmWindow = 15 * time.Minute // how long a ticket is accepted
+func (m *Manager) End(ctx context.Context, st Store, token keyring.Secret, now time.Time) error
+func (m *Manager) Revoke(ctx context.Context, st Store, subject, family string, now time.Time) error
+func (m *Manager) RevokeSubject(ctx context.Context, st Store, subject, except string, now time.Time) (int, error)
+func (m *Manager) SetAttrs(ctx context.Context, w AttrsWriter, s Session, a Attrs, now time.Time) error
+func (m *Manager) List(ctx context.Context, l Lister, subject string, now time.Time) ([]Info, error)
+func (m *Manager) Purge(ctx context.Context, p Purger, subject string, now time.Time) error
+func (m *Manager) Sweep(ctx context.Context, r Rotator, now time.Time) (int, error)
+func (m *Manager) Digest(token keyring.Secret) (keyring.Digest, error) // for adopting tokens
+func (m *Manager) Revocation() Revocation
+
+type MintRequest struct {
+	Subject  string          // 1 to 255 bytes, opaque
+	Methods  []amr.Method
+	Proofs   []amr.Proof     // the exact credentials proved
+	Since    amr.Fingerprint // read before any credential of the subject
+	AuthTime time.Time
+	Phase    Phase           // SignIn, SecondFactor or Recovery
+	Fresh    bool
+	Replaces string          // a family of the same subject to end
+	Attrs    Attrs
+}
+type ReauthRequest struct {
+	Family, Subject string
+	Methods         []amr.Method // the whole set afterwards; with Ticket, only what this request proved
+	Proofs          []amr.Proof  // the same
+	Since           amr.Fingerprint // empty with Ticket
+	AuthTime        time.Time       // zero with Ticket
+	Token           keyring.Secret  // with Ticket, only for the confirming request of a first passkey
+	Ticket          keyring.Sealed  // from ConfirmTicket
+}
+type RestampRequest struct {
+	Family, Subject string
+	Before          amr.CredentialState // read before the first credential write of the unit
+	Added           []amr.Proof         // every credential that write added; an empty value is refused
+}
+
+var (
+	ErrInvalidSession = errors.New("session: invalid session") // refused verify and refresh
+	ErrRefused        = errors.New("session: refused")         // RefusedError carries code and reason
+	ErrRetry          = errors.New("session: retry")           // keep the credential, try again
+	ErrConflict       = errors.New("session: conflict")        // SetAttrs lost a compare-and-set
+	ErrPurged         = errors.New("session: subject purged")  // from Store.Create
+)
+```
+
+Nothing has a default. `New` refuses a nil ring or logger, a policy with no
+factors, a bound outside its range and a zero mode. A nil or zero `Manager`
+errors on every method. A zero `Phase`, `Verdict` or `RotateOutcome` refuses; a
+stored zero `State` or `TokenState` is a store fault. A request lacking a required field is a programming error with no store call (`Since` is empty, and
+required to be, only with a `Ticket`); an empty `Added` is refused (`credential_changed`), also with no store call. `Verify` demands `Toucher` on every call unless
+`NoTouch`; `Refresh` and `Sweep` error under `NoRotation`. `Admit` and reader
+errors are infrastructure failures, never a refusal, a pass or "holds nothing";
+the reader reads the writer. A mint for a purged subject is refused. `Attrs` prints, logs
+and marshals its version and length, never its data.
+
+#### Records, rotation and policy values
+
+The stored records are persisted formats and the policy values are security settings, so both are declared
+here in full.
+
+```go
+// State of a family.
+type State uint8
+
+const (
+	StateUnset   State = iota // never valid; a stored one is a store fault
+	StatePending              // written, not yet activated: invalid, unlisted, swept by revokes
+	StateActive
+	StateRevoked
+)
+
+// TokenState of one token row.
+type TokenState uint8
+
+const (
+	TokenUnset   TokenState = iota // never valid; a stored one is a store fault
+	TokenCurrent                   // the head token of a family
+	TokenPending                   // written by a mint or a rotation that has not finished
+	TokenRotated                   // presented again it replays or ends the family
+)
+
+// Record is one family: all mutable state of one sign-in.
+type Record struct {
+	Family       string
+	Subject      string
+	State        State
+	Generation   uint64 // of the head token, from 1
+	Methods      []amr.Method
+	Proofs       []amr.Proof
+	Fingerprint  amr.Fingerprint
+	// FederatedStandIn records that the family was minted under the federated
+	// waiver. Create writes it; no other method changes it.
+	FederatedStandIn bool
+	AuthTime     time.Time
+	CreatedAt    time.Time
+	ActivateBy   time.Time // CreatedAt + Config.Deadline; a pending family cannot be activated at or after it
+	LastSeenAt   time.Time
+	ExpiresAt    time.Time // absolute; never extended
+	RevokedAt    time.Time
+	Attrs        keyring.Sealed // zeroed by revoke and purge
+	AttrsVersion uint16
+	AttrsRev     uint64
+}
+
+// TokenRow is one token of a family, stored as a digest.
+type TokenRow struct {
+	Digest     keyring.Digest
+	Family     string
+	Generation uint64
+	State      TokenState
+	CreatedAt  time.Time
+	RotatedAt  time.Time
+	Successor  keyring.Sealed // the sealed next token; read only inside the grace window
+}
+
+// Activation commits a pending mint or a pending rotation, named by its token digest.
+type Activation struct {
+	Family      string
+	Digest      keyring.Digest  // the pending token
+	Fingerprint amr.Fingerprint // non-empty on a rotation: restamp the family
+}
+
+// Rekey replaces the head token of a live family after a proof or a restamp.
+type Rekey struct {
+	Family           string
+	Subject          string
+	Generation       uint64   // applies only while this is the head
+	Next             TokenRow // TokenCurrent, Generation + 1
+	Methods          []amr.Method
+	Proofs           []amr.Proof
+	Fingerprint      amr.Fingerprint
+	AuthTime         time.Time
+	DropRotatedSince time.Time // rotated rows with RotatedAt at or after it are deleted
+}
+
+// RotateOutcome of a Rotate; the zero value refuses.
+type RotateOutcome uint8
+
+const (
+	RotateUnknown       RotateOutcome = iota // no such token in the family: refuse, no side effect
+	RotateRotated                            // successor written pending; the presented token is still current
+	RotateReplayed                           // inside the window: return the same successor
+	RotateReuseDetected                      // the store has revoked the family in this step
+	RotateRetry                              // another rotation of this token is in flight
+	RotateRefused                            // family revoked, pending or expired, or the token never left the process
+)
+
+// Rotation asks to rotate the token Presented.
+type Rotation struct {
+	Family     string
+	Presented  keyring.Digest
+	Next       TokenRow       // TokenPending, Generation = presented + 1
+	Successor  keyring.Sealed // nil when there is no grace
+	Grace      time.Duration  // 0: a rotated token is always reuse
+	Skew       time.Duration  // clock difference tolerated between instances, at both ends of the window
+	PendingFor time.Duration  // Config.Deadline: a younger pending successor answers RotateRetry
+}
+
+// RotateResult: every field but Outcome is set on a replay only.
+type RotateResult struct {
+	Outcome         RotateOutcome
+	Successor       keyring.Sealed // from the presented row
+	SuccessorDigest keyring.Digest // the digest of the head token
+	Generation      uint64         // of the head token
+}
+
+// Phase says which mint is asking; the zero value is refused.
+type Phase uint8
+
+const (
+	PhaseUnset Phase = iota
+	PhaseSignIn
+	PhaseSecondFactor
+	PhaseRefresh
+	PhaseRecovery
+	PhaseReauthentication
+)
+
+// AdmitRequest is what the account check sees.
+type AdmitRequest struct {
+	Subject string
+	Methods []amr.Method
+	State   amr.CredentialState
+	Phase   Phase
+	Fresh   bool // this sign-in provisioned or linked the account
+	Proofs  []amr.Proof // the set being minted, refreshed or re-authenticated
+	// FederatedStandIn is the family's record at PhaseRefresh and
+	// PhaseReauthentication, and false at a sign-in phase.
+	FederatedStandIn bool
+}
+
+// Verdict of an admission; the zero value refuses.
+type Verdict uint8
+
+const (
+	VerdictRefuse Verdict = iota
+	VerdictAdmit
+)
+
+// Attrs is application context sealed on the family row; never authorization.
+type Attrs struct {
+	Version uint16 // the application's schema version
+	Data    []byte // at most 4096 bytes
+	Rev     uint64 // read it back to SetAttrs
+}
+
+// AdmitAll declares, by name, that the application has no account state that refuses a session.
+func AdmitAll() Admitter
+
+// Revocation is how soon an ended session stops working; the zero value is refused.
+type Revocation struct{ /* unexported */ }
+
+// RevocationMode names the two modes.
+type RevocationMode uint8
+
+const (
+	RevocationUnset RevocationMode = iota
+	RevocationLive
+	RevocationStateless
+)
+
+// LiveSessions reads the family on every request. lag (0 to 60s) is the longest
+// a store handed to Verify may answer from a cache of its own.
+func LiveSessions(lag time.Duration) Revocation
+
+// Stateless trusts an access token until it expires, at most maxAccess (1s to 15m).
+func Stateless(maxAccess time.Duration) Revocation
+
+// Mode returns the mode.
+func (r Revocation) Mode() RevocationMode
+
+// Bound is the lag or the longest access token.
+func (r Revocation) Bound() time.Duration
+
+// RotationPolicy says whether refresh exists; the zero value is refused.
+type RotationPolicy struct{ /* unexported */ }
+
+// NoRotation declares one long-lived token per sign-in.
+func NoRotation() RotationPolicy
+
+// NoGrace declares that a rotated token is reuse from the first instant.
+const NoGrace time.Duration = -1
+
+// Rotating sets the grace window (NoGrace, or 1s to 10s), the clock skew
+// tolerated between instances (0 to 5s) and the most rotations one family may
+// make (1 to 1000000); the refresh after the last one ends the family.
+func Rotating(grace, skew time.Duration, maxRotations int) RotationPolicy
+
+// NoTouch declares that a request never writes: idle time runs from creation
+// or from the last completed rotation.
+const NoTouch time.Duration = -1
+
+// ReadConsistency is the application's statement about its stores and credential reader.
+type ReadConsistency uint8
+
+const (
+	ReadsUnset     ReadConsistency = iota // refused
+	ReadYourWrites                        // every read behind a mint, refresh, re-authentication or restamp sees every committed write
+)
+```
+
+#### Credential fingerprint
+
+The fingerprint is the keyed digest of everything that can sign a subject in.
+It is stamped on every family and compared at mint, at refresh and on every
+request, so a credential change that the application's revoke missed still
+refuses the session at its next check. The revoke is what ends sessions; the
+fingerprint and its epoch are the fence while that revoke is late or lost.
+
+- The message is `Frame(subject, epoch, part...)`: the epoch as 8 big-endian
+  bytes, then one part per input kind held, in ascending kind, each
+  `Frame(kind, id...)` with ids in byte order, suspended ids included. A kind
+  with nothing held or not offered adds no part, so offering a new kind signs
+  nobody out. The nesting keeps the encoding one-to-one.
+- Fingerprints are never compared as strings; the message is recomputed and
+  verified under the key the stored value names, or every key promotion would
+  end every session. A key the ring does not hold is an infrastructure failure,
+  never a refusal, so a half-rolled key ends nothing.
+- The application raises the epoch in the same unit as every credential change:
+  set, change, reset, invalidation, removal, enrolment, linking, a clone mark
+  set or cleared. It only rises. Zero, like an unanswered kind, is an
+  infrastructure failure. Without it, adding and removing a credential would
+  restore an earlier fingerprint and revive a refused session whose revoke was
+  lost.
+- Ids are new on every change and change otherwise never. A password version
+  changes on set, change, reset, invalidation and removal, never on a rehash.
+  A sign counter, a TOTP time step and a spent recovery code change nothing.
+- A suspended credential stays in the message. Setting or lifting a suspension,
+  a clone mark among them, raises the epoch, so every session of the subject is
+  refused, and sessions the suspended credential proved fail their proof check
+  too. A TOTP secret disabled after too many
+  failures is held, not suspended: sessions it proved continue and only new use
+  is refused.
+
+So any credential change ends every other session of the subject, and the acting
+one unless it is re-authenticated or restamped. After restoring a credential
+store from backup the application revokes every session, because the restore
+brings back an old epoch.
+
+`Since` is the fingerprint read as soon as the subject is known and before any
+of its credentials is read: before the digest for a password, carried from the
+first step for a second step, after the subject is resolved for a discoverable
+passkey or a federated identity (where the proofs-held check closes the gap),
+and after the application's own change in the same request.
+
+#### One deadline, one check
+
+`Mint`, `Refresh`, `Reauthenticate` and `Restamp` run under one `Deadline`,
+measured by the manager as well as carried in the context, so a slow account
+check cannot stretch it; past it is an infrastructure failure. `Activate` receives `now` plus the elapsed time and is
+never called late, so an old pending row cannot be activated and the grace
+window starts when the successor becomes current. Undoing writes run without the
+caller's cancellation, so a hung-up client leaves nothing half-made. Instants
+are truncated to microseconds.
+
+Every reading of the credential state is judged in this order, stopping at the
+first failure:
+
+1. its fingerprint verifies against the reference (`Since`, the stored stamp, or
+   for a restamp the first reading); an empty reference verifies nothing;
+2. every proof is held and not suspended;
+3. `Policy.Backed(methods, proofs, state)`;
+4. where asked, `Admit` answers admit;
+5. the methods meet the higher of the floor and `Require`. A named waiver with a
+   `Federated` method lowers the floor only, never `Require`.
+
+The order matters: a changed credential is judged before the floor, so a refresh
+that finds both refuses without revoking. A stamp written by a step comes from a
+reading that just passed item 1, never a later one. The application answers `FederatedStandsIn`, at every
+phase, only while the provider's setting allows the stand-in at the moment `Admit` is asked;
+`AdmitRequest.Proofs` names the link, and so the provider. At a sign-in phase it also needs the decision
+made at the provider callback, never the method set, or a held factor would be skipped; the callback's
+decision alone would let a code redeemed after a withdrawal mint a waived session. A mint that used the
+waiver
+records it on the family (`Record.FederatedStandIn`), `AdmitRequest` hands it
+back, and at refresh and re-authentication the waiver applies only to a family
+that carries it: the application may withdraw it and never add it. `AdmitRequest.Proofs` names the link
+the family rests on, so the answer can differ by provider, and `Session` and `Info` carry
+`FederatedStandIn`.
+
+#### Mint order
+
+1. The request is complete; `Replaces` is read and kept only if live and the
+   subject's own.
+2. Read the state; items 1 to 3.
+3. `Admit`; items 4 and 5.
+4. `Create` the family and token pending, `ActivateBy = now + Deadline`.
+5. Read and `Admit` again, whole check against `Since`, the waiver judged from this second answer; on
+   failure revoke the new family. A change committed before this read is seen by it.
+6. `Activate`; false revokes the new family. A subject-wide revoke after step 4
+   sweeps the pending family, so this fails.
+7. Record `session_minted`; if it cannot be, revoke the new family and leave the
+   replaced one live.
+8. Revoke the replaced family, subject-scoped; on failure revoke the new one.
+9. Return the token. It never leaves before activation.
+
+The store given to a mint, refresh, re-authentication or restamp commits each
+method on its own, on every engine: the account check may do I/O, and under READ
+COMMITTED an uncommitted family is invisible to a concurrent revoke. A bound
+store therefore refuses `Create`, `Activate`, `Rekey`, `Rotate` and
+`EraseSuccessors`; revocations run either way and commit with the change that
+caused them.
+
+#### Per request
+
+`Verify`: token grammar (22 to 128 base64url, else no store call); `Lookup` over
+one digest per ring key, the returned row matching in constant time and naming
+the family; row and record well formed; token current; family active; before
+`ExpiresAt` and `LastSeenAt + Idle`;
+fingerprint key known and fingerprint verified against the state read now; every
+proof held; `Touch` when due. `VerifyFamily` does the same without the token row
+and requires family and subject to match. A malformed record (a missing id,
+generation, method, proof, fingerprint or time, a zero or unknown state) is a
+store fault: an infrastructure failure, never a refusal or a pass, and nothing is
+revoked. A well-formed one that is not the one presented (another digest, family
+or subject) answers as not found. Both hold wherever a record is read by what a
+caller presented, `Replaces` included; either is a store fault in the answer of
+`List`. `End` needs only the ids. A refusal writes nothing. A rotated token is
+refused here; only `Refresh` judges reuse. A failed `Touch` fails the call. A
+limit is not reached until its instant has passed, and a clock that moved back
+neither refuses a session nor moves its recorded visit back.
+`Admit` and the floor are not applied per request: the floor moves only with
+what the fingerprint covers, and blocking an account revokes its sessions.
+
+#### Refresh and rotation
+
+A refresh is a mint. A rotation is complete only at `Activate`; until then the
+presented token stays current, so a crash or failure between costs the client
+nothing. After the same lookup and record checks (record well formed, family live, stamp key known;
+a pending token refused):
+
+- **Presented token current.** Past `maxRotations`, revoke. Read the state,
+  items 1 to 3 against the stored stamp: failure refuses and writes nothing.
+  `Admit` with items 4 and 5: refusal revokes the family, an error writes
+  nothing. Make and seal the successor, `Rotate` (a token another request
+  rotated meanwhile is judged as rotated, below). Read and `Admit` again, whole
+  check. Record `session_refreshed` (if it cannot be, the pending successor is
+  left to be replaced and nothing is revoked). `Activate` within the deadline,
+  restamping under the active key; a false answer is retry while the family is
+  active. Activation makes the new head current, rotates the old one, erases
+  older sealed successors, raises the generation and the last-seen instant.
+- **Presented token rotated.** `Rotate` decides under the family lock. A reuse
+  has revoked the family. A replay opens the sealed successor, verifies it
+  against the head digest, applies the whole check once, records and returns the
+  same successor, writing nothing; a successor that does not match the head is a
+  store fault (infrastructure), and one no key opens is retry and never revokes.
+
+The state machine, first matching row:
+
+| Family                            | Token row | Condition                                                           | Outcome  | Writes                                                        |
+| --------------------------------- | --------- | ------------------------------------------------------------------- | -------- | ------------------------------------------------------------- |
+| not active, or `now >= ExpiresAt` | any       | -                                                                   | refused  | none                                                          |
+| active                            | none      | -                                                                   | unknown  | none                                                          |
+| active                            | pending   | -                                                                   | refused  | none                                                          |
+| active                            | current   | pending successor, `now < CreatedAt + PendingFor`                   | retry    | none                                                          |
+| active                            | current   | otherwise                                                           | rotated  | delete any pending row; insert next; set the sealed successor |
+| active                            | rotated   | no grace                                                            | reuse    | revoke family                                                 |
+| active                            | rotated   | `now < RotatedAt - PendingFor - Skew`                               | refused  | none                                                          |
+| active                            | rotated   | `now < RotatedAt + Grace + Skew`, head minus one, successor present | replayed | none                                                          |
+| active                            | rotated   | same, successor absent                                              | refused  | none                                                          |
+| active                            | rotated   | anything else                                                       | reuse    | revoke family                                                 |
+
+The third-from-last bound covers a request that started before the successor
+became current; anything earlier is a wrong clock. An absent successor inside
+the window was erased early and is no evidence of theft. Inside the window every
+replay returns the same successor; a successor that has itself been rotated is
+reuse. `Skew` widens the window for a thief by the same amount. While a first
+rotation is pending, a concurrent refresh gets `ErrRetry`
+for at most the deadline. Every rotated digest is kept, so detection lasts as
+long as the family; `maxRotations` bounds the rows, so whoever rotates in a loop
+loses the session. A grace window departs from RFC 9700 section 4.14.2;
+`NoGrace` is the strict reading and requires a client to serialise refreshes.
+The window must exceed the client's timeout plus one retry; a client retries
+after a short, growing pause with the credential it holds then. A thief holding only a rotated token gets the successor inside the window and is detected when one side
+rotates and the other presents the older token. A replay runs the same checks as a refresh: a credential
+failure refuses and writes nothing, an admission or floor failure revokes the family, and only a replay
+that passes writes nothing and returns the successor.
+
+#### Re-authentication and restamp
+
+Both change the token of a live family and keep its id (OWASP ASVS 7.2.4).
+
+`Reauthenticate` needs a proof made in this request; a sign-in the session already records is none,
+however recent.
+`Methods` and `Proofs` are the session's own less those removed or replaced plus
+what this request proved, never a list built from current state, which would
+prove nothing. `AuthTime` moves only when this request verified a credential held
+before the change, or a stolen session could restart, with each change, every window measured from it.
+
+1. `Get`: active, inside limits, the subject's own. The stored stamp is not
+   compared, the application's change just moved it. With `Token`, it must also be the family's current
+   token, and `Ticket` must open for this subject and family, name the record's generation, be younger than
+   `ConfirmWindow` (15 minutes) and name an added passkey that this request proved; methods and proofs are
+   then the record's plus the request's, `AuthTime` the record's and `Since` the ticket's. One of `Token`
+   and `Ticket` without the other, or a `Ticket` with a `Since` or `AuthTime`, is a programming error.
+2. Read the state; whole check against `Since`; nothing written on refusal.
+3. `Rekey` on the generation of step 1. Lost: refused if the family ended, else
+   retry.
+4. Read again, whole check; any failure revokes the family, whose new token was
+   never delivered.
+5. Record; if it cannot be, revoke the family.
+6. Return within the deadline, else revoke.
+
+`Restamp` keeps a session across a credential it has just added with no new
+proof. It runs the same steps but takes methods, proofs and `AuthTime` from the
+record, so it cannot change what the session proves. Step 2 first requires that
+the stored stamp verifies against `Before`, and that the state now differs from
+`Before` only by `Added` (not empty, each added id new, none removed, no suspension changed on an earlier id, the epoch exactly one higher;
+an added id may be suspended, as a conditionally created passkey is, and proves nothing): a stamp stale for any other reason is
+refused. `Before` is read before the first credential write of the unit, `Added` holds every credential the unit
+added, a generated sheet included, and a unit raises the epoch exactly once, so any other change since
+that read leaves the epoch two higher and is refused. Without the exact count a change that leaves ids
+and suspensions as they were, its revoke lost, would be covered. A credential that raises
+the floor above the session's methods is refused with nothing written.
+
+`ExpiresAt` never moves. The old head is deleted, as are rotated rows still in
+the window, so a slow tab cannot end the session just stepped up; older rotated
+rows are still detected. A browser serialises refresh with both calls.
+
+A subject's **first passkey** raises the floor, and a `none` registration proves
+nothing, so the application asserts the key in a confirming request or ends the
+session. That request cannot pass the session middleware, so the registration request calls `ConfirmTicket` after
+its commit: the stored stamp must verify against `Before` and the state differ only by `Added`, as in
+`Restamp`, with a passkey among `Added`; it seals the generation, the fingerprint of that reading and
+`Added` under `session.confirm` and writes nothing. The confirming request passes that ticket, the
+assertion's method and proof and the cookie as `Token`; `Since` is the ticket's fingerprint and methods,
+proofs and `AuthTime` are the record's. The two checks refuse a family already stale before the write
+and a change between the commit and the ticket, and `Since` any change after it. A fingerprint read
+after the commit would cover a change that landed just before the read.
+
+#### Revoking, listing, erasing, attributes, modes
+
+`End` is logout: any token of the family, in any state, with no limit,
+fingerprint or admission check, so a stale cookie or a running refresh cannot
+keep a session alive; unknown tokens answer nil. A token re-authentication
+replaced names nothing, so a holder of a verified access token also calls
+`Revoke`. `Revoke` is subject-scoped, so
+a family id from a log ends nobody else's session, and answers alike for
+another's and an unknown id. `RevokeSubject` keeps a family id, never a token.
+Removals write first and record after; one that cannot be recorded stands, and
+the caller commits it, also inside its own transaction. `Revoke` and `End`
+record only when they ended something. `List` returns live families without
+attributes or digests. `Purge` leaves a tombstone so a racing mint cannot bring
+a session back. Expired
+and revoked rows are the application's housekeeping; tombstones and a live
+family's rotated rows are never removed.
+
+Attributes (at most 4096 bytes) are context, never authorization: sealed on the
+family row, zeroed by revoke and purge, never listed, never carried to a new
+sign-in; an unopenable value refuses the session.
+
+`LiveSessions` reads the family per request; an application's cache in front of
+the per-request store states its bound as `lag`, evicts on revoke, never extends
+on error and is never used by the minting calls. Access-token holders read
+methods and authentication time from the record when they have it. `Stateless(max)` trusts an
+access token until `exp`, so an ended session works for at most `max` plus the
+verifier's leeway; a verifier with a longer lifetime is refused at start. In
+both modes `exp` never passes the family's `ExpiresAt`.
+
+#### Atomic store methods
+
+Every method that changes a family first updates its row, which takes the lock;
+the lock order is subject, then family.
+
+- `Create`: family and token together or not; never beside a tombstone.
+- `Get`, `Lookup`: one snapshot; `Lookup` compares digests as bytes. `List`: one
+  snapshot of a subject's live families, attributes left out.
+- `Activate`: one winner; never on a revoked or late family.
+- `Rekey`: compare-and-set on the generation.
+- `Revoke`: subject-scoped, one decision on the family row.
+- `RevokeSubject`: every family created before the call, rotations in flight
+  included; holds the subject lock so a create cannot slip inside a caller's
+  transaction.
+- `Rotate`: one decision under the family lock.
+- `EraseSuccessors`: one family at a time, under its lock.
+- `Touch`: only forward. `SetAttrs`: compare-and-set on the revision.
+- `Purge`: one unit, families locked before tokens are deleted, so a rotation
+  cannot leave a row behind.
+
+The Redis layout is `redisstore`'s. Whatever the layout, what a revoke must
+write does not grow with rotations, so a rotating holder cannot starve it.
+
+#### Persisted formats
+
+| Value               | Form                                                                                                                       | Rotation                             |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| token               | 32 random bytes, base64url; never stored                                                                                   | -                                    |
+| token digest        | `keyring.Digest` of the string, purpose `session.token`                                                                    | a removed key refuses                |
+| family id           | 16 random bytes, base64url                                                                                                 | -                                    |
+| fingerprint         | base64url `keyring.Digest`, purpose `session.fingerprint`                                                                  | a removed key ends sessions under it |
+| sealed successor    | purpose `session.successor`, bound to family and both digests                                                              | unopenable: retry                    |
+| sealed attributes   | purpose `session.attrs`, bound to subject, family, version                                                                 | a removed key ends the session       |
+| record              | methods, proofs (kind and id), the stand-in flag, microsecond instants                                                     | input kinds are never renumbered     |
+| confirmation ticket | `keyring.Sealed`, `session.confirm`, AD `Frame(subject, family)`; version 1, generation, expiry, fingerprint, added proofs | lives at most 15 minutes             |
+
+The digest is over the token string, so existing tokens of 22 to 128 base64url
+characters can be adopted. Deploy a key verify-only everywhere before making it
+active; retire it only after everything made under it has expired or been
+re-made.
+
+#### What the application keeps to
+
+1. Read `Since` before the credential.
+2. Stores and reader behind the four minting calls and `ConfirmTicket` read their own writes.
+3. Give those calls stores outside any transaction.
+4. Revoke the subject's other sessions on every credential change and raise the
+   epoch with it. In one database they commit together; otherwise record the
+   revoke as owed in the change's commit, retry until acknowledged, do not report
+   the change done before, and run it before any further change.
+5. Set `Replaces` to the request's own family; end another subject's with `End`.
+6. Clear a clone mark only after revoking every session, and raise the epoch.
+7. Block an account, then revoke, in one transaction where possible: `Admit` is not asked per request.
+   Withdrawing a federated stand-in (setting, connection, link) turns the setting off first, then runs
+   `RevokeSubject` for every linked subject, so that the mint's second `Admit` or the revoke catches
+   every mint in flight. The off is committed before any revoke that does not commit with it, and `Admit`
+   reads the setting from the writer, never a replica or a cache. `List` is no route for it: it returns
+   active families only, so a pending one
+   escapes. A refresh answering false only catches what was missed, and without rotation there is none.
+8. Write the cookie only from `Issued`; clear it only at logout, or a slow tab
+   deletes what a fast one wrote.
+9. Log out with `End`.
+10. Re-authentication gets surviving proofs plus new ones (with a ticket, only the new ones) and moves
+    `AuthTime`
+    only for a credential held before; a restamp gets a `Before` read before the
+    write.
+11. `Sweep` at least once a minute: the last rotated row holds the live token
+    sealed until the next rotation or sweep. Instances sharing a store share one
+    rotation policy.
+12. One `Manager` per session store.
+
+#### Audit events, dependencies
+
+`session_minted`, `session_refused` (every refusal, with a reason),
+`session_refreshed`, `session_reuse_detected`, `session_reauthenticated` (also a
+restamp), `session_revoked`, `subject_sessions_revoked`,
+`subject_sessions_purged`. No event carries a token, digest, attribute or
+credential material. A replay rate per family and every reuse detection are
+worth an alert. A refusal that cannot be recorded keeps its sentinel and
+also matches `audit.ErrNotRecorded`; a grant that cannot be recorded is not
+handed out and a removal stands, both returning only `ErrNotRecorded`.
+
+Dependencies: standard library, `keyring`, `audit`, `store`, `amr`.
+
+#### Out, and residuals
+
+- No sender-constrained tokens or device binding: a stolen cookie works until
+  the session ends or reuse is detected.
+- No concurrent-session limit (build it from `List` and `Revoke`), no built-in
+  cache, no re-sealing on demand, no second lifetime profile (use a second
+  `Manager` and store).
+- The attribute revision is not authenticated: whoever writes the database can
+  put back an older sealed value of the same family. Stored digests are compared
+  as stored bytes, never against a fresh digest under the active key.
+- A response lost after a re-authentication or restamp, or for longer than the
+  grace window after a refresh, signs the user out.
+- An application that does not raise the epoch can revive a refused session if
+  a revoke is lost. `Restamp` cannot tell which session added a credential, nor
+  `Reauthenticate` when a proof was made.
+- A subject-wide revoke does not stop a sign-in that starts after it; blocking
+  is `Admit`'s answer. Redis replication can lose a revoke on failover, which the
+  fingerprint does not cover for a logout.
+
+#### How it is proven
+
+`sessiontest` runs on the in-memory store, SQLite, Postgres and Redis, forcing
+interleavings through the harness seam (rotate, activate and re-key against
+revoke, purge and each other; create inside and outside a caller's
+transaction), including revocation against a holder rotating without pause.
+Mutant stores that must fail cover each condition of the state machine, the
+tombstone, subject scoping and locking, lock order, digest comparison and
+successor erasure. Every numbered step of mint, per request, refresh,
+re-authentication and restamp has a test that fails when the step is removed,
+including credential changes between the two readings and a revoke left out with the epoch held fixed.
+The confirmation ticket, the exact epoch step, the replay refused by admission and the withdrawn
+stand-in each have their own attack test (`TestReauth_ByTokenRefusesStampStaleBeforeTheWrite`,
+`TestReauth_ByTokenRefusesChangeBetweenCommitAndRecord`, `TestReauth_ByTokenWithoutTicketRefused`,
+`TestReauth_ByTokenRefusesCallerAuthTime`, `TestReauth_TicketBoundToFamilyGenerationProofAndWindow`,
+`TestRestamp_RefusesEpochRaisedTwice`, `TestRestamp_SuspendedAddedProvesNothing`, `TestReplay_AdmitRefusalRevokes`,
+`TestRefresh_StandInWithdrawnForOneProvider`, `TestFederated_StandInWithdrawalRevokes`,
+`TestFederated_StandInWithdrawnBetweenCallbackAndRedeem`). Fuzz targets: the token grammar and the
+fingerprint
+encoding.
+
+Built today: the suite and its in-memory store; the runs on SQLite, PostgreSQL and Redis arrive with
+those stores.
 
 ### 6.11 `httpmw`: credentials around the application's handlers
 
@@ -1576,8 +2307,8 @@ example in CI, because only a browser shows that what `toJSON()` sends is what
 the library accepts, and the suites run against a reference SQLite store
 (`examples/sqlitestore`).
 
-Built today: `flowtest` and `webauthntest`; every other suite arrives with its package, and the broken
-stores for `Confirmation` and `UVInitialized` with the change that adds the fields they need.
+Built today: `flowtest`, `webauthntest` and `sessiontest`; every other suite arrives with its package, and
+the broken stores for `Confirmation` and `UVInitialized` with the change that adds the fields they need.
 
 ### 6.22 Examples
 
