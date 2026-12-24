@@ -164,8 +164,8 @@ func (p probe) take(t *testing.T, why, id string, want store.Flow, now time.Time
 
 func (p probe) takeNotFound(t *testing.T, why, id, kind string, now time.Time) {
 	t.Helper()
-	if _, err := p.store.Take(p.ctx, id, kind, now); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("%s: Take at %v error = %v, want store.ErrNotFound", why, now, err)
+	if _, err := p.store.Take(p.ctx, id, kind, now); !errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDuplicate) {
+		t.Fatalf("%s: Take at %v error = %v, want store.ErrNotFound alone", why, now, err)
 	}
 }
 
@@ -205,6 +205,17 @@ func secondTakeIsNotFound(t *testing.T, s probe) {
 
 func unknownIsNotFound(t *testing.T, s probe) {
 	s.takeNotFound(t, "an unknown id", roundtrip.ID(t, "flow-"), suiteKind, future)
+
+	// An id matches whole: a store that matches a prefix or a pattern hands a
+	// stranger another caller's flow (CWE-155).
+	id, f := roundtrip.ID(t, "flow-"), flowOf("p", future.Add(time.Hour))
+	s.put(t, id, f, future)
+	for _, other := range []string{"", "%", "flow-%", "_" + id[1:], id[:len(id)-1], id + "x", id + "\x00"} {
+		if got, err := s.store.Take(s.ctx, other, suiteKind, future); err == nil {
+			t.Fatalf("Take(%q) returned the flow stored under another id: %.200q", other, []any{got})
+		}
+	}
+	s.take(t, "the whole id after the others", id, f, future)
 }
 
 func putExistingID(t *testing.T, s probe) {
@@ -309,7 +320,7 @@ func putOverExpiredID(t *testing.T, s probe) {
 func otherKind(t *testing.T, s probe) {
 	id, f := roundtrip.ID(t, "flow-"), flowOf("p", future.Add(time.Hour))
 	s.put(t, id, f, future)
-	for _, kind := range []string{"suite.other", strings.ToUpper(suiteKind), suiteKind + " ", ""} {
+	for _, kind := range []string{"suite.other", strings.ToUpper(suiteKind), suiteKind + " ", suiteKind[:len(suiteKind)-1], suiteKind + "s", ""} {
 		s.takeNotFound(t, "a take of kind "+kind, id, kind, future)
 	}
 	s.take(t, "the right kind after the wrong ones", id, f, future)

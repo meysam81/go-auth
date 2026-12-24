@@ -160,6 +160,17 @@ func takeInSteps(step func(s *brokenStore, id string)) takeFunc {
 
 var takeReadThenWrite = takeInSteps(func(s *brokenStore, _ string) { s.between() })
 
+// takeKindWhere returns a Take that also takes a flow whose kind same matches
+// with the asked one.
+func takeKindWhere(same func(held, asked string) bool) takeFunc {
+	return func(s *brokenStore, id, kind string, now time.Time) (store.Flow, error) {
+		if e, ok := s.held(id); ok && same(e.flow.Kind, kind) {
+			kind = e.flow.Kind
+		}
+		return s.rightTake(id, kind, now)
+	}
+}
+
 // withID returns both methods with every id passed through edit.
 func withID(edit func(string) string) (putFunc, takeFunc) {
 	return func(s *brokenStore, id string, f store.Flow, now time.Time) error {
@@ -214,6 +225,7 @@ func accepting(wrong func(id, kind string, now time.Time) bool) putFunc {
 func brokenStores() []broken {
 	foldPut, foldTake := withID(strings.ToLower)
 	trimPut, trimTake := withID(func(id string) string { return strings.TrimRight(id, " ") })
+	composePut, composeTake := withID(func(id string) string { return strings.ReplaceAll(id, "e\u0301", "\u00e9") })
 	clockPut, clockTake := withNow(func(time.Time) time.Time { return time.Now() })
 	behindPut, behindTake := withNow(func(now time.Time) time.Time {
 		if _, offset := now.Zone(); offset < 0 {
@@ -296,6 +308,14 @@ func brokenStores() []broken {
 			}
 			return s.rightTake(id, kind, now)
 		}},
+		{name: "TakeMatchesKindPrefix", fails: "OtherKindLeavesFlowUsable", take: takeKindWhere(strings.HasPrefix)},
+		{name: "TakeMatchesLongerKind", fails: "OtherKindLeavesFlowUsable", take: takeKindWhere(func(held, asked string) bool {
+			return asked != held+" " && strings.HasPrefix(asked, held)
+		})},
+		{name: "TakeTrimsKind", fails: "OtherKindLeavesFlowUsable", take: takeKindWhere(func(held, asked string) bool {
+			return held == strings.TrimRight(asked, " ")
+		})},
+		{name: "TakeEmptyKindMatchesAny", fails: "OtherKindLeavesFlowUsable", take: takeKindWhere(func(_, asked string) bool { return asked == "" })},
 		{name: "TakeOtherKindConsumes", fails: "OtherKindLeavesFlowUsable", take: func(s *brokenStore, id, kind string, now time.Time) (store.Flow, error) {
 			f, err := s.rightTake(id, kind, now)
 			if e, ok := s.held(id); ok && err != nil && e.flow.Kind != kind {
@@ -325,7 +345,21 @@ func brokenStores() []broken {
 			return s.rightTake(id, kind, now)
 		}},
 
+		{name: "TakeNotFoundIsAlsoDuplicate", fails: "SecondTakeIsNotFound", take: func(s *brokenStore, id, kind string, now time.Time) (store.Flow, error) {
+			f, err := s.rightTake(id, kind, now)
+			if errors.Is(err, store.ErrNotFound) {
+				err = errors.Join(err, store.ErrDuplicate)
+			}
+			return f, err
+		}},
+
 		// A zero now is refused, by an error that is no answer about the id.
+		{name: "PutZeroNowIsDuplicate", fails: "ZeroNowRefused", put: func(s *brokenStore, id string, f store.Flow, now time.Time) error {
+			if now.IsZero() {
+				return store.ErrDuplicate
+			}
+			return s.rightPut(id, f, now)
+		}},
 		{name: "TakeAcceptsZeroNow", fails: "ZeroNowRefused", take: func(s *brokenStore, id, kind string, now time.Time) (store.Flow, error) {
 			return s.consume(id, kind, now)
 		}},
@@ -356,6 +390,14 @@ func brokenStores() []broken {
 			err := s.rightPut(id, f, now)
 			if e, ok := s.held(id); ok && err != nil {
 				e.flow.ExpiresAt = f.ExpiresAt
+				s.write(id, e)
+			}
+			return err
+		}},
+		{name: "PutRefusedReplacesPayload", fails: "PutExistingID_ErrDuplicate", put: func(s *brokenStore, id string, f store.Flow, now time.Time) error {
+			err := s.rightPut(id, f, now)
+			if e, ok := s.held(id); ok && err != nil {
+				e.flow.Payload = bytes.Clone(f.Payload)
 				s.write(id, e)
 			}
 			return err
@@ -394,6 +436,17 @@ func brokenStores() []broken {
 			s.remove(id)
 			s.between()
 		})},
+		{name: "TakeMatchesPrefix", fails: "UnknownIsNotFound", take: func(s *brokenStore, id, kind string, now time.Time) (store.Flow, error) {
+			s.mu.Lock()
+			for held := range s.flows {
+				if strings.HasPrefix(held, id) {
+					id = held
+					break
+				}
+			}
+			s.mu.Unlock()
+			return s.rightTake(id, kind, now)
+		}},
 
 		// What Put refuses, and how ids compare.
 		{name: "PutAcceptsEmptyID", fails: "PutRefusesEmptyAndOverlongIDAndEmptyKind", put: accepting(func(id, _ string, _ time.Time) bool { return id == "" })},
@@ -406,6 +459,7 @@ func brokenStores() []broken {
 		{name: "PutAcceptsNUL", fails: "PutRefusesInvalidUTF8AndNULID", put: accepting(func(id, _ string, _ time.Time) bool { return strings.ContainsRune(id, 0) })},
 		{name: "IDsFoldCase", fails: "IDsCompareAsBytes", put: foldPut, take: foldTake},
 		{name: "IDsTrimSpace", fails: "IDsCompareAsBytes", put: trimPut, take: trimTake},
+		{name: "IDsNormalize", fails: "IDsCompareAsBytes", put: composePut, take: composeTake},
 		{name: "IDsTruncated", fails: "SizeFloors", put: cutPut, take: cutTake},
 	}
 }
