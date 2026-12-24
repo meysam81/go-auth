@@ -83,7 +83,8 @@ func (m *Manager) Issue(ctx context.Context, st Store, req IssueRequest, now tim
 	return Issued{Token: keyring.NewSecret(plain), ExpiresAt: r.ExpiresAt}, nil
 }
 
-// Consume spends the token. Of concurrent callers exactly one succeeds.
+// Consume spends the token. Of concurrent callers exactly one succeeds, and none
+// when the store holds more than one live record of it.
 //
 // Every refusal matches [ErrInvalidToken]. When the event of a spend cannot be
 // recorded, there is no Grant and the error matches audit.ErrNotRecorded only:

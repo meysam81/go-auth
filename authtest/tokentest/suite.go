@@ -56,8 +56,7 @@ func subtests() []subtest {
 		{name: "ExpiryBoundary", run: expiryBoundary},
 		{name: "InstantsDecideNotTheWallClock", run: instantsDecide},
 		{name: "RefusedConsumeWritesNothing", run: refusedConsumeWritesNothing},
-		{name: "ConsumeTwoKeys_SpendsBoth", run: consumeTwoKeys},
-		{name: "ConsumeAnswersFirstDigest", run: consumeAnswersFirstDigest},
+		{name: "ConsumeTwoLiveMatches_GrantsNeither", run: consumeTwoLiveMatches},
 		{name: "ConsumeMatchesAnyDigest", run: consumeMatchesAnyDigest},
 		{name: "InsertKeepsOlder", run: insertKeepsOlder},
 		{name: "InsertHeldDigest_ErrDuplicate", run: insertHeldDigest},
@@ -72,12 +71,13 @@ func subtests() []subtest {
 		{name: "SizeFloors", run: sizeFloors},
 		{name: "FindNeverSpends", needs: find, run: findNeverSpends},
 		{name: "FindMatchesAnyDigest", needs: find, run: findMatchesAnyDigest},
+		{name: "FindTwoLiveMatches_GrantsNeither", needs: find, run: findTwoLiveMatches},
 		{name: "FindRefusals", needs: find, run: findRefusals},
 		{name: "ImportThenConsume", needs: imports, run: importThenConsume},
 		{name: "ImportHeldDigest_ErrDuplicate", needs: imports, run: importHeldDigest},
 		{name: "ConcurrentInsert_OneWinner", run: concurrentInsert},
 		{name: "ConcurrentConsume_OneWinner", run: concurrentConsume},
-		{name: "ConcurrentConsume_TwoKeysOneWinner", run: concurrentConsumeTwoKeys},
+		{name: "ConcurrentConsume_TwoKeysNoWinner", run: concurrentConsumeTwoKeys},
 		{name: "ConcurrentImport_OneWinner", needs: imports, run: concurrentImport},
 		{name: "ConcurrentImport_TwoKeysOneWinner", needs: imports, run: concurrentImportTwoKeys},
 		{name: "ConcurrentReplace_OneLeft", run: concurrentReplace},
@@ -550,23 +550,46 @@ func (s *probe) twoKeys(t *testing.T) (first, second token.Record, digests []key
 	return first, second, digests
 }
 
-// The attack: a secret stored before and after a change of keys is spent twice
-// (replay, CWE-294).
-func consumeTwoKeys(t *testing.T, s *probe) {
-	first, second, digests := s.twoKeys(t)
-	s.consume(t, "one secret under two keys", digests, first, s.now)
-	s.consumeNotFound(t, "the secret again", first.Purpose, digests, s.now)
-	s.spent(t, "the first digest alone", first)
-	s.spent(t, "the second digest alone", second)
+// twoOwners is twoKeys with the second record of another subject, as two moves of
+// one secret leave them that run at once.
+func (s *probe) twoOwners(t *testing.T) (first, second token.Record, digests []keyring.Digest) {
+	t.Helper()
+	digests = secret(t, s.ring)
+	first, second = s.record(t, s.subject(t)), s.record(t, s.subject(t))
+	first.Digest, second.Digest = digests[0], digests[1]
+	s.insert(t, first, s.now)
+	s.insert(t, second, s.now)
+	return first, second, digests
 }
 
-func consumeAnswersFirstDigest(t *testing.T, s *probe) {
-	for range 2 {
-		first, _, digests := s.twoKeys(t)
-		s.consume(t, "the record inserted first asked for first", digests, first, s.now)
-		_, second, digests := s.twoKeys(t)
-		s.consume(t, "the record inserted last asked for first", []keyring.Digest{digests[1], digests[0]}, second, s.now)
+// ambiguous runs check with two live records of one secret, once for each owner
+// the second one can have and each order of the digests.
+func (s *probe) ambiguous(t *testing.T, check func(why string, first, second token.Record, digests []keyring.Digest)) {
+	t.Helper()
+	for _, tc := range []struct {
+		why   string
+		store func(*testing.T) (first, second token.Record, digests []keyring.Digest)
+	}{
+		{"one secret held for one subject twice", s.twoKeys},
+		{"one secret held for two subjects", s.twoOwners},
+	} {
+		first, second, digests := tc.store(t)
+		check(tc.why, first, second, digests)
+		first, second, digests = tc.store(t)
+		check(tc.why+", asked for in the other order", first, second, []keyring.Digest{digests[1], digests[0]})
 	}
+}
+
+// The attack: a secret that was moved in for two subjects opens the account of
+// whichever the store finds first (confused deputy, CWE-441). Nobody gets it, and
+// it is dead for good: were a record left live, it would be granted as soon as
+// the other one expires or is invalidated.
+func consumeTwoLiveMatches(t *testing.T, s *probe) {
+	s.ambiguous(t, func(why string, first, second token.Record, digests []keyring.Digest) {
+		s.consumeNotFound(t, why, first.Purpose, digests, s.now)
+		s.spent(t, why+", refused: the first digest alone", first)
+		s.spent(t, why+", refused: the second digest alone", second)
+	})
 }
 
 // The caller hands over a digest for each of its keys. After a change of keys the
@@ -869,6 +892,16 @@ func findMatchesAnyDigest(t *testing.T, s *probe) {
 	s.find(t, "the match last", []keyring.Digest{unheld, r.Digest}, r, s.now)
 	s.find(t, "the match in the middle", []keyring.Digest{unheld, r.Digest, another}, r, s.now)
 	s.behindDead(t, func(why string, digests []keyring.Digest, live token.Record) { s.find(t, why, digests, live, s.now) })
+}
+
+// The attack of consumeTwoLiveMatches, against an action that a Check guards. A
+// refused Find writes nothing: each record is still there on its own.
+func findTwoLiveMatches(t *testing.T, s *probe) {
+	s.ambiguous(t, func(why string, first, second token.Record, digests []keyring.Digest) {
+		s.findNotFound(t, why, first.Purpose, digests, s.now)
+		s.consume(t, why+", after a refused Find: the first digest alone", only(first), first, s.now)
+		s.find(t, why+", with the first record spent", digests, second, s.now)
+	})
 }
 
 func findRefusals(t *testing.T, s *probe) {

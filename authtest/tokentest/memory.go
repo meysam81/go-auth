@@ -59,8 +59,8 @@ func (m *MemoryStore) Replace(_ context.Context, r token.Record, now time.Time) 
 	return m.add(r)
 }
 
-// Consume marks every live record of p among digests used and returns the one
-// whose digest comes first, or [store.ErrNotFound].
+// Consume marks every live record of p among digests used and returns it, or
+// [store.ErrNotFound] when there was none or more than one.
 func (m *MemoryStore) Consume(_ context.Context, p token.Purpose, digests []keyring.Digest, now time.Time) (token.Record, error) {
 	if err := refuseNow("consume", now); err != nil {
 		return token.Record{}, err
@@ -68,13 +68,10 @@ func (m *MemoryStore) Consume(_ context.Context, p token.Purpose, digests []keyr
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	matches := m.live(p, digests, now)
-	if len(matches) == 0 {
-		return token.Record{}, store.ErrNotFound
-	}
 	for i := range matches {
 		m.mark(string(matches[i].Digest), now)
 	}
-	return clone(matches[0]), nil
+	return theOne(matches)
 }
 
 // Invalidate marks every unused record of the purpose and subject used and
@@ -102,16 +99,21 @@ func (m *MemoryStore) Import(_ context.Context, r token.Record, digests []keyrin
 	return m.add(r)
 }
 
-// Find returns the live record of p among digests, or [store.ErrNotFound], and
-// writes nothing.
+// Find returns the live record of p among digests, or [store.ErrNotFound] when
+// there is none or more than one, and writes nothing.
 func (m *MemoryStore) Find(_ context.Context, p token.Purpose, digests []keyring.Digest, now time.Time) (token.Record, error) {
 	if err := refuseNow("find", now); err != nil {
 		return token.Record{}, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	matches := m.live(p, digests, now)
-	if len(matches) == 0 {
+	return theOne(m.live(p, digests, now))
+}
+
+// theOne returns the only one of matches. Two live records of one secret do not
+// say whose it is, so neither is an answer.
+func theOne(matches []token.Record) (token.Record, error) {
+	if len(matches) != 1 {
 		return token.Record{}, store.ErrNotFound
 	}
 	return clone(matches[0]), nil
@@ -139,7 +141,7 @@ func (m *MemoryStore) add(r token.Record) error {
 	return nil
 }
 
-// live returns the live records of p among digests, in the order of digests.
+// live returns the live records of p among digests.
 func (m *MemoryStore) live(p token.Purpose, digests []keyring.Digest, now time.Time) []token.Record {
 	var matches []token.Record
 	for _, d := range digests {

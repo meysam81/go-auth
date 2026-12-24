@@ -44,7 +44,6 @@ type brokenStore struct {
 	between func()
 	gates   *gates          // of an undeclared race, in the subtest that must catch it
 	claimed map[string]bool // what a call of several steps holds against its own kind
-	order   []string        // the digests, oldest first
 }
 
 func (s *brokenStore) Insert(_ context.Context, r token.Record, now time.Time) error {
@@ -408,24 +407,59 @@ func isLive(r *token.Record, p token.Purpose, now time.Time) bool {
 // readWhere is a Consume, or a Find when it does not mark, that takes every
 // record that match accepts.
 func readWhere(match matcher, mark bool) readFunc {
-	return func(s *brokenStore, p token.Purpose, digests []keyring.Digest, now time.Time) (first token.Record, err error) {
-		err = store.ErrNotFound
+	return readPicking(match, mark, theOne)
+}
+
+// readPicking is readWhere with a say in what several matches, in the order of
+// the digests, answer.
+func readPicking(match matcher, mark bool, pick func(matches []token.Record) (token.Record, error)) readFunc {
+	return func(s *brokenStore, p token.Purpose, digests []keyring.Digest, now time.Time) (token.Record, error) {
+		var matches []token.Record
 		s.do(func() {
 			for _, d := range digests {
 				r, ok := s.records[string(d)]
 				if !ok || !match(&r, p, now) {
 					continue
 				}
-				if err != nil {
-					first, err = clone(r), nil
-				}
+				matches = append(matches, r)
 				if mark {
 					s.mark(string(d), now)
 				}
 			}
 		})
-		return first, err
+		return pick(matches)
 	}
+}
+
+// The ways to answer with one of two records, each of which grants a secret to
+// somebody it may not belong to.
+
+func pickFirst(matches []token.Record) (token.Record, error) {
+	return theOne(matches[:min(1, len(matches))])
+}
+
+func pickLast(matches []token.Record) (token.Record, error) {
+	return theOne(matches[max(0, len(matches)-1):])
+}
+
+func sameSubject(matches []token.Record) bool {
+	return len(matches) > 0 && !slices.ContainsFunc(matches, func(r token.Record) bool { return r.Subject != matches[0].Subject })
+}
+
+// pickOfOneSubject refuses two records only when they name two subjects.
+func pickOfOneSubject(matches []token.Record) (token.Record, error) {
+	if sameSubject(matches) {
+		return pickFirst(matches)
+	}
+	return theOne(matches)
+}
+
+// pickAcrossSubjects refuses two records only when they name one subject.
+func pickAcrossSubjects(matches []token.Record) (token.Record, error) {
+	if sameSubject(matches) {
+		return theOne(matches)
+	}
+	return pickFirst(matches)
 }
 
 // notAtZero puts the refusal of a zero now in front of read.
@@ -597,7 +631,7 @@ func consumeInSteps(claims bool, gap func(s *brokenStore, digests []keyring.Dige
 				s.mark(string(matches[i].Digest), now)
 			}
 		})
-		return clone(matches[0]), nil
+		return theOne(matches)
 	})
 }
 
@@ -639,7 +673,7 @@ var consumeTwoKeysInTwoSteps = notAtZero(func(s *brokenStore, p token.Purpose, d
 		s.letIn("Consume", matches[0].Subject)
 		s.do(func() { s.mark(string(matches[1].Digest), now) })
 	}
-	return clone(matches[0]), nil
+	return theOne(matches)
 })
 
 func insertInSteps(s *brokenStore, r token.Record, now time.Time) error {
@@ -817,12 +851,6 @@ func importUnlessHeld(counts func(old, r *token.Record) bool) importFunc {
 // wallClock returns the clock reading of at as if it were in UTC.
 func wallClock(at time.Time) time.Time {
 	return time.Date(at.Year(), at.Month(), at.Day(), at.Hour(), at.Minute(), at.Second(), at.Nanosecond(), time.UTC)
-}
-
-func reversed(_ *brokenStore, digests []keyring.Digest) []keyring.Digest {
-	out := slices.Clone(digests)
-	slices.Reverse(out)
-	return out
 }
 
 func overlaps(a, b string) bool { return strings.HasPrefix(a, b) || strings.HasPrefix(b, a) }

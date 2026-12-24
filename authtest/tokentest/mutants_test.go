@@ -28,6 +28,7 @@ func brokenStores() []broken {
 }
 
 func brokenConsumes() []broken {
+	const twoLive = "ConsumeTwoLiveMatches_GrantsNeither"
 	return []broken{
 		// A token is spent once.
 		{name: "ConsumeNeverMarks", fails: "SecondConsumeIsNotFound", consume: findWhere(isLive)},
@@ -49,7 +50,7 @@ func brokenConsumes() []broken {
 		{name: "ConsumeWritesStaleSubject", fails: "InterleavedConsume/ReplaceInside", seam: "Consume", consume: consumeInSteps(true, letInFor("Replace"), writeStale)},
 		// Declared atomic and not: only real concurrency can catch these.
 		{name: "ConsumeRacesUndeclared", fails: "ConcurrentConsume_OneWinner", undeclared: true, consume: consumeInSteps(false, meetOnDigest, writesNothingElse)},
-		{name: "ConsumeTwoKeysRacesUndeclared", fails: "ConcurrentConsume_TwoKeysOneWinner", undeclared: true, consume: consumeTwoKeysInTwoSteps},
+		{name: "ConsumeTwoKeysRacesUndeclared", fails: "ConcurrentConsume_TwoKeysNoWinner", undeclared: true, consume: consumeTwoKeysInTwoSteps},
 		{name: "ConsumeRacesInvalidateUndeclared", fails: "ConcurrentConsumeAndInvalidate", undeclared: true, other: "Invalidate", consume: consumeInSteps(true, letInFor("Invalidate"), writesNothingElse)},
 		{name: "ConsumeWritesStaleSubjectUndeclared", fails: "ConcurrentConsumeAndReplace", undeclared: true, other: "Replace", consume: consumeInSteps(true, letInFor("Replace"), writeStale)},
 
@@ -100,8 +101,15 @@ func brokenConsumes() []broken {
 		{name: "ConsumeExpiredMarks", fails: "RefusedConsumeWritesNothing", consume: marksRefused(func(r *token.Record, now time.Time) bool { return !r.ExpiresAt.After(now) })},
 		{name: "ConsumeOtherPurposeMarks", fails: "RefusedConsumeWritesNothing", consume: marksRefused(func(r *token.Record, now time.Time) bool { return r.ExpiresAt.After(now) })},
 
-		// One secret under two keys.
-		{name: "ConsumeMarksFirstMatchOnly", fails: "ConsumeTwoKeys_SpendsBoth", consume: func(s *brokenStore, p token.Purpose, digests []keyring.Digest, now time.Time) (token.Record, error) {
+		// One secret with two live records, whose owner nobody can tell.
+		{name: "ConsumePicksFirstMatch", fails: twoLive, consume: notAtZero(readPicking(isLive, true, pickFirst))},
+		{name: "ConsumePicksLastMatch", fails: twoLive, consume: notAtZero(readPicking(isLive, true, pickLast))},
+		{name: "ConsumePicksOfOneSubject", fails: twoLive, consume: notAtZero(readPicking(isLive, true, pickOfOneSubject))},
+		{name: "ConsumePicksAcrossSubjects", fails: twoLive, consume: notAtZero(readPicking(isLive, true, pickAcrossSubjects))},
+		{name: "ConsumeRefusesTwoAndSpendsNeither", fails: twoLive, consume: refusesTwo(func([]token.Record) []token.Record { return nil })},
+		{name: "ConsumeRefusesTwoAndSpendsFirst", fails: twoLive, consume: refusesTwo(func(matches []token.Record) []token.Record { return matches[:1] })},
+		{name: "ConsumeRefusesTwoAndSpendsLast", fails: twoLive, consume: refusesTwo(func(matches []token.Record) []token.Record { return matches[1:] })},
+		{name: "ConsumeMarksFirstMatchOnly", fails: twoLive, consume: func(s *brokenStore, p token.Purpose, digests []keyring.Digest, now time.Time) (token.Record, error) {
 			for _, d := range digests {
 				if r, err := s.rightConsume(p, []keyring.Digest{d}, now); !errors.Is(err, store.ErrNotFound) {
 					return r, err
@@ -122,23 +130,44 @@ func brokenConsumes() []broken {
 		{name: "ConsumeLooksOnlyForTwoDigests", fails: "ConsumeMatchesAnyDigest", consume: onLookup((*brokenStore).rightConsume, func(_ *brokenStore, digests []keyring.Digest) []keyring.Digest { return digests[:min(2, len(digests))] })},
 		{name: "ConsumeUsedHidesLive", fails: "ConsumeMatchesAnyDigest", consume: hiddenBy((*brokenStore).rightConsume, wasUsed)},
 		{name: "ConsumeExpiredHidesLive", fails: "ConsumeMatchesAnyDigest", consume: hiddenBy((*brokenStore).rightConsume, hasExpired)},
-		{name: "ConsumeAnswersLastDigest", fails: "ConsumeAnswersFirstDigest", consume: onLookup((*brokenStore).rightConsume, reversed)},
-		{
-			name: "ConsumeAnswersOldest", fails: "ConsumeAnswersFirstDigest",
-			insert: func(s *brokenStore, r token.Record, now time.Time) error {
-				s.do(func() { s.order = append(s.order, string(r.Digest)) })
-				return s.rightInsert(r, now)
-			},
-			consume: onLookup((*brokenStore).rightConsume, func(s *brokenStore, digests []keyring.Digest) []keyring.Digest {
-				out := slices.Clone(digests)
-				s.do(func() {
-					slices.SortStableFunc(out, func(a, b keyring.Digest) int {
-						return slices.Index(s.order, string(a)) - slices.Index(s.order, string(b))
-					})
-				})
-				return out
-			}),
-		},
+		{name: "ConsumeCountsDeadMatches", fails: "ConsumeMatchesAnyDigest", consume: countsDead((*brokenStore).rightConsume)},
+	}
+}
+
+// refusesTwo is a Consume that refuses two live matches and spends those that
+// spends returns of them.
+func refusesTwo(spends func(matches []token.Record) []token.Record) readFunc {
+	return notAtZero(func(s *brokenStore, p token.Purpose, digests []keyring.Digest, now time.Time) (token.Record, error) {
+		var matches []token.Record
+		s.do(func() {
+			matches = s.live(p, digests, now)
+			marked := matches
+			if len(matches) > 1 {
+				marked = spends(matches)
+			}
+			for i := range marked {
+				s.mark(string(marked[i].Digest), now)
+			}
+		})
+		return theOne(matches)
+	})
+}
+
+// countsDead refuses a live record when another one is held, dead or not.
+func countsDead(read readFunc) readFunc {
+	return func(s *brokenStore, p token.Purpose, digests []keyring.Digest, now time.Time) (token.Record, error) {
+		held := 0
+		s.do(func() {
+			for _, d := range digests {
+				if s.held(d) {
+					held++
+				}
+			}
+		})
+		if held > 1 {
+			return token.Record{}, store.ErrNotFound
+		}
+		return read(s, p, digests, now)
 	}
 }
 
@@ -445,6 +474,7 @@ func brokenRefusals() []broken {
 }
 
 func brokenFinds() []broken {
+	const twoLive = "FindTwoLiveMatches_GrantsNeither"
 	return []broken{
 		{name: "FindSpends", fails: "FindNeverSpends", find: (*brokenStore).rightConsume},
 		{name: "FindFirstDigestOnly", fails: "FindMatchesAnyDigest", find: onLookup((*brokenStore).rightFind, func(_ *brokenStore, digests []keyring.Digest) []keyring.Digest { return digests[:1] })},
@@ -454,6 +484,18 @@ func brokenFinds() []broken {
 		})},
 		{name: "FindUsedHidesLive", fails: "FindMatchesAnyDigest", find: hiddenBy((*brokenStore).rightFind, wasUsed)},
 		{name: "FindExpiredHidesLive", fails: "FindMatchesAnyDigest", find: hiddenBy((*brokenStore).rightFind, hasExpired)},
+		{name: "FindCountsDeadMatches", fails: "FindMatchesAnyDigest", find: countsDead((*brokenStore).rightFind)},
+		{name: "FindPicksFirstMatch", fails: twoLive, find: notAtZero(readPicking(isLive, false, pickFirst))},
+		{name: "FindPicksLastMatch", fails: twoLive, find: notAtZero(readPicking(isLive, false, pickLast))},
+		{name: "FindPicksOfOneSubject", fails: twoLive, find: notAtZero(readPicking(isLive, false, pickOfOneSubject))},
+		{name: "FindPicksAcrossSubjects", fails: twoLive, find: notAtZero(readPicking(isLive, false, pickAcrossSubjects))},
+		{name: "FindRefusedSpends", fails: twoLive, find: func(s *brokenStore, p token.Purpose, digests []keyring.Digest, now time.Time) (token.Record, error) {
+			r, err := s.rightFind(p, digests, now)
+			if errors.Is(err, store.ErrNotFound) {
+				return s.rightConsume(p, digests, now)
+			}
+			return r, err
+		}},
 		{name: "FindRefusesLaterIssued", fails: "InstantsDecideNotTheWallClock", find: findWhere(issuedByNow)},
 		{name: "FindReturnsUsed", fails: "FindRefusals", find: findWhere(func(r *token.Record, p token.Purpose, now time.Time) bool {
 			return r.Purpose == p && r.ExpiresAt.After(now)
@@ -566,6 +608,7 @@ func TestMutants_WithoutAFaultPass(t *testing.T) {
 		consume: onLookup(marksRefused(func(*token.Record, time.Time) bool { return false }), same),
 		find:    onLookup((*brokenStore).rightFind, same),
 	}
+	spends := broken{consume: refusesTwo(func(matches []token.Record) []token.Record { return matches })}
 	for _, b := range []broken{
 		{name: "Nothing"},
 		{name: "Locks", locks: &lockFaults{}},
@@ -577,6 +620,7 @@ func TestMutants_WithoutAFaultPass(t *testing.T) {
 		named("Reads", "", reads),
 		named("Writes", "", writes),
 		named("LookUps", "", lookups),
+		named("Spends", "", spends),
 	} {
 		t.Run(b.name, func(t *testing.T) {
 			t.Parallel()

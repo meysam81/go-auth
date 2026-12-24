@@ -41,7 +41,8 @@ type Record struct {
 // record's subject, and holds it until that transaction ends. On a store bound
 // to the caller's transaction the method is a savepoint inside it: a method
 // that fails leaves nothing of its own behind, and the lock is held to the
-// caller's commit.
+// caller's commit. A Consume that marked more than one record answers
+// store.ErrNotFound and has not failed: its marks stay.
 //
 // The lock is a write of one row per subject, the first statement of the method:
 //
@@ -64,7 +65,12 @@ type Record struct {
 //     row write fails it instead.
 //   - Consume takes it before it touches the token row. A transaction that
 //     spends a token and then invalidates the others would otherwise deadlock
-//     against a Replace, which holds the lock and wants the row.
+//     against a Replace, which holds the lock and wants the row. A record that
+//     an Import commits between the lock and the UPDATE is spent without the lock
+//     of its subject, and a transaction that then writes for that subject can
+//     still deadlock (measured on PostgreSQL 17.12, error 40P01). The database
+//     ends one of the two: an infrastructure error that grants nothing, and the
+//     caller may repeat it.
 //   - It is per subject and not per purpose, so a transaction that invalidates
 //     several purposes of one subject takes one lock. One that handles several
 //     subjects can still deadlock with another; the database ends one of them,
@@ -99,18 +105,23 @@ type Store interface {
 	// refuse a held digest before anything is written.
 	Replace(ctx context.Context, r Record, now time.Time) error
 
-	// Consume marks used every live record of p among digests and returns one:
-	// the match whose digest comes first in digests. Of any number of concurrent
-	// callers exactly one gets a record. A missing, a used and an expired record
-	// and one of another purpose are all store.ErrNotFound, and none of them is
-	// written to. The UsedAt of the returned record is zero or now. The SQL shape,
-	// after the lock:
+	// Consume marks used every live record of p among digests and returns the only
+	// one. Of any number of concurrent callers exactly one gets a record. A
+	// missing, a used and an expired record and one of another purpose are all
+	// store.ErrNotFound, and none of them is written to. The UsedAt of the returned
+	// record is zero or now.
+	//
+	// More than one live record is one secret held twice, perhaps for two subjects,
+	// and nothing says whose it is. That is store.ErrNotFound too, for every caller,
+	// and the marks stay: a record left live would be granted once the others are
+	// gone. The SQL shape, after the lock, where more than one row is
+	// store.ErrNotFound and the method still commits:
 	//   UPDATE <tokens> SET used_at = :now
 	//   WHERE digest IN (...) AND purpose = :purpose
 	//     AND used_at IS NULL AND expires_at > :now
 	//   RETURNING ...
 	// It must not be a SELECT followed by an UPDATE. As a script: for each digest
-	// check purpose, unused and unexpired, then mark.
+	// check purpose, unused and unexpired, then mark; more than one is not found.
 	Consume(ctx context.Context, p Purpose, digests []keyring.Digest, now time.Time) (Record, error)
 
 	// Invalidate marks every unused record of (p, subject) used, expired ones
@@ -134,8 +145,9 @@ type Importer interface {
 // Finder is the capability [Manager.Check] needs: reading a live record without
 // spending it.
 type Finder interface {
-	// Find returns the one live record of p among digests, else
-	// store.ErrNotFound. It writes nothing. The SQL shape:
+	// Find returns the only live record of p among digests, else
+	// store.ErrNotFound, also when there is more than one. It writes nothing. The
+	// SQL shape, without a LIMIT that would hide a second row:
 	//   SELECT ... FROM <tokens>
 	//   WHERE digest IN (...) AND purpose = :purpose
 	//     AND used_at IS NULL AND expires_at > :now

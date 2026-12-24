@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/token"
@@ -92,6 +93,56 @@ func TestImport_SpentSecretNeverRevives(t *testing.T) {
 			wantAlreadyMoved(t, "a spent secret, with "+name, second.Import(t.Context(), st, again, at))
 			g, err := second.Consume(t.Context(), st, req.Token, at)
 			wantRefused(t, "a spent secret, with "+name, g, err)
+		}
+	}
+}
+
+// The attack: a faulty move takes one secret in for two accounts at once, from two
+// instances with another active key, and its holder is let into the one that the
+// store finds first (confused deputy, CWE-441). Two rows cannot say whose it is,
+// so it is nobody's, also once a key is gone and one row is all there is to see.
+func TestImport_OneSecretForTwoSubjectsGrantsNothing(t *testing.T) {
+	t.Parallel()
+	k1, k2 := keyOf(t, "k1"), keyOf(t, "k2")
+	one, other := bare(t, k1, k2), bare(t, k2, k1)
+	for name, edit := range map[string]func(*token.ImportRequest){
+		"two subjects":                 func(r *token.ImportRequest) { r.Subject = "account-2" },
+		"one subject and two bindings": func(r *token.ImportRequest) { r.Binding = []byte("another address") },
+	} {
+		for _, first := range verifiers {
+			st, apart := newSpy(), newSpy()
+			req := importRequest(hex.EncodeToString(random(t, 32)))
+			if err := one.Import(t.Context(), st, req, now); err != nil {
+				t.Fatal(err)
+			}
+			again := req
+			edit(&again)
+			// Neither move sees the row of the other.
+			if err := other.Import(t.Context(), apart, again, now); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.MemoryStore.Insert(t.Context(), apart.made()[0].record, now); err != nil {
+				t.Fatal(err)
+			}
+			log := &spyLog{}
+			for _, ring := range [][]keyring.Key{{k1, k2}, {k2, k1}} {
+				cfg := config(t)
+				cfg.Prefix, cfg.Audit, cfg.Ring = "", log, ringOf(t, ring...)
+				g, err := first.call(t.Context(), newManager(t, cfg), st, req.Token, now)
+				wantRefused(t, name+": "+first.name, g, err)
+			}
+			want := audit.TokenRefused{Purpose: "reset", Reason: audit.ReasonUnknown}
+			if got := log.logged(); len(got) != 2 || got[0] != want || got[1] != want {
+				t.Errorf("%s: %s logged %+v, want %+v for each call and nothing else", name, first.name, got, want)
+			}
+			g, err := one.Consume(t.Context(), st, req.Token, now)
+			wantRefused(t, name+": Consume after "+first.name, g, err)
+			for _, key := range []keyring.Key{k1, k2} {
+				for _, v := range verifiers {
+					g, err := v.call(t.Context(), bare(t, key), st, req.Token, now)
+					wantRefused(t, name+": "+v.name+" with one key left, after the refusal", g, err)
+				}
+			}
 		}
 	}
 }

@@ -220,10 +220,14 @@ func (s *unitStore) Consume(ctx context.Context, p token.Purpose, digests []keyr
 		}
 	}
 	slices.Sort(keys)
-	err = s.write(ctx, "Consume", keys, nil, func(m *MemoryStore) (err error) {
-		r, err = m.Consume(ctx, p, digests, now)
-		return err
+	var answer error // no failure: the marks of a refused secret stay
+	err = s.write(ctx, "Consume", keys, nil, func(m *MemoryStore) error {
+		r, answer = m.Consume(ctx, p, digests, now)
+		return nil
 	})
+	if err == nil {
+		err = answer
+	}
 	return r, err
 }
 

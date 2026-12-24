@@ -56,14 +56,20 @@ func concurrentConsume(t *testing.T, s *probe) {
 	s.spent(t, "after the race", r)
 }
 
-// The attack of concurrentConsume on a secret that is stored under two keys: a
-// Consume that marks one record after the other hands out both.
+// The attack of concurrentConsume on a secret that is stored under two keys, which
+// nobody may have: a Consume that marks one record after the other lets the next
+// caller see a single one, and grants it.
 func concurrentConsumeTwoKeys(t *testing.T, s *probe) {
 	first, _, digests := s.twoKeys(t)
-	mutant.Concurrent(t, "Consume of one secret under two keys", raceCallers, store.ErrNotFound, func(int) error {
-		_, err := s.store.Consume(s.ctx, first.Purpose, digests, s.now)
-		return err
-	})
+	errs := make([]error, raceCallers)
+	calls := make([]func(), raceCallers)
+	for i := range calls {
+		calls[i] = func() { _, errs[i] = s.store.Consume(s.ctx, first.Purpose, digests, s.now) }
+	}
+	together(calls...)
+	for _, err := range errs {
+		requireAlone(t, "a concurrent Consume of one secret under two keys", err, store.ErrNotFound)
+	}
 	s.consumeNotFound(t, "after the race", first.Purpose, digests, s.now)
 }
 
@@ -352,7 +358,9 @@ func consumeInsideConsumeTwoKeys(t *testing.T, s *probe, race func(first, second
 		_, err := s.store.Consume(s.ctx, first.Purpose, digests, s.now)
 		return err
 	})
-	mutant.OneWinner(t, "Consume inside a Consume of one secret under two keys", errs, store.ErrNotFound)
+	for _, err := range errs {
+		requireAlone(t, "Consume inside a Consume of one secret under two keys", err, store.ErrNotFound)
+	}
 	s.consumeNotFound(t, "that secret again", first.Purpose, digests, s.now)
 }
 
