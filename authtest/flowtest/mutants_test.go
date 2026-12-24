@@ -308,7 +308,9 @@ func brokenStores() []broken {
 			}
 			return s.rightTake(id, kind, now)
 		}},
-		{name: "TakeMatchesKindPrefix", fails: "OtherKindLeavesFlowUsable", take: takeKindWhere(strings.HasPrefix)},
+		{name: "TakeMatchesKindPrefix", fails: "OtherKindLeavesFlowUsable", take: takeKindWhere(func(held, asked string) bool {
+			return asked != "" && strings.HasPrefix(held, asked)
+		})},
 		{name: "TakeMatchesLongerKind", fails: "OtherKindLeavesFlowUsable", take: takeKindWhere(func(held, asked string) bool {
 			return asked != held+" " && strings.HasPrefix(asked, held)
 		})},
@@ -446,6 +448,17 @@ func brokenStores() []broken {
 			}
 			s.mu.Unlock()
 			return s.rightTake(id, kind, now)
+		}},
+		{name: "TakeAnswersPrefixUnspent", fails: "UnknownIsNotFound", take: func(s *brokenStore, id, kind string, now time.Time) (store.Flow, error) {
+			f, err := s.rightTake(id, kind, now)
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			for held, e := range s.flows {
+				if held != id && strings.HasPrefix(held, id) {
+					return e.flow, nil // and leaves it there
+				}
+			}
+			return f, err
 		}},
 
 		// What Put refuses, and how ids compare.
