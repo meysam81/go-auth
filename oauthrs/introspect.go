@@ -15,29 +15,26 @@ import (
 	"github.com/meysam81/go-auth/v2/internal/outbound"
 )
 
-const (
-	maxIntrospectionBytes = 64 << 10
-	maxCacheTTL           = time.Minute
-	defaultCacheSize      = 10_000
-	maxCacheSize          = 1 << 20
-)
+const maxIntrospectionBytes = 64 << 10
 
-// IntrospectorConfig configures token verification at an RFC 7662 endpoint.
-type IntrospectorConfig struct {
-	Endpoint   string           // absolute http(s) URL of the introspection endpoint
-	Issuer     string           // the iss every token must carry, compared exactly
-	HTTPClient *http.Client     // required, with a Timeout; never follows a redirect
-	CacheTTL   time.Duration    // 0 = no cache; at most 60 s; capped at each token's exp
-	CacheSize  int              // cached tokens; 0 = 10,000; at most 1,048,576
-	Now        func() time.Time // nil = time.Now
-}
+// errNoClock refuses the zero time: every expiry lies after it, so nothing
+// would ever expire, cached answers included.
+var errNoClock = errors.New("oauthrs: Now returned the zero time")
 
 // Introspector verifies bearer tokens at an introspection endpoint.
 type Introspector struct {
 	endpoint, issuer string
 	client           *http.Client
+	audience         AudienceRule
+	auth             IntrospectionAuth
+	tokenUse         TokenUseRule
+	clientTokens     ClientTokenRule
+	leeway           time.Duration // 0 for NoLeeway
 	now              func() time.Time
-	cache            *cache // nil without a CacheTTL
+	cacheTTL         time.Duration
+	refusalCacheTTL  time.Duration
+	verified         *cache // nil without a CacheTTL
+	refused          *cache // nil under NoRefusalCache
 	flight           flight
 }
 
@@ -47,11 +44,12 @@ type Token struct {
 	Subject   string
 	ClientID  string
 	Issuer    string
-	TokenUse  string // "access_token" on every Token Verify returns
+	TokenUse  string // "access_token", or "" under TokenUseNotReported when the answer has none
 	Scopes    []string
 	Audience  []string
 	ExpiresAt time.Time
-	IssuedAt  time.Time
+	IssuedAt  time.Time // zero when the answer has none
+	NotBefore time.Time // zero when the answer has none
 	Ext       json.RawMessage
 }
 
@@ -65,138 +63,89 @@ func (t Token) HasScopes(required ...string) bool {
 	return true
 }
 
-// NewIntrospector validates cfg.
-func NewIntrospector(cfg IntrospectorConfig) (*Introspector, error) {
-	if _, err := outbound.ParseURL(cfg.Endpoint); err != nil {
-		return nil, fmt.Errorf("oauthrs: Endpoint: %w", err)
-	}
-	client, err := outbound.Client(cfg.HTTPClient)
-	if err != nil {
-		return nil, fmt.Errorf("oauthrs: %w", err)
-	}
-	switch {
-	case cfg.Issuer == "":
-		return nil, errors.New("oauthrs: Issuer is required")
-	case cfg.CacheTTL < 0 || cfg.CacheTTL > maxCacheTTL:
-		return nil, fmt.Errorf("oauthrs: CacheTTL %s outside 0 to %s", cfg.CacheTTL, maxCacheTTL)
-	case cfg.CacheSize < 0 || cfg.CacheSize > maxCacheSize:
-		return nil, fmt.Errorf("oauthrs: CacheSize %d outside 0 to %d", cfg.CacheSize, maxCacheSize)
-	}
-	in := &Introspector{
-		endpoint: cfg.Endpoint, issuer: cfg.Issuer, client: client, now: cfg.Now,
-	}
-	if in.now == nil {
-		in.now = time.Now
-	}
-	if cfg.CacheTTL > 0 {
-		size := cfg.CacheSize
-		if size == 0 {
-			size = defaultCacheSize
-		}
-		in.cache = newCache(cfg.CacheTTL, size)
-	}
-	return in, nil
-}
-
-// Verify asks the endpoint about token and returns it only when it is an
-// active access token from the issuer with a subject, a client and a future
-// expiry. Every refusal matches ErrInvalidToken; any other error is an
-// infrastructure failure. With a CacheTTL, a verified token is answered from
-// memory until min(CacheTTL, exp); a refusal or a failure is never cached.
-// Concurrent calls for one token share one request.
+// Verify asks the endpoint about token and returns it only when it is active
+// and meets every rule of the config; the package documentation lists them in
+// order. Every refusal matches ErrInvalidToken. Any other error is an
+// infrastructure failure, among them all MaxConcurrent requests being in use:
+// Verify then fails at once and never queues.
+//
+// With a CacheTTL a verified token is answered from memory until the earlier
+// of CacheTTL and its exp, and with a RefusalCacheTTL a refusal is, unless the
+// token is only not valid yet; both count from the moment the request started.
+// A failure is never cached. Concurrent calls for one token share one request.
 func (in *Introspector) Verify(ctx context.Context, token string) (Token, error) {
+	if in == nil || in.client == nil {
+		return Token{}, errors.New("oauthrs: the Introspector was not built by NewIntrospector")
+	}
 	if !validToken(token) {
 		return Token{}, fail("token is not a b64token of at most 4096 bytes")
 	}
-	k := sha256.Sum256([]byte(token))
-	if in.cache != nil {
-		if t, ok := in.cache.get(k, in.now()); ok {
-			return t, nil
-		}
+	k, now := sha256.Sum256([]byte(token)), in.now()
+	if now.IsZero() {
+		return Token{}, errNoClock
 	}
-	return in.flight.do(ctx, k, func(ctx context.Context) (Token, error) {
-		t, err := in.introspect(ctx, token)
-		if err == nil && in.cache != nil {
-			in.cache.put(k, t, in.now())
+	if v, ok := in.verified.get(k, now); ok {
+		return v.tok, nil
+	}
+	if v, ok := in.refused.get(k, now); ok {
+		return Token{}, v.err
+	}
+	return in.flight.do(ctx, k, func(ctx context.Context) verdict {
+		start := in.now()
+		ir, err := in.fetch(ctx, token)
+		if err != nil {
+			return verdict{err: err}
 		}
-		return t, err
+		answered := in.now()
+		if answered.IsZero() {
+			return verdict{err: errNoClock}
+		}
+		v := in.judge(ir, answered)
+		in.remember(k, v, start)
+		return v
 	})
 }
 
-type introspection struct {
-	Active   bool            `json:"active"`
-	TokenUse string          `json:"token_use"`
-	ClientID string          `json:"client_id"`
-	Subject  string          `json:"sub"`
-	Issuer   string          `json:"iss"`
-	Scope    string          `json:"scope"`
-	Audience audience        `json:"aud"`
-	Exp      int64           `json:"exp"`
-	Iat      int64           `json:"iat"`
-	Ext      json.RawMessage `json:"ext"`
+// remember caches v if it may be cached, counting from start, the time just
+// before the request: the server answered at some later moment, so the TTL is a
+// true bound on how old an answer can be.
+func (in *Introspector) remember(k key, v verdict, start time.Time) {
+	switch {
+	case !v.keep:
+	case v.err != nil:
+		in.refused.put(k, v, start.Add(in.refusalCacheTTL))
+	default:
+		expires := start.Add(in.cacheTTL)
+		if v.tok.ExpiresAt.Before(expires) {
+			expires = v.tok.ExpiresAt
+		}
+		in.verified.put(k, v, expires)
+	}
 }
 
-// audience is the aud member: one string or an array of them.
-type audience []string
-
-func (a *audience) UnmarshalJSON(b []byte) error {
-	if string(b) == "null" {
-		return nil
-	}
-	var one string
-	if json.Unmarshal(b, &one) == nil {
-		*a = audience{one}
-		return nil
-	}
-	var many []string
-	if err := json.Unmarshal(b, &many); err != nil {
-		return fmt.Errorf("aud: %w", err)
-	}
-	*a = many
-	return nil
-}
-
-func (in *Introspector) introspect(ctx context.Context, token string) (Token, error) {
+// fetch asks the endpoint about token. Its error is always an infrastructure
+// failure.
+func (in *Introspector) fetch(ctx context.Context, token string) (*introspection, error) {
 	form := url.Values{"token": {token}}.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, in.endpoint, strings.NewReader(form))
 	if err != nil {
-		return Token{}, fmt.Errorf("oauthrs: introspection request: %w", err)
+		return nil, fmt.Errorf("oauthrs: introspection request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
+	if h := in.auth.header(); h != "" {
+		req.Header.Set("Authorization", h)
+	}
 	resp, err := outbound.Do(in.client, req, maxIntrospectionBytes)
 	if err != nil {
-		return Token{}, fmt.Errorf("oauthrs: introspection: %w", err)
+		return nil, fmt.Errorf("oauthrs: introspection: %w", err)
 	}
 	if resp.Status != http.StatusOK {
-		return Token{}, fmt.Errorf("oauthrs: introspection: status %d", resp.Status)
+		return nil, fmt.Errorf("oauthrs: introspection: status %d", resp.Status)
 	}
 	var ir introspection
 	if err := json.Unmarshal(resp.Body, &ir); err != nil {
-		return Token{}, fmt.Errorf("oauthrs: introspection answer: %w", err)
+		return nil, fmt.Errorf("oauthrs: introspection answer: %w", err)
 	}
-	switch {
-	case !ir.Active:
-		return Token{}, fail("token is not active")
-	case ir.TokenUse != "access_token":
-		return Token{}, fail("token_use is not access_token")
-	case ir.Issuer != in.issuer:
-		return Token{}, fail("issuer differs")
-	case ir.Subject == "" || ir.ClientID == "":
-		return Token{}, fail("no subject or no client_id")
-	case ir.Exp == 0 || !in.now().Before(time.Unix(ir.Exp, 0)):
-		return Token{}, fail("no exp, or expired")
-	}
-	if string(ir.Ext) == "null" {
-		ir.Ext = nil
-	}
-	var issuedAt time.Time
-	if ir.Iat != 0 {
-		issuedAt = time.Unix(ir.Iat, 0)
-	}
-	return Token{
-		Subject: ir.Subject, ClientID: ir.ClientID, Issuer: ir.Issuer, TokenUse: ir.TokenUse,
-		Scopes: strings.Fields(ir.Scope), Audience: ir.Audience,
-		ExpiresAt: time.Unix(ir.Exp, 0), IssuedAt: issuedAt, Ext: ir.Ext,
-	}, nil
+	return &ir, nil
 }

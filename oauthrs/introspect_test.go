@@ -21,16 +21,19 @@ var t0 = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
 // answerJSON is an introspection response as Hydra writes it.
 type answerJSON struct {
-	Active   any             `json:"active"`
-	TokenUse string          `json:"token_use,omitempty"`
-	ClientID string          `json:"client_id,omitempty"`
-	Subject  string          `json:"sub,omitempty"`
-	Issuer   string          `json:"iss,omitempty"`
-	Exp      int64           `json:"exp,omitempty"`
-	Iat      int64           `json:"iat,omitempty"`
-	Scope    string          `json:"scope,omitempty"`
-	Aud      json.RawMessage `json:"aud,omitempty"`
-	Ext      json.RawMessage `json:"ext,omitempty"`
+	Active    any             `json:"active"`
+	TokenUse  string          `json:"token_use,omitempty"`
+	ClientID  string          `json:"client_id,omitempty"`
+	Subject   string          `json:"sub,omitempty"`
+	Issuer    string          `json:"iss,omitempty"`
+	Exp       int64           `json:"exp,omitempty"`
+	Iat       int64           `json:"iat,omitempty"`
+	Nbf       int64           `json:"nbf,omitempty"`
+	TokenType string          `json:"token_type,omitempty"`
+	Cnf       json.RawMessage `json:"cnf,omitempty"`
+	Scope     string          `json:"scope,omitempty"`
+	Aud       json.RawMessage `json:"aud,omitempty"`
+	Ext       json.RawMessage `json:"ext,omitempty"`
 }
 
 // answer is an access token valid for an hour after t0; edit tweaks it.
@@ -74,10 +77,10 @@ func respond(status int, body string) http.HandlerFunc {
 
 func introspector(t *testing.T, endpoint string, edit func(*oauthrs.IntrospectorConfig)) *oauthrs.Introspector {
 	t.Helper()
-	cfg := oauthrs.IntrospectorConfig{
-		Endpoint: endpoint, Issuer: issuer, HTTPClient: &http.Client{Timeout: 5 * time.Second},
-		Now: func() time.Time { return t0 },
-	}
+	tr := &http.Transport{}
+	t.Cleanup(tr.CloseIdleConnections)
+	cfg := validConfig(endpoint)
+	cfg.HTTPClient.Transport = tr
 	if edit != nil {
 		edit(&cfg)
 	}
@@ -141,10 +144,10 @@ func TestIntrospector_AudienceStringOrArray(t *testing.T) {
 	}
 }
 
-// F-02 and RFC 7662 section 2.2: only an active access token from the issuer
-// passes. Hydra answers a refresh token active:true with token_use
-// refresh_token, so a refresh token presented as a bearer must be refused
-// here, not by each caller. With the cache on, a refusal is never cached.
+// RFC 7662 section 2.2: only an active access token from the issuer passes.
+// Hydra answers a refresh token active:true with token_use refresh_token, so a
+// refresh token presented as a bearer must be refused here, not by each caller.
+// Under NoRefusalCache every refusal is asked again.
 func TestIntrospector_RefusesWhatIsNotAnActiveAccessToken(t *testing.T) {
 	t.Parallel()
 	tests := map[string]string{
@@ -205,8 +208,10 @@ func TestIntrospector_InfrastructureFailuresMatchNoSentinel(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			endpoint, _ := hydra(t, h)
+			tr := &http.Transport{}
+			t.Cleanup(tr.CloseIdleConnections)
 			in := introspector(t, endpoint, func(c *oauthrs.IntrospectorConfig) {
-				c.HTTPClient = &http.Client{Timeout: 200 * time.Millisecond}
+				c.HTTPClient = &http.Client{Timeout: 200 * time.Millisecond, Transport: tr}
 			})
 			_, err := in.Verify(t.Context(), "tok")
 			if err == nil || errors.Is(err, oauthrs.ErrInvalidToken) || strings.Contains(err.Error(), "tok") {
@@ -246,11 +251,11 @@ func TestNewIntrospector_Refuses(t *testing.T) {
 		"negative cache size":  func(c *oauthrs.IntrospectorConfig) { c.CacheTTL, c.CacheSize = time.Second, -1 },
 		"cache size too large": func(c *oauthrs.IntrospectorConfig) { c.CacheTTL, c.CacheSize = time.Second, 1<<20+1 },
 	}
+	if _, err := build(nil); err != nil {
+		t.Fatalf("the unedited config is refused: %v", err)
+	}
 	for name, edit := range tests {
-		cfg := oauthrs.IntrospectorConfig{Endpoint: "http://hydra:4445/admin/oauth2/introspect", Issuer: issuer,
-			HTTPClient: &http.Client{Timeout: time.Second}}
-		edit(&cfg)
-		if _, err := oauthrs.NewIntrospector(cfg); err == nil {
+		if _, err := build(edit); err == nil {
 			t.Errorf("%s: NewIntrospector accepted it", name)
 		}
 	}

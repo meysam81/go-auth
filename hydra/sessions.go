@@ -21,7 +21,10 @@ type RevokeConsent struct {
 	All              bool
 }
 
-// RevokeConsentSessions revokes the consent sessions r selects.
+// RevokeConsentSessions revokes the consent sessions r selects. Hydra does not
+// say whether r matched one: nil means that it holds no matching grant now. A
+// grant begins when the browser follows the accept's redirect; the package
+// comment says how to cover an accept made just before.
 func (c *Client) RevokeConsentSessions(ctx context.Context, r RevokeConsent) error {
 	q := url.Values{}
 	switch {
@@ -37,8 +40,7 @@ func (c *Client) RevokeConsentSessions(ctx context.Context, r RevokeConsent) err
 	default:
 		return errors.New("hydra: RevokeConsent needs ConsentRequestID alone, or Subject with exactly one of Client and All")
 	}
-	_, err := c.do(ctx, http.MethodDelete, "/admin/oauth2/auth/sessions/consent", q, nil, nil)
-	return err
+	return c.remove(ctx, "/admin/oauth2/auth/sessions/consent", q)
 }
 
 // RevokeLogin selects login sessions to end: every one of Subject, or the
@@ -48,7 +50,10 @@ type RevokeLogin struct {
 	SessionID string
 }
 
-// RevokeLoginSessions ends the login sessions r selects.
+// RevokeLoginSessions ends the login sessions r selects. Hydra does not say
+// whether r matched one: nil means that it holds no matching session now. A
+// session begins when the browser follows the accept's redirect; the package
+// comment says how to cover an accept made just before.
 func (c *Client) RevokeLoginSessions(ctx context.Context, r RevokeLogin) error {
 	q := url.Values{}
 	switch {
@@ -59,8 +64,7 @@ func (c *Client) RevokeLoginSessions(ctx context.Context, r RevokeLogin) error {
 	default:
 		return errors.New("hydra: RevokeLogin needs exactly one of Subject and SessionID")
 	}
-	_, err := c.do(ctx, http.MethodDelete, "/admin/oauth2/auth/sessions/login", q, nil, nil)
-	return err
+	return c.remove(ctx, "/admin/oauth2/auth/sessions/login", q)
 }
 
 // ClientPage is one page of registered clients; NextPageToken is empty on
@@ -70,7 +74,12 @@ type ClientPage struct {
 	NextPageToken string
 }
 
-// ListClients returns the page pageToken names; pass "" for the first.
+// errRepeatedPage never quotes the token.
+var errRepeatedPage = errors.New("hydra: the next-page link names a page already read")
+
+// ListClients returns the page pageToken names; pass "" for the first. A page
+// that names itself as the next one is an error; a longer cycle is not seen
+// here, so a caller that follows NextPageToken bounds its own loop.
 func (c *Client) ListClients(ctx context.Context, pageToken string) (ClientPage, error) {
 	var q url.Values
 	if pageToken != "" {
@@ -83,6 +92,9 @@ func (c *Client) ListClients(ctx context.Context, pageToken string) (ClientPage,
 	}
 	if page.NextPageToken, err = nextLinkToken(h); err != nil {
 		return ClientPage{}, err
+	}
+	if page.NextPageToken != "" && page.NextPageToken == pageToken {
+		return ClientPage{}, errRepeatedPage
 	}
 	return page, nil
 }
@@ -162,14 +174,16 @@ type grantedConsentClient struct {
 
 // ListConsentSessions returns every consent subject granted, following the
 // admin API's next-page links. A list it cannot read to the end (a link
-// without a page token, or more than 50 pages) is an error, never a
-// truncated answer: a sweep that revokes from it must not miss a grant.
+// without a page token or to a page already read, or more than 50 pages) is an
+// error, never a truncated answer: a sweep that revokes from it must not miss
+// a grant. A consent is listed once the browser has followed its redirect.
 func (c *Client) ListConsentSessions(ctx context.Context, subject string) ([]GrantedConsent, error) {
 	if subject == "" {
 		return nil, errors.New("hydra: ListConsentSessions needs a subject")
 	}
 	var all []GrantedConsent
 	pageToken := ""
+	asked := map[string]bool{}
 	for range maxConsentSessionPages {
 		q := url.Values{"subject": {subject}}
 		if pageToken != "" {
@@ -193,19 +207,27 @@ func (c *Client) ListConsentSessions(ctx context.Context, subject string) ([]Gra
 		if pageToken == "" {
 			return all, nil
 		}
+		if asked[pageToken] {
+			return nil, errRepeatedPage
+		}
+		asked[pageToken] = true
 	}
 	return nil, fmt.Errorf("hydra: consent sessions run past %d pages", maxConsentSessionPages)
 }
 
-// DeleteClient deletes a registered client. A client that is already gone
-// is not an error.
+// DeleteClient deletes a registered client. A client that is already gone is
+// not an error, but only when Hydra says so: any other 404 is a failure.
+//
+// An id that is empty, ".", ".." or ends in a slash is refused before anything is
+// sent: it does not survive as a path segment, so the request would not name that
+// client.
 func (c *Client) DeleteClient(ctx context.Context, id string) error {
-	if id == "" || id == "." || id == ".." {
-		return errors.New("hydra: DeleteClient needs a client id")
+	if id == "" || id == "." || id == ".." || strings.HasSuffix(id, "/") {
+		return errors.New("hydra: DeleteClient needs a client id that is not a dot segment and does not end in a slash")
 	}
-	_, err := c.do(ctx, http.MethodDelete, "/admin/clients/"+url.PathEscape(id), nil, nil, nil)
+	err := c.remove(ctx, "/admin/clients/"+url.PathEscape(id), nil)
 	var se *statusError
-	if errors.As(err, &se) && se.status == http.StatusNotFound {
+	if errors.As(err, &se) && se.unknownClient() {
 		return nil
 	}
 	return err
