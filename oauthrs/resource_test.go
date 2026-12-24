@@ -214,7 +214,7 @@ func TestResource_WriteAuthRequired_NoErrorCode(t *testing.T) {
 	}
 }
 
-// A value nobody constructed answers no security question, so it fails with a
+// CWE-665: a value nobody constructed answers no security question, so it fails with a
 // plain error, never with a refusal, a pass or a panic, and writes nothing.
 func TestZeroValuesRefuse(t *testing.T) {
 	t.Parallel()

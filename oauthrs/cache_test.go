@@ -157,7 +157,7 @@ func constant(body string) func(string) (int, string) {
 	return func(string) (int, string) { return http.StatusOK, body }
 }
 
-// With a RefusalCacheTTL a repeated bad token costs one request and is still a
+// CWE-400: with a RefusalCacheTTL a repeated bad token costs one request and is still a
 // refusal; without one every repeat is asked again.
 func TestVerify_RefusalCached(t *testing.T) {
 	t.Parallel()
@@ -192,7 +192,7 @@ func TestVerify_RefusalCached(t *testing.T) {
 	}
 }
 
-// A failure says nothing about the token, so it is never remembered: the next
+// CWE-754: a failure says nothing about the token, so it is never remembered: the next
 // call asks again and can succeed.
 func TestVerify_FailureNeverCached(t *testing.T) {
 	t.Parallel()
@@ -227,7 +227,7 @@ func TestVerify_FailureNeverCached(t *testing.T) {
 	}
 }
 
-// A token refused only for its nbf becomes valid by itself, so its refusal must
+// RFC 7519 section 4.1.5: a token refused only for its nbf becomes valid by itself, so its refusal must
 // not outlive that moment.
 func TestVerify_NotYetValidNeverCached(t *testing.T) {
 	t.Parallel()
@@ -418,6 +418,71 @@ func TestVerify_CacheTTLCountsFromTheRequest(t *testing.T) {
 			}
 		}
 	}
+}
+
+// CWE-374: a caller that edits its Token never edits what a later caller reads
+// from the cache, neither the audience nor the extension claims.
+func TestVerify_CachedAudienceAndExtAreCopies(t *testing.T) {
+	t.Parallel()
+	body := answer(func(a *answerJSON) { a.Aud = json.RawMessage(`["one"]`) })
+	in := introspector(t, plainEndpoint, func(c *oauthrs.IntrospectorConfig) { c.HTTPClient, c.CacheTTL = always(body), 30*time.Second })
+	for range 3 { // the miss, then two hits
+		tok, err := in.Verify(t.Context(), "tok")
+		if err != nil {
+			t.Fatalf("Verify: %v", err)
+		}
+		if tok.Audience[0] != "one" || string(tok.Ext) != `{"grant":"g1"}` {
+			t.Fatalf("Audience %q, Ext %s; a caller's edit reached the cache", tok.Audience, tok.Ext)
+		}
+		tok.Audience[0], tok.Ext[len(`{"grant":"`)] = "two", 'x'
+	}
+}
+
+// CWE-374: callers that joined one request do not share the slices of its answer.
+func TestVerify_JoinedCallersGetTheirOwnCopies(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		entered, release := make(chan struct{}, 2), make(chan struct{})
+		body := answer(func(a *answerJSON) { a.Aud = json.RawMessage(`["one"]`) })
+		in := introspector(t, plainEndpoint, func(c *oauthrs.IntrospectorConfig) { c.HTTPClient = stalled(entered, release, body) })
+		got := make(chan oauthrs.Token, 2)
+		for range 2 {
+			go func() {
+				tok, err := in.Verify(t.Context(), "tok")
+				if err != nil {
+					t.Errorf("Verify: %v", err)
+				}
+				got <- tok
+			}()
+		}
+		synctest.Wait()
+		close(release)
+		first, second := <-got, <-got
+		if len(entered) != 1 || len(first.Scopes) == 0 || len(second.Scopes) == 0 {
+			t.Fatalf("%d requests, scopes %q and %q; want one request and two tokens", len(entered), first.Scopes, second.Scopes)
+		}
+		first.Scopes[0], first.Audience[0], first.Ext[0] = "admin", "two", 'x'
+		if second.Scopes[0] != "read" || second.Audience[0] != "one" || second.Ext[0] != '{' {
+			t.Fatalf("one caller's edit reached the other: %q %q %s", second.Scopes, second.Audience, second.Ext)
+		}
+	})
+}
+
+// RFC 7662 section 2.2: exp is judged after the answer, so a token that expires
+// while the request runs is refused.
+func TestVerify_ExpiresWhileAsked(t *testing.T) {
+	t.Parallel()
+	clk := newClock()
+	body := answer(func(a *answerJSON) { a.Exp = t0.Unix() + 1 })
+	in := introspector(t, plainEndpoint, func(c *oauthrs.IntrospectorConfig) {
+		c.Now = clk.now
+		c.HTTPClient = &http.Client{Timeout: 5 * time.Second, Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			clk.add(2 * time.Second)
+			return ok(r, body), nil
+		})}
+	})
+	tok, err := in.Verify(t.Context(), "tok")
+	wantRefused(t, "expired during the request", tok, err)
 }
 
 // CWE-613: every expiry lies after the zero time, so a clock that reads it can

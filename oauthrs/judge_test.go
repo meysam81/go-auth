@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -108,7 +109,7 @@ func TestVerify_ClientCredentialsAsUser(t *testing.T) {
 	}
 }
 
-// The client-token rule sees one thing. A server that names a machine client's
+// CWE-863: the client-token rule sees one thing. A server that names a machine client's
 // subject another way passes under both values, as the documentation warns.
 func TestVerify_MachineSubjectOfAnotherShapeAccepted(t *testing.T) {
 	t.Parallel()
@@ -401,6 +402,23 @@ func TestVerify_ScopeSplitsOnSpaceOnly(t *testing.T) {
 		if err != nil || !slices.Equal(tok.Scopes, want) {
 			t.Errorf("scope %q: Verify = %q, %v; want %q", scope, tok.Scopes, err, want)
 		}
+	}
+}
+
+// RFC 7662 section 2.2: only a 200 is an answer. Any other status is a server
+// failure, whatever its body says.
+func TestVerify_OnlyStatus200IsAnAnswer(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{199, 201, 202, 203, 204, 206, 226, 299, 300, 304, 400, 401, 403, 429, 500, 503} {
+		in := introspector(t, plainEndpoint, func(c *oauthrs.IntrospectorConfig) {
+			c.HTTPClient = &http.Client{Timeout: 5 * time.Second, Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+				resp := ok(r, answer(nil))
+				resp.StatusCode = status
+				return resp, nil
+			})}
+		})
+		tok, err := in.Verify(t.Context(), "tok")
+		noSentinel(t, strconv.Itoa(status), tok, err)
 	}
 }
 
