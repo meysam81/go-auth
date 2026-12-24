@@ -150,6 +150,7 @@ func TestSuspend_IDCannotProveButIsHeld(t *testing.T) {
 	}
 }
 
+// A credential in doubt that is also listed as held proves nothing (CWE-287).
 func TestSuspend_IDGivenToBothIsSuspended(t *testing.T) {
 	t.Parallel()
 	in := held("a", "b").Suspend([]byte("a"))
@@ -161,6 +162,60 @@ func TestSuspend_IDGivenToBothIsSuspended(t *testing.T) {
 	}
 	if got := in.IDs(); !slices.EqualFunc(got, ids("a", "b"), bytes.Equal) {
 		t.Errorf("IDs = %q, want a and b once each", got)
+	}
+}
+
+// An id both held and suspended is suspended however many ids a subject has, so
+// a credential marked as a possible clone never proves (CWE-287, CWE-613). The
+// sizes matter: an unstable sort behaves stably on short lists only.
+func TestSuspend_IDGivenToBothIsSuspendedInLongLists(t *testing.T) {
+	t.Parallel()
+	for n := 1; n <= 256; n++ {
+		all := make([][]byte, n)
+		for i := range all {
+			all[i] = fmt.Appendf(nil, "credential-%03d", (i*97)%n)
+		}
+		marked := make([][]byte, 0, n/3+1)
+		for i := 0; i < n; i += 3 {
+			marked = append(marked, fmt.Appendf(nil, "credential-%03d", i))
+		}
+		in := amr.Held(all...).Suspend(marked...)
+		for _, id := range marked {
+			if in.Contains(id) {
+				t.Fatalf("%d held: the suspended %q may prove", n, id)
+			}
+		}
+		if one := amr.Held(all...).Suspend(all[n-1]); one.Contains(all[n-1]) {
+			t.Fatalf("%d held: the one suspended id may prove", n)
+		}
+	}
+}
+
+// A suspension holds however many credentials the subject has: with a sort
+// that does not keep the order of equal ids, a credential in doubt would prove
+// again once a list grows past the few entries that happen to stay in order
+// (CWE-287).
+func TestInputs_SuspendWinsAmongManyIDs(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{2, 12, 13, 32, 64, 257} {
+		all := make([]string, n)
+		var doubted []string
+		for i := range all {
+			// Descending, so that the sort has work to do.
+			all[i] = fmt.Sprintf("credential-%04d", n-i)
+			if i%2 == 0 {
+				doubted = append(doubted, all[i])
+			}
+		}
+		in := held(all...).Suspend(ids(doubted...)...)
+		if got := len(in.IDs()); got != n {
+			t.Errorf("%d ids: IDs lists %d", n, got)
+		}
+		for i, id := range all {
+			if want := i%2 != 0; in.Contains([]byte(id)) != want {
+				t.Errorf("%d ids: Contains(%q) = %v, want %v", n, id, !want, want)
+			}
+		}
 	}
 }
 
@@ -199,6 +254,7 @@ func TestInputs_RemovedIDNotContained(t *testing.T) {
 	}
 }
 
+// An id close to a held one, or a part of it, names no credential (CWE-287).
 func TestInputs_ContainsExactIDOnly(t *testing.T) {
 	t.Parallel()
 	in := held("ab", "c")
