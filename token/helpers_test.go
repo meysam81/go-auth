@@ -175,7 +175,8 @@ type answer struct {
 type spyStore struct {
 	*tokentest.MemoryStore
 	answers map[string]answer
-	during  func(method string) // runs inside every call
+	during  func(method string) // runs inside every call, before the wrapped store
+	between func()              // runs after a read of the wrapped store, before the Manager sees it
 	mu      sync.Mutex
 	calls   []call
 }
@@ -260,6 +261,9 @@ func (s *spyStore) read(c *call, run func() (token.Record, error)) (token.Record
 	}
 	var r token.Record
 	err := a.do(func() (err error) { r, err = run(); return err })
+	if s.between != nil {
+		s.between()
+	}
 	return r, err
 }
 

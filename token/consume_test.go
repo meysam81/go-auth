@@ -51,7 +51,9 @@ func TestConsume_SingleWinner(t *testing.T) {
 	seam := mutant.NewSeam()
 	outer := newSpy()
 	outer.MemoryStore = st.MemoryStore
-	outer.during = func(string) { seam.Between() }
+	// The competitor lands after the first data access of the Manager: a Consume
+	// of two steps (look, then spend) would grant both.
+	outer.between = seam.Between
 	var errs [2]error
 	ran, err := seam.Race(
 		func() { _, errs[0] = m.Consume(t.Context(), outer, tok, now) },
