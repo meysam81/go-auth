@@ -1391,12 +1391,15 @@ error. An infrastructure failure or a programming error emits nothing.
 
 #### Proof
 
-The conditional create and the enrolment order have their own tests
+What an application does with a conditional passkey, and the enrolment order, need a session, so their tests
+come with the complete example (`examples/complete`), which is not yet built
 (`TestStepUp_ConditionalKeyIsNotASecondFactor`, `TestSignIn_ConditionalKeyDoesNotCompletePassword`,
 `TestConditional_DoesNotRestartUpgradeWindow`, `TestConfirmConditional_NeedsStepUpAndItsOwnAssertion`,
 `TestEnrol_ConditionalFinishFromAnotherSessionRefused`,
 `TestEnrol_ConditionalNotOfferedWithPlaceholder`, `TestEnrol_RestampAddedIncludesGeneratedSheet`,
-`TestEnrolPasskey_ConfirmSetupFailureStillReturnsCodes`). Attack tests cover every attestation shape, the counter and user-verification rules (conditional create
+`TestEnrolPasskey_ConfirmSetupFailureStillReturnsCodes`).
+
+The package's own attack tests cover every attestation shape, the counter and user-verification rules (conditional create
 included), weak and oversized keys, every spelling of an origin and of a base64url member that is not the
 canonical one, the negative table of WebAuthn Level 3 sections 7.1 and 7.2 for all three
 ceremonies, the W3C section 16 vectors, the flow rules, the proof id and each audit row with a failing
