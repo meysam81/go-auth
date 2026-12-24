@@ -58,8 +58,8 @@ are planned and described in [`docs/design.md`](docs/design.md).
 
 `amr`, `store`, `audit`, `oauthrs` and `hydra` import the standard library and this module only;
 `keyring` also builds `golang.org/x/crypto/chacha20poly1305`; `hash` also builds
-`golang.org/x/crypto/argon2` and `/bcrypt`; `webauthn` and `authtest/webauthntest` also build
-go-webauthn and its dependencies (`.dependency-footprint` lists them).
+`golang.org/x/crypto/argon2` and `/bcrypt`; `webauthn` and `authtest/webauthntest`
+also build go-webauthn and its dependencies (`.dependency-footprint` lists them).
 
 ## Install
 

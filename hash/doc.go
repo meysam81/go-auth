@@ -12,10 +12,9 @@
 //
 // # Errors
 //
-// [Policy.Verify], and the method beside it that does the same work where there is
-// no string to compare with, answer every refusal with [ErrMismatch]: a wrong
-// password, an empty or over-long one, an unreadable stored string, and no stored
-// string at all. [Policy.Check] and [Policy.Hash] refuse a password
+// [Policy.Verify] and [Policy.Equalise] answer every refusal with [ErrMismatch]:
+// a wrong password, an empty or over-long one, an unreadable stored string, and
+// no stored string at all. [Policy.Check] and [Policy.Hash] refuse a password
 // with a [RejectedError], which matches [ErrRejected] and carries the reason a
 // person must be told. [Policy.ValidateImported] answers [ErrUnsupported].
 //
@@ -74,7 +73,7 @@
 //	argon2id at a listed set           a fresh string    the string, dummies        dummy
 //	bcrypt                             a fresh string    dummies                    the string
 //	any other readable argon2id        a fresh string    dummies                    dummy, then the string
-//	unreadable, or no string           dummy             dummies                    dummy
+//	unreadable, none, and Equalise     dummy             dummies                    dummy
 //	empty, or longer than MaxBytes     nothing           nothing                    nothing
 //
 // The fresh string is the password under a new salt, which is how NewEncoded is
@@ -121,9 +120,9 @@
 // # Signing in
 //
 //  1. Read the session fingerprint first, then the string and the version in one read.
-//  2. Call Verify. Where there is no such identifier, where the subject has no
-//     password, and past the stop of the attempt budget, where the stored string
-//     is never compared, call the method that only does its work.
+//  2. Call Verify, or Equalise where there is no such identifier, where the
+//     subject has no password, and past the stop of the attempt budget, where the
+//     stored string is never compared.
 //  3. Answer and count a password the application has invalidated exactly as
 //     ErrMismatch. Any other answer confirms a leaked password.
 //  4. Apply every other refusal of the account only after a match. Before it, the
@@ -182,4 +181,6 @@
 //     single password, whose rehash ends the longer form.
 //   - The bytes given are the bytes hashed. An application that normalizes Unicode
 //     does so before every call, from its first password.
+//
+//nolint:misspell // Equalise is the published name of a method
 package hash
