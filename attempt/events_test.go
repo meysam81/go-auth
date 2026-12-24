@@ -73,3 +73,46 @@ func TestLimiter_ExceededWithoutAnEventStaysExceeded(t *testing.T) {
 		t.Errorf("with the sink back: error = %v, want ErrExceeded alone", err)
 	}
 }
+
+func TestBeginEvents(t *testing.T) {
+	t.Parallel()
+	narrow, wide := attempt.Network(six).Strings()
+	ranOut := func(scope, decision string) audit.Event {
+		return audit.AttemptsExceeded{Budget: "sign-in", Scope: scope, Decision: decision}
+	}
+	closes := future.Add(time.Hour)
+	for _, tc := range []struct {
+		name               string
+		pair, narrow, wide int // hits before
+		ident              int
+		marked             bool
+		want               []audit.Event
+	}{
+		{name: "proceed"},
+		{name: "friction", ident: 6},
+		{name: "blocked by the pair", pair: 5, want: []audit.Event{ranOut("pair", "blocked")}},
+		{name: "blocked by the narrow network", narrow: 8, want: []audit.Event{ranOut("source", "blocked")}},
+		{name: "blocked by the wide network", wide: 12, want: []audit.Event{ranOut("source", "blocked")}},
+		{name: "blocked by both networks", narrow: 8, wide: 12, want: []audit.Event{ranOut("source", "blocked")}},
+		{name: "ceiling", ident: 10, want: []audit.Event{audit.StepUpMarked{}, ranOut("identifier", "ceiling")}},
+		{name: "ceiling of a marked identifier", marked: true, want: []audit.Event{ranOut("identifier", "ceiling")}},
+		{name: "closed", ident: 20, want: []audit.Event{audit.StepUpMarked{}, ranOut("identifier", "closed")}},
+		{name: "closed, a marked identifier", ident: 20, marked: true, want: []audit.Event{ranOut("identifier", "closed")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newGuardRig(t)
+			r.fill(t, r.keyOf("pair", who, narrow), tc.pair, closes)
+			r.fill(t, r.keyOf("narrow", narrow), tc.narrow, closes)
+			r.fill(t, r.keyOf("wide", wide), tc.wide, closes)
+			r.fill(t, r.keyOf("ident", who), tc.ident, closes)
+			if tc.marked {
+				if err := r.store.MemoryStore.Mark(t.Context(), r.keyOf("ident", who), past); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.begin(t, who, six, future)
+			r.log.want(t, "Begin", tc.want...)
+		})
+	}
+}

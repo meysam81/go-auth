@@ -94,6 +94,23 @@ func (b *budget) key(parts ...string) (string, error) {
 	return storeKey(d), nil
 }
 
+// keys returns the store key of parts under each ring key, the active one first.
+func (b *budget) keys(parts ...string) ([]string, error) {
+	msg, err := frame(parts)
+	if err != nil {
+		return nil, err
+	}
+	digests, err := b.ring.Candidates(b.purpose, msg)
+	if err != nil {
+		return nil, fmt.Errorf("attempt: key: %w", err)
+	}
+	keys := make([]string, 0, len(digests))
+	for _, d := range digests {
+		keys = append(keys, storeKey(d))
+	}
+	return keys, nil
+}
+
 // fault names the step a store failed. A store's error that matches
 // ErrExceeded is kept as text: an outage is not a refusal.
 func (b *budget) fault(step string, err error) error {

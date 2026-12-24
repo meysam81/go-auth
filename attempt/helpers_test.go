@@ -24,7 +24,10 @@ const day = 24 * time.Hour
 // The instants of these tests lie far from the wall clock, so code that read a
 // clock of its own would answer otherwise. The remainder below the microsecond
 // is one a store may drop.
-var future = time.Date(2100, 2, 3, 4, 5, 6, 345_679_901, time.UTC)
+var (
+	past   = time.Date(2001, 2, 3, 4, 5, 6, 345_679_901, time.UTC)
+	future = time.Date(2100, 2, 3, 4, 5, 6, 345_679_901, time.UTC)
+)
 
 var errStore = errors.New("store: connection refused")
 
@@ -65,6 +68,13 @@ func (s *probeStore) made() []call {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.calls)
+}
+
+// forget clears the record of calls and every hook.
+func (s *probeStore) forget() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls, s.fail, s.answer, s.after = nil, nil, nil, nil
 }
 
 func (s *probeStore) count(c call, count func() (attempt.Count, error)) (attempt.Count, error) {
@@ -122,6 +132,16 @@ func (s *probeStore) Unmark(ctx context.Context, keys []string) error {
 	return s.MemoryStore.Unmark(ctx, keys)
 }
 
+// failCall returns a hook that fails the call at index i with err.
+func failCall(i int, err error) func(int, call) error {
+	return func(at int, _ call) error {
+		if at == i {
+			return err
+		}
+		return nil
+	}
+}
+
 // entry is an event and what was true when it was recorded.
 type entry struct {
 	event  audit.Event
@@ -132,12 +152,13 @@ type entry struct {
 
 type ctxKey struct{}
 
-// recorder is a logger that keeps what it records, and records nothing while
-// fail is set.
+// recorder is a logger that keeps what it records. While fail is set it records
+// nothing, or nothing of the kind failOn when that is set too.
 type recorder struct {
 	mu      sync.Mutex
 	store   *probeStore
 	fail    error
+	failOn  audit.Kind
 	entries []entry
 }
 
@@ -148,7 +169,7 @@ func (r *recorder) Log(ctx context.Context, e audit.Event) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.fail != nil {
+	if r.fail != nil && (r.failOn == "" || r.failOn == e.Kind()) {
 		return r.fail
 	}
 	r.entries = append(r.entries, entry{event: e, calls: calls, ctxErr: ctx.Err(), value: ctx.Value(ctxKey{})})
