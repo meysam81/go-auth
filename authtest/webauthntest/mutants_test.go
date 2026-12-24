@@ -442,6 +442,13 @@ func brokenStores() []broken {
 			}
 			return applied, err
 		}},
+		{name: "RecordAssertionLoserStillWrites", fails: "ConcurrentRecordAssertion_OneWinner", record: func(s *brokenStore, u webauthn.AssertionUpdate) (bool, error) {
+			applied, err := recordWhere(current)(s, u)
+			if err == nil && !applied {
+				s.change(owned(u.Subject, u.CredentialID), func(c *webauthn.Credential) { c.SignCount = u.SignCount })
+			}
+			return applied, err
+		}},
 		{name: "RecordAssertionWritesStaleRecord", fails: "InterleavedRecordAssertion/KeepsCloneMark", seam: "RecordAssertion", record: func(s *brokenStore, u webauthn.AssertionUpdate) (bool, error) {
 			held, found, err := readFirst(s, u)
 			if !found {
@@ -512,6 +519,13 @@ func brokenStores() []broken {
 		{name: "MarkIgnoresSubject", fails: "MarkCloneSuspected_ErrNotFoundOnlyWhenUnknown", mark: markWhere(func(_ string, id []byte) match {
 			return func(c *webauthn.Credential) bool { return bytes.Equal(c.ID, id) }
 		})},
+		{name: "MarkNilForAnotherSubject", fails: "MarkCloneSuspected_ErrNotFoundOnlyWhenUnknown", mark: func(s *brokenStore, subject string, id []byte, at time.Time) error {
+			err := markWhere(owned)(s, subject, id, at)
+			if errors.Is(err, store.ErrNotFound) && len(s.where(func(c *webauthn.Credential) bool { return bytes.Equal(c.ID, id) })) > 0 {
+				return nil
+			}
+			return err
+		}},
 		{name: "MarkNilForNoRow", fails: "MarkCloneSuspected_ErrNotFoundOnlyWhenUnknown", mark: func(s *brokenStore, subject string, id []byte, at time.Time) error {
 			if err := markWhere(owned)(s, subject, id, at); !errors.Is(err, store.ErrNotFound) {
 				return err
