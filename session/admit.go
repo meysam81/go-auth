@@ -19,6 +19,11 @@ const (
 	PhaseReauthentication
 )
 
+// signIn reports whether p is one of the phases a Mint may name.
+func (p Phase) signIn() bool {
+	return p == PhaseSignIn || p == PhaseSecondFactor || p == PhaseRecovery
+}
+
 // AdmitRequest is what the account check sees.
 type AdmitRequest struct {
 	Subject string
