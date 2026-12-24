@@ -188,6 +188,9 @@ func (f *refresh) presentedAgain(ctx context.Context, res RotateResult) (Issued,
 
 // replay returns the successor the store holds sealed. It writes nothing.
 func (f *refresh) replay(ctx context.Context, res RotateResult) (Issued, error) {
+	if err := f.answered(&res); err != nil {
+		return Issued{}, err
+	}
 	token, err := f.cfg.Ring.Open(purposeSuccessor, f.between(res.SuccessorDigest), res.Successor)
 	if err != nil {
 		return Issued{}, ErrRetry // a key that was dropped, or not received yet, is no sign of theft
@@ -203,6 +206,22 @@ func (f *refresh) replay(ctx context.Context, res RotateResult) (Issued, error) 
 	}
 	f.family.Generation = res.Generation
 	return f.issue(string(token))
+}
+
+// answered judges the form of a replay's answer. The store gives one only for the
+// token before the head, whose row holds the successor, so anything less is a
+// store fault: no sign of theft, and no reason to try again.
+func (f *refresh) answered(res *RotateResult) error {
+	_, digest := res.SuccessorDigest.KeyID()
+	switch {
+	case res.Generation != f.presented.Generation+1:
+		return malformed("replay", "Generation")
+	case !digest:
+		return malformed("replay", "SuccessorDigest")
+	case len(res.Successor) == 0:
+		return malformed("replay", "Successor")
+	}
+	return nil
 }
 
 // admitted reads and judges the credential state. A changed credential refuses

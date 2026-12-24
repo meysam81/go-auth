@@ -1,12 +1,15 @@
 package session_test
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/authtest/sessiontest"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/session"
 )
@@ -248,5 +251,46 @@ func TestFormat_SealedSuccessor(t *testing.T) {
 	}
 	if len(head.Successor) != 0 {
 		t.Error("the head holds a successor")
+	}
+}
+
+// replayAnswer answers a replay with the store's own fields, edited.
+type replayAnswer struct {
+	*sessiontest.MemoryStore
+	edit func(*session.RotateResult)
+}
+
+func (s replayAnswer) Rotate(ctx context.Context, r session.Rotation, now time.Time) (session.RotateResult, error) {
+	res, err := s.MemoryStore.Rotate(ctx, r, now)
+	if res.Outcome == session.RotateReplayed {
+		s.edit(&res)
+	}
+	return res, err
+}
+
+// A field the library needs is never answered by its zero value, and a store
+// answering against its contract is an infrastructure failure: no token, and no
+// verification or retry sentinel.
+func TestReplay_ZeroFieldsOfTheAnswerAreStoreFaults(t *testing.T) {
+	t.Parallel()
+	for name, edit := range map[string]func(*session.RotateResult){
+		"no generation":       func(r *session.RotateResult) { r.Generation = 0 },
+		"another generation":  func(r *session.RotateResult) { r.Generation++ },
+		"no successor":        func(r *session.RotateResult) { r.Successor = nil },
+		"no successor digest": func(r *session.RotateResult) { r.SuccessorDigest = nil },
+	} {
+		w := newWorld(t)
+		st := replayAnswer{MemoryStore: sessiontest.NewMemoryStore(), edit: edit}
+		i, err := w.m.Mint(w.ctx, st, w.creds, w.admit, w.signIn(), base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.m.Refresh(w.ctx, st, w.creds, w.admit, i.Token, base); err != nil {
+			t.Fatal(err)
+		}
+		_, err = w.m.Refresh(w.ctx, st, w.creds, w.admit, i.Token, base)
+		if err == nil || errors.Is(err, session.ErrInvalidSession) || errors.Is(err, session.ErrRetry) {
+			t.Errorf("%s: %v, want an infrastructure failure", name, err)
+		}
 	}
 }
