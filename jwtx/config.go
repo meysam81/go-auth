@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -85,8 +86,9 @@ func reserved(name string) bool {
 	}, func(claim string) bool { return strings.EqualFold(claim, name) })
 }
 
-// checkCustom refuses a type that is not a struct or has a field encoding/json
-// would read from, or write to, a reserved claim.
+// checkCustom refuses a type that is not a struct, has a field encoding/json
+// would read from, or write to, a reserved claim, or has one that versions of Go
+// write in different places.
 func checkCustom(t reflect.Type) error {
 	if t.Kind() != reflect.Struct {
 		return fmt.Errorf("jwtx: the custom claims are a struct, not %v", t)
@@ -102,11 +104,14 @@ func checkFields(t reflect.Type, seen map[reflect.Type]bool) error {
 	for i := range t.NumField() {
 		f := t.Field(i)
 		tag := f.Tag.Get("json")
-		if tag == "-" {
+		inner := embedded(&f)
+		if tag == "-" || inner == nil && !f.IsExported() {
 			continue
 		}
 		name, options, _ := strings.Cut(tag, ",")
-		inner := promoted(&f, options)
+		if inner == nil && !validName(name) && embeds(options) {
+			return fmt.Errorf("jwtx: the field %s of %v has the option \"embed\" and no name, which versions of Go write differently", f.Name, t)
+		}
 		if inner != nil && !validName(name) {
 			if err := checkFields(inner, seen); err != nil {
 				return err
@@ -118,26 +123,76 @@ func checkFields(t reflect.Type, seen map[reflect.Type]bool) error {
 			}
 		}
 		// An embedded struct with a name is written under it, exported or not.
-		if (f.IsExported() || inner != nil) && slices.ContainsFunc(names(&f, name), reserved) {
+		if slices.ContainsFunc(names(&f, name), reserved) {
 			return fmt.Errorf("jwtx: the field %s of %v is named like a reserved claim", f.Name, t)
 		}
 	}
 	return nil
 }
 
-// promoted returns the struct whose fields encoding/json writes into the outer
-// object, nil for any other field: an embedded one, and from Go 1.27 one with
-// the option "embed".
-func promoted(f *reflect.StructField, options string) reflect.Type {
+// embedded returns the struct that Go embeds in the field, nil for any other
+// field. encoding/json writes its fields into the outer object.
+func embedded(f *reflect.StructField) reflect.Type {
 	t := f.Type
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	if t.Kind() != reflect.Struct || !f.Anonymous && !slices.Contains(strings.Split(options, ","), "embed") {
+	if !f.Anonymous || t.Kind() != reflect.Struct {
 		return nil
 	}
 	return t
 }
+
+// embeds reports whether the options of a json tag hold "embed" as encoding/json
+// of Go 1.27 reads them: an option ends at the first character that no
+// identifier holds, not at a comma, and what is left up to the next comma is
+// skipped. Only the quoted value of "format" may hold a comma, and an option may
+// follow it without one. Earlier versions of Go do not know the option, and
+// write such a field under its own name.
+func embeds(options string) bool {
+	for options != "" {
+		rest := strings.TrimLeftFunc(options, inIdentifier)
+		option := options[:len(options)-len(rest)]
+		if option == "embed" {
+			return true
+		}
+		if option == "format" {
+			if after, ok := skipQuoted(rest); ok {
+				options = after
+				continue
+			}
+		}
+		_, options, _ = strings.Cut(rest, ",")
+	}
+	return false
+}
+
+// requote turns the inside of a single-quoted string into that of a Go one.
+var requote = strings.NewReplacer(`\\`, `\\`, `\'`, `'`, `\"`, `\"`, `"`, `\"`)
+
+// skipQuoted returns what follows the value :'...', and false when s does not
+// start with one that is closed, not empty and a valid Go string.
+func skipQuoted(s string) (string, bool) {
+	s, ok := strings.CutPrefix(s, ":'")
+	if !ok {
+		return "", false
+	}
+	escaped := false
+	for i, r := range s {
+		switch {
+		case escaped:
+			escaped = false
+		case r == '\\':
+			escaped = true
+		case r == '\'':
+			value, err := strconv.Unquote(`"` + requote.Replace(s[:i]) + `"`)
+			return s[i+1:], err == nil && value != ""
+		}
+	}
+	return "", false
+}
+
+func inIdentifier(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r) }
 
 // names is every name encoding/json may give a field whose tag says name. What
 // it does with a malformed one depends on the version of Go: it takes the name
@@ -146,7 +201,7 @@ func names(f *reflect.StructField, name string) []string {
 	if validName(name) {
 		return []string{name}
 	}
-	rest := strings.TrimLeftFunc(name, func(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r) })
+	rest := strings.TrimLeftFunc(name, inIdentifier)
 	return []string{f.Name, name[:len(name)-len(rest)]}
 }
 

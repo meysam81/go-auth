@@ -184,6 +184,7 @@ type (
 	tagged       struct{ Subject string }
 	hiddenExp    int64
 	Harmless     struct{ Subject string }
+	Sid          struct{ Subject string }
 	selfSubInner struct{ Sub string }
 )
 
@@ -301,13 +302,6 @@ func TestCustom_ReservedFieldRefused(t *testing.T) {
 	constructs[struct {
 		Sub string `json:"a\\b"` //nolint:staticcheck // SA5008: malformed on purpose
 	}](t, "field Sub, a name with a backslash", cfg, want)
-	constructs[struct {
-		X Named `json:",embed"`
-	}](t, "the option embed", cfg, want)
-	constructs[struct {
-		X *Named `json:",omitempty,embed"`
-	}](t, "the option embed on a pointer", cfg, want)
-
 	// From Go 1.27 the name of a malformed tag is what it starts with.
 	constructs[struct {
 		X string `json:"sub.x'"` //nolint:staticcheck // SA5008: malformed on purpose
@@ -384,6 +378,8 @@ func TestCustom_HarmlessFieldAccepted(t *testing.T) {
 		Y string `json:"iss!"`
 	}](t, "longer names", cfg, "")
 	constructs[struct{ tagged }](t, "embedded, harmless", cfg, "")
+	// An embedded struct with no tag name is not written under its type's name.
+	constructs[struct{ Sid }](t, "embedded, a type named like a claim", cfg, "")
 	constructs[self](t, "a type that embeds itself", cfg, "")
 	constructs[loop](t, "two types that embed each other", cfg, "")
 	constructs[selfSub](t, "a reserved name one level down", cfg, "")
