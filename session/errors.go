@@ -38,3 +38,30 @@ func (e *RefusedError) Error() string {
 
 // Is reports whether target is ErrRefused.
 func (e *RefusedError) Is(target error) bool { return target == ErrRefused } //nolint:errorlint // the identity of the sentinel
+
+// invalid is every ErrInvalidSession failure.
+type invalid struct{ reason audit.Reason }
+
+// fail builds a failure that matches ErrInvalidSession and no other sentinel.
+func fail(reason audit.Reason) error { return &invalid{reason: reason} }
+
+func (e *invalid) Error() string { return "session: invalid session: " + string(e.reason) }
+
+func (e *invalid) Is(target error) bool { return target == ErrInvalidSession } //nolint:errorlint // the identity of the sentinel
+
+// errNoMatch is a stored record that is absent, or present and not the one
+// presented. It never leaves the package.
+var errNoMatch = errors.New("session: no match")
+
+// infra builds an infrastructure failure, which matches no sentinel of this
+// package. A cause that carries one is kept as text only: a store or a callback
+// that returns ErrInvalidSession signs nobody out. Any other cause stays
+// reachable.
+func infra(op string, cause error) error {
+	for _, sentinel := range []error{ErrInvalidSession, ErrRefused, ErrRetry, ErrConflict, ErrPurged, audit.ErrNotRecorded} {
+		if errors.Is(cause, sentinel) {
+			return fmt.Errorf("session: %s: %s", op, fmt.Sprint(cause))
+		}
+	}
+	return fmt.Errorf("session: %s: %w", op, cause)
+}
