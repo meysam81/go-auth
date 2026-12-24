@@ -1,7 +1,7 @@
 // Package sqlitestore is a reference implementation of [store.FlowStore],
 // [webauthn.CredentialStore] and [webauthn.HandleStore] on SQLite, through
 // database/sql and the pure-Go modernc.org/sqlite driver. Its tests run the
-// authtest conformance suites against it.
+// flowtest and webauthntest conformance suites against it.
 //
 // It is an example to copy and adapt, not a supported package: it lives in
 // its own module so the library's dependencies do not grow, and its API may

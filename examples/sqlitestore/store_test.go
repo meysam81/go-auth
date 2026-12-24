@@ -112,7 +112,35 @@ func TestWebAuthnStore_PassesSuite(t *testing.T) {
 			return s, s
 		},
 		NewSubject: newSubject,
+		Atomic:     []string{"Insert", "RecordAssertion", "MarkCloneSuspected", "Ensure"}, // each is one statement
 	})(t)
+}
+
+// The refusal comes before the statement: on a closed database a zero instant
+// still answers its own error, and any other call the database's.
+func TestWebAuthnStore_ZeroInstantMakesNoStatement(t *testing.T) {
+	t.Parallel()
+	ctx, db := t.Context(), newDB(t)
+	s := newWebAuthnStore(t, db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	record := func(at time.Time) error {
+		_, err := s.RecordAssertion(ctx, webauthn.AssertionUpdate{Subject: "s", CredentialID: []byte{1}, At: at})
+		return err
+	}
+	mark := func(at time.Time) error { return s.MarkCloneSuspected(ctx, "s", []byte{1}, at) }
+	for _, tc := range []struct {
+		method string
+		call   func(at time.Time) error
+	}{{"RecordAssertion", record}, {"MarkCloneSuspected", mark}} {
+		if err := tc.call(time.Time{}); err == nil || !strings.Contains(err.Error(), "zero time") {
+			t.Errorf("%s at the zero time: error = %v, want its own refusal", tc.method, err)
+		}
+		if err := tc.call(time.Now()); err == nil || !strings.Contains(err.Error(), "database is closed") {
+			t.Errorf("%s at a real instant: error = %v, want the closed database's", tc.method, err)
+		}
+	}
 }
 
 // registered is a credential shaped as webauthn.FinishRegistration stores it:
