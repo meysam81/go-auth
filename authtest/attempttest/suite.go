@@ -52,6 +52,7 @@ type subtest struct {
 
 var counterSubtests = []subtest{
 	{name: "HitsCountFromOne", run: hitsCountFromOne},
+	{name: "HitsCountPastAByte", run: hitsCountPastAByte},
 	{name: "CloseNeverMoves", run: closeNeverMoves},
 	{name: "LaterWindowIsIgnored", run: laterWindowIsIgnored},
 	{name: "HitAtTheCloseReopens", run: hitAtTheCloseReopens},
@@ -263,6 +264,12 @@ func hitsCountFromOne(t *testing.T, s probe) {
 	}
 }
 
+// A column too small for a count, or one that clips what does not fit, stops
+// counting, and no budget above that value is ever exceeded (CWE-307).
+func hitsCountPastAByte(t *testing.T, s probe) {
+	s.open(t, newKey(t), 300, future)
+}
+
 // A window that slides never closes for a client that keeps trying, and a
 // refusal has no end that anyone can be told.
 func closeNeverMoves(t *testing.T, s probe) {
@@ -337,7 +344,7 @@ func instantsDecide(t *testing.T, s probe) {
 }
 
 func windowsOfEveryLength(t *testing.T, s probe) {
-	for _, w := range []time.Duration{time.Second, 31 * day, 90 * day} {
+	for _, w := range []time.Duration{time.Second, 1500 * time.Millisecond, 31 * day, 90 * day} {
 		key, closes := newKey(t), exact.Add(w)
 		why := "a window of " + w.String()
 		s.hit(t, why, key, w, exact, attempt.Count{N: 1, ResetAt: closes})

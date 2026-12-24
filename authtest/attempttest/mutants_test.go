@@ -500,6 +500,11 @@ func brokenHits() []broken {
 			}
 			return c, err
 		}),
+		hit("HitCountSaturates", "HitsCountPastAByte", hitAs(func(held attempt.Count, w time.Duration, now time.Time) attempt.Count {
+			c := next(held, w, now)
+			c.N = min(c.N, 255)
+			return c
+		})),
 		hit("CloseCutToMillisecond", "HitsCountFromOne", hitAs(func(held attempt.Count, w time.Duration, now time.Time) attempt.Count {
 			c := next(held, w, now)
 			c.ResetAt = c.ResetAt.Truncate(time.Millisecond)
@@ -555,6 +560,9 @@ func brokenHits() []broken {
 			}
 			return next(held, w, now)
 		})),
+		hit("HitCutsWindowToSeconds", "WindowsOfEveryLength", func(s *brokenStore, key string, w time.Duration, now time.Time) (attempt.Count, error) {
+			return s.rightHit(key, w.Truncate(time.Second), now)
+		}),
 		hit("HitCutsLongWindow", "WindowsOfEveryLength", func(s *brokenStore, key string, w time.Duration, now time.Time) (attempt.Count, error) {
 			return s.rightHit(key, time.Duration(uint32(w.Milliseconds()))*time.Millisecond, now)
 		}),
@@ -608,6 +616,33 @@ func brokenHits() []broken {
 		inSteps("HitReadThenWriteOnClosed", "ClosedWindow", onClosed),
 		undeclared("HitRacesUndeclared", "ConcurrentHit_CountsEveryOne", always),
 		undeclared("HitOverClosedRacesUndeclared", "ConcurrentHitOverClosed_CountsEveryOne", onClosed),
+		// Kept to the nanosecond and compared with a now that is cut: the instant
+		// a caller was told to come back at still finds the window open.
+		hit("HitCutsNowButNotTheClose", "HitAtTheCloseReopens", hitAs(func(held attempt.Count, w time.Duration, now time.Time) attempt.Count {
+			if !held.ResetAt.After(now.Truncate(time.Microsecond)) {
+				return attempt.Count{N: 1, ResetAt: now.Add(w)}
+			}
+			return attempt.Count{N: held.N + 1, ResetAt: held.ResetAt}
+		})),
+		{name: "HitReadsTheCountBack", fails: "InterleavedHit/OpenWindow", seam: "Hit", methods: methods{
+			hit: func(s *brokenStore, key string, w time.Duration, now time.Time) (attempt.Count, error) {
+				c, err := s.rightHit(key, w, now)
+				if err != nil {
+					return c, err
+				}
+				s.between() // another caller counts, and its hit is read as this one's
+				held, _ := s.held(key)
+				return held, nil
+			},
+		}},
+		{name: "MarkSwallowsZeroNow", fails: "MarkZeroNowRefused", methods: methods{
+			mark: func(s *brokenStore, key string, now time.Time) error {
+				if now.IsZero() {
+					return nil
+				}
+				return s.rightMark(key, now)
+			},
+		}},
 		{name: "HitWritesOverAReset", fails: "InterleavedHit/ResetInside", seam: "Hit", methods: methods{
 			hit: func(s *brokenStore, key string, w time.Duration, now time.Time) (attempt.Count, error) {
 				held, ok := s.held(key)

@@ -44,7 +44,7 @@ func limitedStores() []limited {
 
 func TestCapabilities_EachAloneAndNonePass(t *testing.T) {
 	t.Parallel()
-	const core, peek, sweep, mark = 14, 4, 4, 7
+	const core, peek, sweep, mark = 15, 4, 4, 7
 	want := map[string]int{"None": core, "Peek": core + peek, "Sweep": core + sweep, "Marks": core + mark}
 	for _, s := range limitedStores() {
 		t.Run(s.name, func(t *testing.T) {
