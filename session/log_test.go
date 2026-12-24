@@ -224,7 +224,7 @@ func TestEvents_FieldsPerOperation(t *testing.T) {
 // or what the application kept private (CWE-532).
 func TestAttrsAbsentFromLogsEventsErrors(t *testing.T) {
 	t.Parallel()
-	private := []byte("impersonated by operator 7421")
+	private := []byte("opened from kiosk number 7421")
 	withData := func(r *session.MintRequest) { r.Attrs = session.Attrs{Version: 1, Data: private} }
 	var texts strings.Builder
 	var secrets [][]byte
