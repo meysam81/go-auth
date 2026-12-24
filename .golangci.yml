@@ -67,49 +67,126 @@ linters:
         - G115
 
     depguard:
+      # One rule per package, taken from the package table in docs/design.md
+      # section 2: the packages of this module it may import, and the modules.
+      # The boundaries between the packages exist only here, because all of them
+      # share one module; and every outside module widens the attack surface of
+      # every consumer, so each is named where a review sees it.
+      #
+      # A file must satisfy every rule that matches it, so no rule here covers
+      # the whole tree. An entry is a prefix unless it ends in `$`: a package of
+      # this module always does, or `store` would also allow `store/anything`.
+      #
+      # A new package adds its rule here and its line under `unlisted`.
       rules:
-        main:
-          # A minimal dependency set is a stated design value of this library
-          # (docs/design.md): every module here is either a
-          # cryptographic primitive we must not reimplement or a protocol
-          # implementation. Anything else expands the attack surface of every
-          # consumer, so the set is enforced by rule rather than by discipline.
-          #
-          # The list holds what the packages in this tree import today, not what
-          # a later phase may need: a package that needs a new module adds it
-          # here in the same change, where the review can see it.
-          list-mode: strict
-          allow:
-            - $gostd
-            - github.com/meysam81/go-auth/v2
-            - github.com/go-webauthn/webauthn
-        # amr is a vocabulary and store holds interfaces and sentinels; neither
-        # has a reason to import anything but the standard library, and every
-        # consumer that imports only them should compile nothing else. Their
-        # external tests may import the package under test, so tests are exempt
-        # here; .dependency-footprint catches anything reaching them indirectly.
-        stdlib-only:
+        amr:
           files:
-            - "**/amr/*.go"
-            - "**/store/*.go"
+            - "${base-path}/amr/*.go"
             - "!$test"
           list-mode: strict
           allow:
             - $gostd
 
-        # oauthrs and hydra speak HTTP and JSON to a server the application
-        # names: the standard library and the module's bounded client are all
-        # they need, so a consumer of either compiles nothing else.
-        protocol-clients:
+        store:
           files:
-            - "**/oauthrs/*.go"
-            - "**/hydra/*.go"
-            - "**/internal/outbound/*.go"
+            - "${base-path}/store/*.go"
             - "!$test"
           list-mode: strict
           allow:
             - $gostd
-            - github.com/meysam81/go-auth/v2/internal/outbound
+
+        webauthn:
+          files:
+            - "${base-path}/webauthn/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/amr$
+            - github.com/meysam81/go-auth/v2/audit$
+            - github.com/meysam81/go-auth/v2/store$
+            - github.com/go-webauthn/webauthn/
+
+        oauthrs:
+          files:
+            - "${base-path}/oauthrs/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/internal/outbound$
+
+        hydra:
+          files:
+            - "${base-path}/hydra/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/internal/outbound$
+
+        internal/outbound:
+          files:
+            - "${base-path}/internal/outbound/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+
+        # The packages under test and what they may import.
+        authtest:
+          files:
+            - "${base-path}/authtest/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/amr$
+            - github.com/meysam81/go-auth/v2/audit$
+            - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/webauthn$
+            - github.com/go-webauthn/webauthn/
+
+        # An example may import any package; the list names what this one uses.
+        examples/passkeys:
+          files:
+            - "${base-path}/examples/passkeys/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/authtest$
+            - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/webauthn$
+
+        # A test may import any package of this module: the suites in authtest
+        # reach every package they prove. The outside modules stay limited.
+        tests:
+          files:
+            - $test
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/
+            - github.com/go-webauthn/webauthn/
+
+        # A package without a rule above may import nothing but the standard
+        # library, so forgetting to add one fails instead of lifting the limit.
+        unlisted:
+          files:
+            - $all
+            - "!$test"
+            - "!${base-path}/amr/*.go"
+            - "!${base-path}/store/*.go"
+            - "!${base-path}/webauthn/*.go"
+            - "!${base-path}/oauthrs/*.go"
+            - "!${base-path}/hydra/*.go"
+            - "!${base-path}/internal/outbound/*.go"
+            - "!${base-path}/authtest/*.go"
+            - "!${base-path}/examples/passkeys/*.go"
+          list-mode: strict
+          allow:
+            - $gostd
 
     forbidigo:
       # Needed so `pkg` below matches the resolved import path rather than the
