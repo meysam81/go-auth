@@ -1151,7 +1151,7 @@ be stepped up.
 **Why does a disabled authenticator not end sessions?** Failed guesses show that someone is guessing, not
 that the secret is known, and ending sessions on them would let a password holder sign the owner out. No
 new proof is made from the secret, the floor stays at two factors, and enrolling again changes its id,
-which ends every session stamped with the old one. A clone-marked passkey is different: the credential
+which moves the fingerprint and ends its sessions. A clone-marked passkey is different: the credential
 itself is suspect, and it is suspended.
 
 **Why are recovery codes not password-hashed?** The stored value is a keyed digest bound to the subject.
