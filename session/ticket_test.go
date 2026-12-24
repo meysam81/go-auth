@@ -187,6 +187,9 @@ func TestReauth_TicketBoundToFamilyGenerationProofAndWindow(t *testing.T) {
 	} {
 		req := w.confirm(i, ticket)
 		req.Proofs = []amr.Proof{proof}
+		if proof.Kind == amr.PasswordInput {
+			req.Methods = []amr.Method{amr.PWD} // which it backs, so only the ticket refuses it
+		}
 		w.refusedConfirm(why, req, base, audit.ReasonCredentialChanged)
 	}
 	w.refusedConfirm("at the end of the window", good, exact.Add(session.ConfirmWindow), audit.ReasonCredentialChanged)
@@ -318,4 +321,22 @@ func TestFormat_Ticket(t *testing.T) {
 	if _, err = w.reauth(req, base); err != nil {
 		t.Errorf("the ticket is refused: %v", err)
 	}
+}
+
+// The same request must not earn a confirmation ticket either.
+func TestConfirmTicket_PasskeyWithoutAnIDRefused(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	i := w.mint()
+	req := session.RestampRequest{
+		Family: i.Session.Family, Subject: w.subject, Before: w.creds.of(w.subject),
+		Added: []amr.Proof{{Kind: amr.PasskeyInput}},
+	}
+	moveEpoch(1)(w)
+	w.forget()
+	ticket, err := w.m.ConfirmTicket(w.ctx, w.st, w.creds, req, base)
+	if len(ticket) != 0 {
+		t.Errorf("a ticket of %d bytes for a passkey without an id", len(ticket))
+	}
+	w.requireRefusal("a passkey without an id", err, session.ErrRefused, audit.ReasonCredentialChanged, i.Session.Family)
 }

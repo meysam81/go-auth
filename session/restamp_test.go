@@ -297,3 +297,38 @@ func TestRestamp_StepsShared(t *testing.T) {
 		}
 	}
 }
+
+// A proof without an id names no credential. A request whose only addition has no
+// id adds nothing, for a kind the subject holds nothing of too, where an empty
+// id compares equal to an empty list.
+func TestRestamp_ProofWithoutAnIDAddsNothing(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []amr.InputKind{amr.PasskeyInput, amr.TOTPInput, amr.RecoveryInput, amr.FederatedInput, amr.OtherInput} {
+		for _, id := range [][]byte{nil, {}} {
+			w := newWorld(t)
+			i := w.mint()
+			req := session.RestampRequest{
+				Family: i.Session.Family, Subject: w.subject, Before: w.creds.of(w.subject),
+				Added: []amr.Proof{{Kind: kind, ID: id}},
+			}
+			moveEpoch(1)(w)
+			w.refusedRestamp("a proof without an id and nothing written", req, audit.ReasonCredentialChanged, i.Session.Family)
+		}
+	}
+}
+
+// Such a proof is refused as an empty Added is, whatever raised the epoch.
+func TestRestamp_AddedWithoutAnIDRefused(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	i := w.mint()
+	before := w.creds.of(w.subject)
+	w.creds.change(w.subject, func(*amr.CredentialState) {}) // the epoch only
+	got, err := w.restamp(session.RestampRequest{
+		Family: i.Session.Family, Subject: w.subject, Before: before,
+		Added: []amr.Proof{{Kind: amr.RecoveryInput}},
+	}, base)
+	if err == nil {
+		t.Fatalf("restamped to generation %d although no credential was added", got.Session.Generation)
+	}
+}
