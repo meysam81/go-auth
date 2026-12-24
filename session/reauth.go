@@ -82,9 +82,18 @@ func (r *RestampRequest) check() error {
 // subject held before its own change; otherwise pass the session's.
 //
 // A refusal is a [RefusedError] and, before the new token is written, changes
-// nothing. [ErrRetry] means a refresh won: call again with the same proof. An
-// error after the new token was written ends the session, because its token was
-// never delivered.
+// nothing. [ErrRetry] means a refresh won: call again with the same proof. A
+// failure after the store reported the new token written revokes the session,
+// because that token was never delivered.
+//
+// Two failures leave the session live although the caller got no token: the
+// store wrote the new token and its answer was lost, or that revoke failed. The
+// old token is then unknown, the record holds the new methods, AuthTime and
+// stamp, no event says so, and an access token that names the family passes
+// [Manager.VerifyFamily] again, also where the credential change before this call
+// had refused it. That lasts until a revoke, another credential change or a limit
+// of the session. On an error that is neither a refusal nor ErrRetry, make the
+// call again or end the session with [Manager.Revoke].
 func (m *Manager) Reauthenticate(ctx context.Context, st Store, cr CredentialReader, ad Admitter, req ReauthRequest, now time.Time) (Issued, error) {
 	ctx, c, cancel, err := m.begin(ctx, now)
 	if err != nil {
@@ -129,7 +138,8 @@ func (m *Manager) Reauthenticate(ctx context.Context, st Store, cr CredentialRea
 // anything but Added changed since Before, the epoch raised a second time
 // included. A credential that raises the floor above what the session proved is
 // refused with factor_required: a first passkey is confirmed with
-// [Manager.ConfirmTicket] and Reauthenticate instead.
+// [Manager.ConfirmTicket] and Reauthenticate instead. An error leaves what an
+// error of Reauthenticate leaves.
 func (m *Manager) Restamp(ctx context.Context, st Store, cr CredentialReader, ad Admitter, req RestampRequest, now time.Time) (Issued, error) {
 	ctx, c, cancel, err := m.begin(ctx, now)
 	if err != nil {

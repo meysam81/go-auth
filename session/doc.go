@@ -82,7 +82,9 @@
 // token the client presented is then judged as before, or, if a rotation was
 // activated, gets the same successor inside the window. If a re-authentication
 // was written, the old token is unknown and the user signs in again. Such a call
-// revokes no session that somebody holds.
+// revokes no session that somebody holds. After a re-authentication the family is
+// then live under its new stamp, so an access token that names it is judged by
+// that one: see [Manager.Reauthenticate].
 //
 // # What the application keeps to
 //
