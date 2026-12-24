@@ -1257,8 +1257,8 @@ addition:
    go-webauthn verifies anything, so no attestation verifier ever runs on client input.
 2. **RSA keys under 2048 bits or over 8192 bits are refused at registration**, before go-webauthn
    verifies anything. The cost of one verification grows with the modulus: measured, 1.3 ms at 8192 bits
-   and 2.2 s at 360000 bits, a key that fits in a response. A stored key over 8192 bits is refused at the
-   assertion, before its signature is checked; a stored key under 2048 bits is not judged again.
+   and 2.2 s at 360000 bits, a key that fits in a response. The upper bound also holds for a stored key at
+   every assertion, before its signature is checked; the lower bound is a rule of registration only.
 3. **User verification counts only once established** (WebAuthn Level 3 sections 4 and 7.2).
    - A registration that is not conditional sets `UVInitialized` from its own flag. Passkey
      registrations require user verification unless conditional.
@@ -1389,17 +1389,17 @@ error. An infrastructure failure or a programming error emits nothing.
 - Attestation policy, AAGUID allow-lists and the metadata service: later; no AAL3 claim until then.
 - No option to ignore unrequested extension output, no stored credential kind, no session-stamp function
   (the input id replaces it).
-- Two assertions of one device-bound key arriving out of order mark it. A client that lied about backup
-  eligibility switches counter checking off for its own credential.
-- A person holding the password and the mailbox can plant a first factor; they could also reset the
-  password. A stolen session inside the upgrade window can add an unconfirmed passkey, which proves nothing; the
-  owner is mailed.
+- The counter rule reads assertions in the order in which they arrive. Backup eligibility is what the
+  authenticator states at registration; vouching for it takes attestation, which is out (above).
+- Enrolling a first second factor takes the password and the mailbox (rule 10). The owner is mailed about
+  a conditionally created passkey, which proves nothing until it is confirmed (rule 15).
 - A recovery sheet the user does not keep, with a lost passkey, needs an operator.
-- Two concurrent assertions of one credential with a non-zero counter can fail one of them; the user
-  retries.
+- `RecordAssertion` applies one assertion per non-zero stored counter. A concurrent one that was not applied
+  is begun again.
 - `UVInitialized` set by a registration is the client's unsigned claim, made by whoever registered the
   credential.
-- A stranger holding a user handle and a credential id can learn whether the pair is held.
+- A discoverable sign-in finds the credential before it checks the signature, which needs the stored key;
+  section 5 (F-29) covers what its refusals say.
 - Every `Begin` writes a flow; rate-limit unauthenticated ones.
 
 #### Proof

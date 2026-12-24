@@ -136,7 +136,7 @@ func TestRegister_WeakRSAKeyRefused(t *testing.T) {
 		}
 	}
 
-	// A credential stored before the rule still signs in.
+	// The lower bound is a rule of registration only.
 	for _, kind := range assertions {
 		r := newTrial(t, kind, nil)
 		weak := newAuthenticator(t, webauthntest.AuthenticatorConfig{Algorithm: -257, RSABits: 1024, UserVerified: true, Discoverable: true})
