@@ -74,8 +74,11 @@ func (rp *RP) BeginPasskey(ctx context.Context, flows store.FlowStore, opts Pass
 // already marked is ErrCloneSuspected too, with no new mark and no recorded
 // use. Either is a *CloneSuspectedError, which names the subject. Every other
 // verification failure is ErrInvalidCredentials: a response larger than 64
-// KiB, one without user verification or without a user handle or with one
-// longer than 64 bytes, and an assertion the store did not record included. A
+// KiB, one from an origin that is not a configured one byte for byte, one with a
+// base64url member that is not the one spelling of its bytes (see
+// FinishRegistration), one without user verification or without a user handle or
+// with one longer than 64 bytes, and an assertion the store did not record
+// included. A
 // store error is returned wrapped. The flow is consumed by every attempt that
 // reaches it, a response that fails to parse included. That Take and the mark
 // must persist when Finish fails: pass a FlowStore outside any transaction
@@ -110,13 +113,17 @@ func (rp *RP) finishPasskey(ctx context.Context, flows store.FlowStore, creds Cr
 	if err != nil {
 		return Verified{}, false, err
 	}
-	err = refuseKeyMaterial(response)
+	err = refuseUnreadable(response)
 	if err != nil {
 		return Verified{}, false, err
 	}
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(response)
 	if err != nil {
 		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonMalformed, "unreadable assertion response", err)
+	}
+	err = rp.exactOrigin(parsed.Response.CollectedClientData.Origin)
+	if err != nil {
+		return Verified{}, false, err
 	}
 	switch n := len(parsed.Response.UserHandle); {
 	case n == 0:

@@ -364,6 +364,12 @@ func refusals() []refusal {
 				return editResponse(t, resp, func(m map[string]json.RawMessage) { m["attestationObject"] = json.RawMessage(`"____"`) })
 			})
 		}},
+		{name: "a padded member", reason: audit.ReasonMalformed, kinds: allKinds, run: func(t *testing.T, r *trial) error {
+			t.Helper()
+			return r.runEdited(t, func(resp []byte) []byte {
+				return setMember(t, resp, "rawId", quoted(t, memberOf(t, resp, "rawId")+"="))
+			})
+		}},
 		{name: "a stored credential without a key", reason: audit.ReasonMalformed, kinds: assertions, resolved: true, run: func(t *testing.T, r *trial) error {
 			t.Helper()
 			return withStored(t, r, func(c *webauthn.Credential) { c.PublicKey = nil })
@@ -375,7 +381,7 @@ func refusals() []refusal {
 		}},
 
 		{name: "wrong challenge", reason: audit.ReasonClaims, kinds: allKinds[:2], run: tampered(wrongChallenge)},
-		{name: "wrong origin", reason: audit.ReasonClaims, kinds: allKinds[:2], run: tampered(wrongOrigin)},
+		{name: "wrong origin", reason: audit.ReasonClaims, kinds: allKinds, run: tampered(wrongOrigin)},
 
 		{name: "wrong challenge", reason: audit.ReasonSignature, kinds: second, run: tampered(wrongChallenge)},
 		{name: "corrupt signature", reason: audit.ReasonSignature, kinds: assertions, resolved: true, run: tampered(func(c *webauthntest.Ceremony) {

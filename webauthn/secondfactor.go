@@ -111,7 +111,9 @@ func (rp *RP) BeginSecondFactor(ctx context.Context, flows store.FlowStore, cred
 // valid signature of a credential already marked is ErrCloneSuspected too,
 // with no new mark and no recorded use. Either is a *CloneSuspectedError. Every
 // other verification failure is ErrInvalidCredentials: a response larger than
-// 64 KiB and an assertion the store did not record included. A store error is
+// 64 KiB, one from an origin that is not a configured one byte for byte, one with
+// a base64url member that is not the one spelling of its bytes (see
+// FinishRegistration), and an assertion the store did not record included. A store error is
 // returned wrapped. The flow is consumed by every attempt that reaches it, a
 // response that fails to parse included. That Take and the mark must persist
 // when Finish fails: pass a FlowStore outside any transaction you roll back on
@@ -144,13 +146,17 @@ func (rp *RP) finishSecondFactor(ctx context.Context, flows store.FlowStore, cre
 	if err != nil {
 		return Verified{}, false, err
 	}
-	err = refuseKeyMaterial(response)
+	err = refuseUnreadable(response)
 	if err != nil {
 		return Verified{}, false, err
 	}
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(response)
 	if err != nil {
 		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonMalformed, "unreadable assertion response", err)
+	}
+	err = rp.exactOrigin(parsed.Response.CollectedClientData.Origin)
+	if err != nil {
+		return Verified{}, false, err
 	}
 
 	// Check 6, against the credentials the subject holds now: one removed

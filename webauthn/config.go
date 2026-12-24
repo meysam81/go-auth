@@ -39,7 +39,7 @@ var (
 type Config struct {
 	RPID       string           // registrable domain or the origin's host; fixed for the life of every credential
 	RPName     string           // shown by credential managers
-	Origins    []string         // exact origins; https, except http://localhost for development
+	Origins    []string         // compared byte for byte, so as a browser writes them; https, or http://localhost when RPID is localhost
 	Audit      audit.Logger     // required; audit.Discard() records nothing by name
 	Algorithms []int            // COSE; default -8, -7, -257
 	Timeout    time.Duration    // default 5 min, within 30 s to 15 min
@@ -50,6 +50,7 @@ type Config struct {
 // returns an error.
 type RP struct {
 	id         string
+	origins    []string
 	algorithms []int
 	timeout    time.Duration
 	now        func() time.Time
@@ -58,8 +59,9 @@ type RP struct {
 }
 
 // New validates cfg and returns the relying party. It refuses an origin whose
-// host is neither the RP ID nor a subdomain of it, and a nil Audit, a typed nil
-// included.
+// host is neither the RP ID nor a subdomain of it, one that no browser sends (a
+// trailing slash, an upper-case letter, a port that is the default of its scheme),
+// which would refuse every ceremony, and a nil Audit, a typed nil included.
 func New(cfg Config) (*RP, error) {
 	if err := validateRPID(cfg.RPID); err != nil {
 		return nil, err
@@ -115,7 +117,9 @@ func New(cfg Config) (*RP, error) {
 	if err != nil {
 		return nil, fmt.Errorf("webauthn: configuration refused: %w", err)
 	}
-	return &RP{id: cfg.RPID, algorithms: algs, timeout: timeout, now: now, audit: cfg.Audit, wa: wa}, nil
+	return &RP{
+		id: cfg.RPID, origins: slices.Clone(cfg.Origins), algorithms: algs, timeout: timeout, now: now, audit: cfg.Audit, wa: wa,
+	}, nil
 }
 
 // ID returns the relying party ID, "" on a nil or zero RP.
@@ -169,6 +173,10 @@ func validateOrigin(o, rpid string) error {
 	if !isASCII(host) {
 		return fmt.Errorf("webauthn: origin %q must use the punycode form of its host", o)
 	}
+	if strings.ContainsAny(host, "*<>]") {
+		// Chrome escapes the first and refuses the others; net/url takes them.
+		return fmt.Errorf("webauthn: origin %q has a host that no browser writes so", o)
+	}
 	if err := validatePort(o, u); err != nil {
 		return err
 	}
@@ -185,6 +193,17 @@ func validateOrigin(o, rpid string) error {
 		return fmt.Errorf("webauthn: origin %q is neither the RP ID nor a subdomain of it", o)
 	}
 	return nil
+}
+
+// exactOrigin refuses an origin that is not a configured one, byte for byte.
+// go-webauthn compares less: it folds letter case, drops a default port and
+// ignores a path, a query, a fragment and user information. A browser writes one
+// spelling (RFC 6454 section 6.2), so any other is not from a browser.
+func (rp *RP) exactOrigin(o string) error {
+	if slices.Contains(rp.origins, o) {
+		return nil
+	}
+	return fail(ErrInvalidCredentials, audit.ReasonClaims, "origin is not a configured one", nil)
 }
 
 func resolveAlgorithms(in []int) ([]int, error) {
@@ -214,7 +233,7 @@ func isASCII(s string) bool {
 }
 
 // validatePort refuses a port a browser never sends: empty after the colon,
-// zero, above 65535 or written with a leading zero.
+// zero, above 65535, written with a leading zero, or the default of the scheme.
 func validatePort(o string, u *url.URL) error {
 	port := u.Port()
 	if port == "" {
@@ -226,6 +245,9 @@ func validatePort(o string, u *url.URL) error {
 	n, err := strconv.Atoi(port)
 	if err != nil || n < 1 || n > 65535 || port[0] == '0' {
 		return fmt.Errorf("webauthn: origin %q has an invalid port", o)
+	}
+	if u.Scheme == "https" && n == 443 || u.Scheme == "http" && n == 80 {
+		return fmt.Errorf("webauthn: origin %q names the default port of its scheme, which a browser leaves out", o)
 	}
 	return nil
 }

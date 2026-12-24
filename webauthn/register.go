@@ -135,7 +135,9 @@ func (rp *RP) registrationOptions(u *user, opts RegistrationOptions) []gowebauth
 // names, and stores the credential.
 //
 // Every verification failure is ErrInvalidCredentials, a response larger than
-// 64 KiB included. A credential ID any subject already holds is returned so
+// 64 KiB included, one from an origin that is not a configured one byte for
+// byte, and one with a base64url member that is padded, broken over lines or
+// otherwise not the one spelling of its bytes, which toJSON() always sends. A credential ID any subject already holds is returned so
 // that errors.Is(err, store.ErrDuplicate) holds; the application must not
 // resolve it by re-binding the credential. Any other store error is returned
 // wrapped. The flow is consumed by every attempt that reaches it, a response
@@ -161,13 +163,17 @@ func (rp *RP) finishRegistration(ctx context.Context, flows store.FlowStore, cre
 	if err != nil {
 		return Credential{}, err
 	}
-	err = refuseKeyMaterial(response)
+	err = refuseUnreadable(response)
 	if err != nil {
 		return Credential{}, err
 	}
 	parsed, err := protocol.ParseCredentialCreationResponseBytes(response)
 	if err != nil {
 		return Credential{}, fail(ErrInvalidCredentials, audit.ReasonMalformed, "unreadable registration response", err)
+	}
+	err = rp.exactOrigin(parsed.Response.CollectedClientData.Origin)
+	if err != nil {
+		return Credential{}, err
 	}
 	// go-webauthn checks the challenge, type, origin, crossOrigin and
 	// topOrigin, the RP ID hash, UP (unless conditional), UV when the session
