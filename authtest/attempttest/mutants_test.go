@@ -558,6 +558,13 @@ func brokenHits() []broken {
 		hit("HitCutsLongWindow", "WindowsOfEveryLength", func(s *brokenStore, key string, w time.Duration, now time.Time) (attempt.Count, error) {
 			return s.rightHit(key, time.Duration(uint32(w.Milliseconds()))*time.Millisecond, now)
 		}),
+		hit("HitCutsLongWindowInSilence", "WindowsOfEveryLength", func(s *brokenStore, key string, w time.Duration, now time.Time) (attempt.Count, error) {
+			c, err := s.rightHit(key, w, now)
+			if err == nil && w > 60*day && c.N == 1 {
+				s.write(key, attempt.Count{N: 1, ResetAt: now.Add(60 * day)})
+			}
+			return c, err
+		}),
 
 		// A zero now is refused, by an error that is no answer about the budget.
 		hit("HitAcceptsZeroNow", "HitZeroNowRefused", func(s *brokenStore, key string, w time.Duration, now time.Time) (attempt.Count, error) {
@@ -729,6 +736,12 @@ func brokenPeeks() []broken {
 			}
 			return s.rightPeek(key, now)
 		}),
+		peek("PeekZeroNowForgetsAndFails", "PeekZeroNowRefused", func(s *brokenStore, key string, now time.Time) (attempt.Count, error) {
+			if now.IsZero() {
+				s.forget(key)
+			}
+			return s.rightPeek(key, now)
+		}),
 		peek("PeekZeroNowAnswersTheCount", "PeekZeroNowRefused", func(s *brokenStore, key string, now time.Time) (attempt.Count, error) {
 			c, err := s.rightPeek(key, now)
 			if err != nil {
@@ -754,6 +767,19 @@ func brokenSweeps() []broken {
 				return s.rightSweep(before, limit)
 			}
 			return len(s.closed(before, limit)), nil
+		}),
+		sweep("SweepTakesOpenWindowsInSilence", "SweepTakesOnlyClosedWindows", func(s *brokenStore, before time.Time, limit int) (int, error) {
+			n, err := s.rightSweep(before, limit)
+			if err == nil && n > 0 {
+				for _, key := range s.matching(func(string) bool { return true }) {
+					s.forget(key)
+				}
+			}
+			return n, err
+		}),
+		sweep("SweepReportsNothing", "SweepTakesOnlyClosedWindows", func(s *brokenStore, before time.Time, limit int) (int, error) {
+			_, err := s.rightSweep(before, limit)
+			return 0, err
 		}),
 		sweep("SweepIgnoresTheLimit", "SweepHonoursTheLimit", func(s *brokenStore, before time.Time, limit int) (int, error) {
 			if limit < 1 {
@@ -838,6 +864,9 @@ func brokenMarks() []broken {
 		mark("MarkedReadsOnlyTheLastKey", "MarkedAnswersOverAnyKey", methods{marked: func(s *brokenStore, keys []string) (bool, error) {
 			return s.rightMarked(keys[len(keys)-1:])
 		}}),
+		mark("MarkedReadsOnlyTheEnds", "MarkedAnswersOverAnyKey", methods{marked: func(s *brokenStore, keys []string) (bool, error) {
+			return s.rightMarked([]string{keys[0], keys[len(keys)-1]})
+		}}),
 		mark("MarkedNeedsEveryKey", "MarkedAnswersOverAnyKey", methods{marked: func(s *brokenStore, keys []string) (bool, error) {
 			return !slices.ContainsFunc(keys, func(key string) bool { return !s.isMarked(key) }), nil
 		}}),
@@ -849,6 +878,12 @@ func brokenMarks() []broken {
 		mark("MarkAgainFails", "MarkedAnswersOverAnyKey", methods{mark: func(s *brokenStore, key string, now time.Time) error {
 			if s.isMarked(key) {
 				return errors.New("duplicate key")
+			}
+			return s.rightMark(key, now)
+		}}),
+		mark("MarkDropsLongKeys", "MarksCompareAsBytes", methods{mark: func(s *brokenStore, key string, now time.Time) error {
+			if len(key) == maxKey && !now.IsZero() {
+				return nil
 			}
 			return s.rightMark(key, now)
 		}}),

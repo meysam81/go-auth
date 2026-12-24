@@ -46,6 +46,8 @@ func TestKey_RefusesMissingAndEmptyParts(t *testing.T) {
 			t.Errorf("%s: a key beside the error", name)
 		}
 	}
+	_, err := r.Key("a", "", "c")
+	requireNames(t, err, "part 2 of 3")
 }
 
 // stored returns the key that the store saw when l hit k.

@@ -121,7 +121,9 @@ func TestChargeSources_Refusals(t *testing.T) {
 		r.log.want(t, what)
 	}
 	r := newGuardRig(t)
-	requirePlain(t, "an invalid client", r.ChargeSources(t.Context(), r.store, netip.Addr{}, attempt.Proceed, false, future))
+	err := r.ChargeSources(t.Context(), r.store, netip.Addr{}, attempt.Proceed, false, future)
+	requirePlain(t, "an invalid client", err)
+	requireNames(t, err, "client address")
 	requirePlain(t, "no store", r.ChargeSources(t.Context(), nil, four, attempt.Proceed, false, future))
 	if calls := r.store.made(); len(calls) != 0 {
 		t.Errorf("the store was called: %+v", calls)
