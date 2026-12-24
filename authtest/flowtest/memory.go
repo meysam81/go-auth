@@ -38,6 +38,10 @@ func (m *MemoryStore) Put(_ context.Context, id string, f store.Flow, now time.T
 	if err := refusePut(id, f.Kind, now); err != nil {
 		return err
 	}
+	return m.insert(id, f, now)
+}
+
+func (m *MemoryStore) insert(id string, f store.Flow, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if held, ok := m.flows[id]; ok && held.flow.ExpiresAt.After(now) {
@@ -77,6 +81,10 @@ func (m *MemoryStore) Take(_ context.Context, id, kind string, now time.Time) (s
 	if now.IsZero() {
 		return store.Flow{}, errors.New("flowtest: take flow: zero now")
 	}
+	return m.consume(id, kind, now)
+}
+
+func (m *MemoryStore) consume(id, kind string, now time.Time) (store.Flow, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	held, ok := m.flows[id]

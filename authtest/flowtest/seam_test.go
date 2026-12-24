@@ -66,14 +66,6 @@ func (s *seamStore) Take(ctx context.Context, id, kind string, now time.Time) (s
 	return s.MemoryStore.Take(ctx, id, kind, now)
 }
 
-// held returns the entry under id.
-func (m *MemoryStore) held(id string) (memoryFlow, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	e, ok := m.flows[id]
-	return e, ok
-}
-
 // seamIn returns a Seam that runs in the named methods only.
 func seamIn(methods ...string) func(*testing.T, func()) store.FlowStore {
 	return func(_ *testing.T, between func()) store.FlowStore {
