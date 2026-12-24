@@ -362,8 +362,8 @@ func zeroNowRefused(t *testing.T, s probe) {
 	for _, tc := range []struct{ why, id string }{{"a live flow", id}, {"an expired flow", expired}} {
 		got, err := s.store.Take(s.ctx, tc.id, suiteKind, time.Time{})
 		requireRefusal(t, "Take of "+tc.why+" at a zero now", err)
-		if got.Kind != "" || len(got.Payload) != 0 || !got.ExpiresAt.IsZero() {
-			t.Fatalf("Take of %s at a zero now returned a flow of kind %q, want the zero Flow", tc.why, got.Kind)
+		if field := roundtrip.Diff(got, store.Flow{}); field != "" {
+			t.Fatalf("Take of %s at a zero now returned a flow with its %s set, want the zero Flow", tc.why, field)
 		}
 	}
 	s.take(t, "a live flow after a take at a zero now", id, f, future)
@@ -445,7 +445,7 @@ func raceAll(t *testing.T, method string, lost error, call func(caller int) erro
 	}
 	close(start)
 	wg.Wait()
-	if won.Load() != 1 || refused.Load() != raceCallers-1 || other.Load() != 0 {
+	if won.Load() != 1 || refused.Load() != raceCallers-1 {
 		t.Fatalf("%d concurrent calls of %s: %d won, %d answered %q, %d other errors; want exactly 1, %d, 0 (it must be one atomic step, never a read then a write)",
 			raceCallers, method, won.Load(), refused.Load(), lost, other.Load(), raceCallers-1)
 	}
@@ -517,8 +517,11 @@ func putInsideTake(t *testing.T, s probe, race func(first, second func())) {
 		func() { got, takeErr = s.store.Take(s.ctx, id, suiteKind, future) },
 		func() { putErr = s.store.Put(s.ctx, id, flowOf("second", f.ExpiresAt), future) },
 	)
-	if field := roundtrip.Diff(got, f); takeErr != nil || field != "" {
-		t.Fatalf("Take with a Put inside it: error = %v, differing field %q; want the stored flow", takeErr, field)
+	if takeErr != nil {
+		t.Fatalf("Take with a Put inside it: %v", takeErr)
+	}
+	if field := roundtrip.Diff(got, f); field != "" {
+		t.Fatalf("Take with a Put inside it returned a flow whose %s differs", field)
 	}
 	if !errors.Is(putErr, store.ErrDuplicate) {
 		t.Fatalf("Put of the id while its Take runs: error = %v, want store.ErrDuplicate", putErr)

@@ -179,6 +179,27 @@ func withFlow(edit func(store.Flow) store.Flow) putFunc {
 	}
 }
 
+// withNow returns both methods with every now passed through edit, a zero one
+// left alone.
+func withNow(edit func(time.Time) time.Time) (putFunc, takeFunc) {
+	return func(s *brokenStore, id string, f store.Flow, now time.Time) error {
+			if err := refusePut(id, f.Kind, now); err != nil {
+				return err
+			}
+			return s.insert(id, f, edit(now))
+		}, func(s *brokenStore, id, kind string, now time.Time) (store.Flow, error) {
+			if now.IsZero() {
+				return s.rightTake(id, kind, now)
+			}
+			return s.consume(id, kind, edit(now))
+		}
+}
+
+// wallClock returns the clock reading of at as if it were in UTC.
+func wallClock(at time.Time) time.Time {
+	return time.Date(at.Year(), at.Month(), at.Day(), at.Hour(), at.Minute(), at.Second(), at.Nanosecond(), time.UTC)
+}
+
 // accepting returns a Put that leaves out the refusal of what wrong describes.
 func accepting(wrong func(id, kind string, now time.Time) bool) putFunc {
 	return func(s *brokenStore, id string, f store.Flow, now time.Time) error {
@@ -193,6 +214,21 @@ func accepting(wrong func(id, kind string, now time.Time) bool) putFunc {
 func brokenStores() []broken {
 	foldPut, foldTake := withID(strings.ToLower)
 	trimPut, trimTake := withID(func(id string) string { return strings.TrimRight(id, " ") })
+	clockPut, clockTake := withNow(func(time.Time) time.Time { return time.Now() })
+	behindPut, behindTake := withNow(func(now time.Time) time.Time {
+		if _, offset := now.Zone(); offset < 0 {
+			return wallClock(now)
+		}
+		return now
+	})
+	aheadPut, aheadTake := withNow(func(now time.Time) time.Time {
+		if _, offset := now.Zone(); offset > 0 {
+			return wallClock(now)
+		}
+		return now
+	})
+	earlyPut, earlyTake := withNow(func(now time.Time) time.Time { return now.Add(30 * time.Minute) })
+	dropZone := withFlow(func(f store.Flow) store.Flow { f.ExpiresAt = wallClock(f.ExpiresAt); return f })
 	cutPut, cutTake := withID(func(id string) string { return id[:min(len(id), 254)] })
 	return []broken{
 		// What Put stores.
@@ -201,11 +237,8 @@ func brokenStores() []broken {
 			f.Payload = f.Payload[:min(len(f.Payload), 64<<10-1)]
 			return f
 		})},
-		{name: "InstantsDropZone", fails: "RoundTripsEveryField", put: withFlow(func(f store.Flow) store.Flow {
-			at := f.ExpiresAt
-			f.ExpiresAt = time.Date(at.Year(), at.Month(), at.Day(), at.Hour(), at.Minute(), at.Second(), at.Nanosecond(), time.UTC)
-			return f
-		})},
+		{name: "InstantsDropZone", fails: "RoundTripsEveryField", put: dropZone},
+		{name: "ExpiryDropsZone", fails: "ExpiredIsNotFound", put: dropZone},
 		{name: "InstantsCutToMillisecond", fails: "RoundTripsEveryField", put: withFlow(func(f store.Flow) store.Flow {
 			f.ExpiresAt = f.ExpiresAt.Truncate(time.Millisecond)
 			return f
@@ -222,6 +255,12 @@ func brokenStores() []broken {
 		}},
 		{name: "TakeReadThenWrite", fails: "InterleavedTake/OneWinner", take: takeReadThenWrite, seam: "Take"},
 		{name: "TakeRacesUndeclared", fails: "ConcurrentTake_OneWinner", take: takeReadThenWrite, undeclared: true},
+		{name: "TakeLoserGetsAnotherError", fails: "ConcurrentTake_OneWinner", take: func(s *brokenStore, id, kind string, now time.Time) (store.Flow, error) {
+			if e, _ := s.held(id); e.used && !now.IsZero() {
+				return store.Flow{}, errors.New("conflict")
+			}
+			return s.rightTake(id, kind, now)
+		}},
 		{name: "TakeDeletesThenMarks", fails: "InterleavedTake/HeldIDStaysHeld", seam: "Take", take: takeInSteps(func(s *brokenStore, id string) {
 			s.remove(id)
 			s.between()
@@ -240,21 +279,11 @@ func brokenStores() []broken {
 			}
 			return s.consume(id, kind, now.Add(-1))
 		}},
-		{
-			name: "StoreClock", fails: "InstantsDecideNotTheWallClock",
-			put: func(s *brokenStore, id string, f store.Flow, now time.Time) error {
-				if err := refusePut(id, f.Kind, now); err != nil {
-					return err
-				}
-				return s.insert(id, f, time.Now())
-			},
-			take: func(s *brokenStore, id, kind string, now time.Time) (store.Flow, error) {
-				if now.IsZero() {
-					return s.rightTake(id, kind, now)
-				}
-				return s.consume(id, kind, time.Now())
-			},
-		},
+		{name: "StoreClock", fails: "InstantsDecideNotTheWallClock", put: clockPut, take: clockTake},
+		{name: "NowDropsZoneBehindUTC", fails: "InstantsDecideNotTheWallClock", put: behindPut, take: behindTake},
+		{name: "NowDropsZoneAheadOfUTC", fails: "InstantsDecideNotTheWallClock", put: aheadPut, take: aheadTake},
+		{name: "PutFreesIDEarly", fails: "InstantsDecideNotTheWallClock", put: earlyPut},
+		{name: "TakeExpiresEarly", fails: "InstantsDecideNotTheWallClock", take: earlyTake},
 
 		// A refused Take answers ErrNotFound and writes nothing.
 		{name: "TakeIgnoresKind", fails: "OtherKindLeavesFlowUsable", take: func(s *brokenStore, id, _ string, now time.Time) (store.Flow, error) {
@@ -305,6 +334,13 @@ func brokenStores() []broken {
 				return store.Flow{}, store.ErrNotFound
 			}
 			return s.rightTake(id, kind, now)
+		}},
+		{name: "TakeZeroNowLeaksFlow", fails: "ZeroNowRefused", take: func(s *brokenStore, id, kind string, now time.Time) (store.Flow, error) {
+			f, err := s.rightTake(id, kind, now)
+			if e, _ := s.held(id); now.IsZero() {
+				f = e.flow
+			}
+			return f, err
 		}},
 		{name: "PutAcceptsZeroNow", fails: "ZeroNowRefused", put: accepting(func(_, _ string, now time.Time) bool { return now.IsZero() })},
 
@@ -378,9 +414,23 @@ func TestMutants_WithoutAFaultPass(t *testing.T) {
 	t.Parallel()
 	same := func(id string) string { return id }
 	put, take := withID(same)
+	nowPut, nowTake := withNow(func(now time.Time) time.Time { return now })
+	// The contract leaves both open: a store may refuse a flow that is expired
+	// when it is put, and may never free an id.
+	strict := func(s *brokenStore, id string, f store.Flow, now time.Time) error {
+		if _, ok := s.held(id); ok && !now.IsZero() {
+			return store.ErrDuplicate
+		}
+		if !f.ExpiresAt.After(now) {
+			return errors.New("expired")
+		}
+		return s.rightPut(id, f, now)
+	}
 	for _, b := range []broken{
 		{name: "Neither"},
 		{name: "IDs", put: put, take: take},
+		{name: "Now", put: nowPut, take: nowTake},
+		{name: "Strict", put: strict},
 		{name: "Flow", put: withFlow(func(f store.Flow) store.Flow { return f })},
 		{name: "Refusals", put: accepting(func(string, string, time.Time) bool { return false })},
 	} {
