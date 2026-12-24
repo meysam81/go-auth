@@ -348,7 +348,9 @@ if err != nil {
 ```
 
 `hydra.New` takes a `hydra.Config` with the admin URL and the same kind of client. Every login or
-consent challenge Hydra no longer holds is `hydra.ErrInvalidChallenge`.
+consent challenge Hydra says it no longer holds is `hydra.ErrInvalidChallenge`; a 404 from anything
+else is a server failure. Grant the audience `oauthrs.RequireAudience` asks for with
+`AcceptConsent.GrantAudience`, and choose it yourself: never copy `ConsentRequest.RequestedAudience`.
 
 ## v1
 

@@ -139,7 +139,7 @@ what its row lists, beside the standard library.
 | `oidcrp`                                                                | designed                | relying party for OpenID Connect and plain OAuth 2.0; presets as data: handshake in, verified facts out                                                               | `keyring`, `audit`, `store`, `httpx`                                                      | `github.com/coreos/go-oidc/v3` (with `go-jose/v4`), `golang.org/x/oauth2` |
 | `httpmw`                                                                | designed                | the session cookie, origin guards, client address, credential extraction, session and access-token middleware                                                         | `keyring`, `audit`, `amr`, `session`, `jwtx`                                              | none                                                                      |
 | `oauthrs`                                                               | built                   | bearer extraction, introspection under required choices, protected-resource metadata, challenges                                                                      | `internal/outbound`                                                                       | none                                                                      |
-| `hydra`                                                                 | built, changes designed | Ory Hydra admin client: login and consent answers with audience, revocation, clients                                                                                  | `internal/outbound`                                                                       | none                                                                      |
+| `hydra`                                                                 | built                   | Ory Hydra admin client: login and consent answers with audience, revocation, clients                                                                                  | `internal/outbound`                                                                       | none                                                                      |
 | `sqlstore`                                                              | designed                | the typed stores and the flow store on SQLite and PostgreSQL                                                                                                          | `store`, `keyring`, `amr`, `session`, `token`, `attempt`, `challenge`, `totp`, `recovery` | none, no driver; PostgreSQL 15+ and SQLite 3.37+                          |
 | `sqlstore/webauthnstore`                                                | designed                | the WebAuthn stores on the same schema                                                                                                                                | `sqlstore`, `store`, `webauthn`                                                           | none                                                                      |
 | `authtest/...`                                                          | built, changes designed | one conformance suite per contract, memory stores, a virtual authenticator, a mock identity provider                                                                  | the package under test and its row, and the internal test helpers                         | the package's own                                                         |
@@ -1307,32 +1307,71 @@ and the introspection answer. A job runs the package against a real Ory Hydra.
 
 ### 6.18 `hydra`: authorization-server admin client
 
-An application that delegates its authorization server to Ory Hydra (decision 12) still owns sign-in and consent. This client reads Hydra's login and consent
-requests and carries the application's answer back, lists and revokes consent
-sessions, ends login sessions, and lists and deletes registered clients.
+#### Purpose
 
-- It decides nothing: the subject, the scopes granted and the claims put on the
-  access token are the application's arguments, so §1 holds.
-- An empty challenge, one Hydra does not know (404) and one it reports as
-  an expired one (Hydra v26 answers 401 `request_unauthorized`; 409 and 410 are
-  kept defensively) are `ErrInvalidChallenge` whatever status Hydra used, so
-  the browser is answered alike (§5). Any other 401 is an infrastructure
-  failure. Answering a challenge twice
-  before the browser follows the redirect is not an error: Hydra overwrites the
-  first answer.
-- `OAuthClient` carries the metadata that enables OIDC request objects
-  (`RequestObjectSigningAlg`, `JWKS`, `JWKSURI`, `RequestURIs`) so the
-  application can refuse such clients; `JWKS` is nil only when absent, null or
-  `{}`: any object with a member (`{"keys":[]}` included, which Hydra still
-  honors for a request object) is registered.
-- A list that pages (consent sessions, clients) is read through the next-page
-  links; a link it cannot follow, or more than 50 pages of consent sessions, is
-  an error rather than a shorter list, so a sweep never misses a grant.
-- A revocation names what it revokes: one consent request, or a subject with
-  one client or all of them; a subject's login sessions, or one session.
-- The outbound rules of `oauthrs` apply, with a 1 MiB cap. The admin API has no
-  authentication of its own: the application reaches it over a network it
-  controls.
+A client for the Ory Hydra admin API: read and answer login and consent requests, revoke consent and
+login sessions, list and delete clients. It decides nothing: subject, scopes, audience and claims are
+the application's arguments.
+
+#### Surface
+
+`Config{AdminURL string; HTTPClient *http.Client}`, `New`, `Client`, `OAuthClient`, `LoginRequest`,
+`AcceptLogin`, `ConsentRequest`, `ConsentSession`, `Reject`, `RevokeConsent`, `RevokeLogin`,
+`ClientPage`, `GrantedConsent`, `ErrInvalidChallenge` and the methods are as shipped. One field is added:
+
+```go
+type AcceptConsent struct {
+	GrantScope    []string       `json:"grant_scope"`
+	GrantAudience []string       `json:"grant_access_token_audience,omitempty"` // nil grants none
+	Remember      bool           `json:"remember"`
+	Session       ConsentSession `json:"session"`
+}
+```
+
+`New` refuses a nil client and one without a `Timeout`; a nil or zero `Client` returns a plain error.
+
+#### Behaviour
+
+1. A 404 means an unknown challenge or client only when Hydra's own error body for that call says so;
+   any other 404 is an infrastructure failure, so a wrong base URL never reads as an expired challenge
+   or a successful deletion.
+2. A revocation or deletion is done only on 204: a proxy answering 200 to everything would report
+   removals that never happened.
+3. 401 `request_unauthorized`, 409 and 410 are `ErrInvalidChallenge`.
+4. `redirect_to` must be an absolute `http` or `https` URL with a host, because the browser is sent there.
+5. A repeated page token is refused, and consent listing stops at 50 pages; a caller looping over clients
+   bounds its own loop.
+6. `DeleteClient`, the only method that puts a caller's id into a request path, refuses an empty id, a dot
+   segment and an id that ends in a slash before it sends anything: such an id does not survive as a path
+   segment, so the request would not name that client. The error matches no sentinel.
+
+Duties of the application: require the consent subject to equal the signed-in one, and finish every
+other check, before accepting; run the account check again on `Skip`; choose `GrantAudience` itself and
+never copy the requested one; choose what `Reject` reveals; revoke consent sessions when a credential
+change should end delegated access. A grant or a sign-in begins when the browser follows
+the accept's redirect, and a revocation covers those that have begun: when it must also cover what was
+accepted just before it, revoke again once `ttl.login_consent_request` has passed since the accept (measured
+on v26.2.0).
+
+#### Store methods, persisted formats, audit events
+
+None.
+
+#### Dependencies
+
+The standard library and `internal/outbound`.
+
+#### Out, and residuals
+
+No authorization server and no handlers for login or consent pages; the admin API has no
+authentication of its own.
+
+#### Proof
+
+Tests cover foreign 404 bodies on each call, other success statuses on removals, the granted audience,
+script redirects and pagination cycles. Fuzz targets cover the client JSON and the `Link` header. The
+real-Hydra job captures the error bodies, the 204 answers, the audience in introspection and that each answer
+to a challenge has a redirect of its own, of which the one the browser follows counts (measured on v26.2.0).
 
 ### 6.19 `sqlstore`: the stores on SQLite and PostgreSQL
 
