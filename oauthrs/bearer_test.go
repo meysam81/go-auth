@@ -111,3 +111,38 @@ func TestHasBearer_RFC6750Section3_1(t *testing.T) {
 		})
 	}
 }
+
+// CWE-180: a token has one spelling and one length bound, so two parties that
+// read the same header never disagree on the token or on its cache key.
+func TestBearerToken_OneSpellingBounded(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		token string
+		ok    bool
+	}{
+		"4096 bytes":             {strings.Repeat("a", 4096), true},
+		"4097 bytes":             {strings.Repeat("a", 4097), false},
+		"padding at the end":     {"ab==", true},
+		"percent-encoded":        {"%41", false},
+		"= inside":               {"a=b", false},
+		"two joined by a comma":  {"a, Bearer b", false},
+		"comma without a space":  {"a,b", false},
+		"trailing space":         {"a ", false},
+		"trailing tab":           {"a\t", false},
+		"NUL":                    {"a\x00", false},
+		"DEL":                    {"a\x7f", false},
+		"a letter outside ASCII": {"a\u00e9", false},
+		"a Cyrillic look-alike":  {"\u0430", false},
+		"an invalid UTF-8 byte":  {"a\xff", false},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/mcp", http.NoBody)
+		r.Header["Authorization"] = []string{"Bearer " + tt.token}
+		got, err := oauthrs.BearerToken(r)
+		if tt.ok && (err != nil || got != tt.token) {
+			t.Errorf("%s: BearerToken = %.20q, %v; want it byte for byte", name, got, err)
+		}
+		if !tt.ok && (got != "" || !errors.Is(err, oauthrs.ErrInvalidToken)) {
+			t.Errorf("%s: BearerToken = %.20q, %v; want a refusal", name, got, err)
+		}
+	}
+}
