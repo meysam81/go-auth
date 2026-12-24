@@ -97,6 +97,16 @@ linters:
           allow:
             - $gostd
 
+        # audit is a vocabulary too; its events name the methods of amr.
+        audit:
+          files:
+            - "**/audit/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/amr
+
         # oauthrs and hydra speak HTTP and JSON to a server the application
         # names: the standard library and the module's bounded client are all
         # they need, so a consumer of either compiles nothing else.
