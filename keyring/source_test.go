@@ -133,7 +133,7 @@ func (s *source) public(e ast.Expr) bool {
 	case *ast.BasicLit:
 		return true
 	case *ast.Ident:
-		return x.Name == "nil" || x.Name == "id" || x.Name == "ID" || s.constants[x.Name]
+		return x.Name == "nil" || s.constants[x.Name]
 	case *ast.SelectorExpr:
 		return x.Sel.Name == "id" || x.Sel.Name == "ID"
 	case *ast.CallExpr:
@@ -157,6 +157,8 @@ func (s *source) timingLeaks() []string {
 	variableTime := []string{
 		"slices.Equal", "slices.EqualFunc", "slices.Compare", "slices.CompareFunc",
 		"strings.Compare", "strings.EqualFold", "cmp.Compare",
+		"slices.Contains", "slices.Index", "slices.BinarySearch",
+		"strings.Contains", "strings.HasPrefix", "strings.HasSuffix", "strings.Index",
 	}
 	for _, file := range s.files {
 		ast.Inspect(file, func(n ast.Node) bool {
@@ -246,6 +248,8 @@ func same(a, b []byte) bool { return len(a) == size && a != nil && hmac.Equal(a,
 			{"array conversion", `"crypto/hmac"`, "return [32]byte(d) == [32]byte(o)", "Digest.Equal never calls hmac.Equal|plain =="},
 			{"byte loop", `"crypto/hmac"`, "for i := range d { if d[i] != o[i] { return false } }; return true", "Digest.Equal never calls hmac.Equal|plain !="},
 			{"switch", `"crypto/hmac"`, "switch string(d) { case string(o): return true; default: return false }", "Digest.Equal never calls hmac.Equal|plain switch"},
+			{"prefix", `"crypto/hmac"; "strings"`, "return strings.HasPrefix(string(d), string(o)) && hmac.Equal(d, o)", "strings.HasPrefix"},
+			{"a variable named like an id", `"crypto/hmac"`, "if id := string(d); id == string(o) { return true }; return hmac.Equal(d, o)", "plain =="},
 			{"beside a correct one", `"crypto/hmac"`, "return string(d) == string(o) || hmac.Equal(d, o)", "plain =="},
 		} {
 			s, err := parseSource(map[string]string{"p.go": fmt.Sprintf(frame, c.imports, c.body)})
