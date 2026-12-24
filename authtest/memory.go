@@ -3,9 +3,12 @@ package authtest
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
@@ -15,49 +18,75 @@ import (
 // never production: it forgets everything on exit and shares nothing between
 // processes.
 type memoryFlowStore struct {
-	now   func() time.Time
-	flows map[string]store.Flow
+	flows map[string]memoryFlow
 	mu    sync.Mutex
 }
 
-// NewMemoryFlowStore returns an in-memory [store.FlowStore] for tests and
-// examples, never production. now supplies the clock used for expiry; nil
-// means [time.Now]. It copies flows on the way in and out, so a caller that
-// edits a returned payload cannot change what is stored.
-func NewMemoryFlowStore(now func() time.Time) store.FlowStore {
-	if now == nil {
-		now = time.Now
-	}
-	return &memoryFlowStore{now: now, flows: make(map[string]store.Flow)}
+// memoryFlow is a stored flow and whether it was taken. A taken entry stays,
+// without its payload, so its id is held until the flow expires.
+type memoryFlow struct {
+	flow store.Flow
+	used bool
 }
 
-// Put stores f under id and returns [store.ErrDuplicate] when an unconsumed
-// flow already holds the id.
-func (m *memoryFlowStore) Put(_ context.Context, id string, f store.Flow) error {
+// NewMemoryFlowStore returns an in-memory [store.FlowStore] for tests and
+// examples, never production. It reads no clock: every call names its now. It
+// copies a payload on the way in and hands it out once, so a caller that edits
+// its own slice cannot change what is stored. It never purges an entry.
+func NewMemoryFlowStore() store.FlowStore {
+	return &memoryFlowStore{flows: make(map[string]memoryFlow)}
+}
+
+// Put stores f under id and returns [store.ErrDuplicate] while a flow stored
+// there, taken or not, has not expired at now.
+func (m *memoryFlowStore) Put(_ context.Context, id string, f store.Flow, now time.Time) error {
+	if err := refusePut(id, f.Kind, now); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.flows[id]; ok {
+	if held, ok := m.flows[id]; ok && held.flow.ExpiresAt.After(now) {
 		return store.ErrDuplicate
 	}
 	f.Payload = bytes.Clone(f.Payload)
-	m.flows[id] = f
+	m.flows[id] = memoryFlow{flow: f}
 	return nil
 }
 
-// Take consumes the flow atomically. Missing, expired and already-consumed
-// flows all return [store.ErrNotFound]; an expired entry is dropped.
-func (m *memoryFlowStore) Take(_ context.Context, id string) (store.Flow, error) {
+// refusePut returns why Put must not store a flow with these arguments, or
+// nil. No refusal matches a sentinel of the store package.
+func refusePut(id, kind string, now time.Time) error {
+	switch {
+	case now.IsZero():
+		return errors.New("authtest: put flow: zero now")
+	case id == "":
+		return errors.New("authtest: put flow: empty id")
+	case len(id) > maxFlowID:
+		return errors.New("authtest: put flow: id longer than 255 bytes")
+	case !utf8.ValidString(id):
+		return errors.New("authtest: put flow: id is not valid UTF-8")
+	case strings.ContainsRune(id, 0):
+		return errors.New("authtest: put flow: id holds a NUL byte")
+	case kind == "":
+		return errors.New("authtest: put flow: empty kind")
+	}
+	return nil
+}
+
+// Take consumes the flow atomically. A missing, expired or taken flow and one
+// of another kind all return [store.ErrNotFound] and change nothing.
+func (m *memoryFlowStore) Take(_ context.Context, id, kind string, now time.Time) (store.Flow, error) {
+	if now.IsZero() {
+		return store.Flow{}, errors.New("authtest: take flow: zero now")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	f, ok := m.flows[id]
-	if !ok {
+	held, ok := m.flows[id]
+	if !ok || held.used || held.flow.Kind != kind || !held.flow.ExpiresAt.After(now) {
 		return store.Flow{}, store.ErrNotFound
 	}
-	delete(m.flows, id)
-	if !f.ExpiresAt.After(m.now()) {
-		return store.Flow{}, store.ErrNotFound
-	}
-	return f, nil // the stored payload is gone from the map, so it is not shared
+	m.flows[id] = memoryFlow{flow: store.Flow{Kind: kind, ExpiresAt: held.flow.ExpiresAt}, used: true}
+	return held.flow, nil // the stored payload is gone from the map, so it is not shared
 }
 
 // MemoryWebAuthnStore is an in-memory [webauthn.CredentialStore] and

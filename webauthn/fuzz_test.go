@@ -26,7 +26,7 @@ func newFuzzRig(tb testing.TB, a *authtest.Authenticator) *fuzzRig {
 	if err != nil {
 		tb.Fatalf("New: %v", err)
 	}
-	return &fuzzRig{rp: rp, flows: authtest.NewMemoryFlowStore(nil), store: authtest.NewMemoryWebAuthnStore(), auth: a}
+	return &fuzzRig{rp: rp, flows: authtest.NewMemoryFlowStore(), store: authtest.NewMemoryWebAuthnStore(), auth: a}
 }
 
 func fuzzAuthenticator(tb testing.TB) *authtest.Authenticator {

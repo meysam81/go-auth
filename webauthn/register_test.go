@@ -3,7 +3,6 @@ package webauthn_test
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,9 +34,8 @@ var (
 	securityKey = webauthn.RegistrationOptions{Kind: webauthn.SecurityKey, Purpose: purpose}
 )
 
-// clock is a settable time source the relying party and the flow store share.
-// It starts at the wall clock because go-webauthn checks a session's expiry
-// against time.Now.
+// clock is a settable time source for the relying party, which passes it on to
+// the flow store.
 type clock struct {
 	t  time.Time
 	mu sync.Mutex
@@ -57,37 +55,49 @@ func (c *clock) Advance(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
-// flowRecorder is a store.FlowStore that records every Put and counts Takes.
+func (c *clock) Set(t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = t
+}
+
+// flowRecorder is a store.FlowStore that records every Put and Take.
 type flowRecorder struct {
 	store.FlowStore
 	puts  []putCall
-	takes int
+	takes []takeCall
 	mu    sync.Mutex
 }
 
 type putCall struct {
 	id   string
 	flow store.Flow
+	now  time.Time
 }
 
-func (r *flowRecorder) Put(ctx context.Context, id string, f store.Flow) error {
+type takeCall struct {
+	id, kind string
+	now      time.Time
+}
+
+func (r *flowRecorder) Put(ctx context.Context, id string, f store.Flow, now time.Time) error {
 	r.mu.Lock()
-	r.puts = append(r.puts, putCall{id: id, flow: f})
+	r.puts = append(r.puts, putCall{id: id, flow: f, now: now})
 	r.mu.Unlock()
-	return r.FlowStore.Put(ctx, id, f)
+	return r.FlowStore.Put(ctx, id, f, now)
 }
 
-func (r *flowRecorder) Take(ctx context.Context, id string) (store.Flow, error) {
+func (r *flowRecorder) Take(ctx context.Context, id, kind string, now time.Time) (store.Flow, error) {
 	r.mu.Lock()
-	r.takes++
+	r.takes = append(r.takes, takeCall{id: id, kind: kind, now: now})
 	r.mu.Unlock()
-	return r.FlowStore.Take(ctx, id)
+	return r.FlowStore.Take(ctx, id, kind, now)
 }
 
-func (r *flowRecorder) recorded() ([]putCall, int) {
+func (r *flowRecorder) recorded() ([]putCall, []takeCall) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.puts), r.takes
+	return slices.Clone(r.puts), slices.Clone(r.takes)
 }
 
 // listOverride is a CredentialStore whose List answers from a function.
@@ -115,7 +125,9 @@ type takeOutage struct {
 	err error
 }
 
-func (s takeOutage) Take(context.Context, string) (store.Flow, error) { return store.Flow{}, s.err }
+func (s takeOutage) Take(context.Context, string, string, time.Time) (store.Flow, error) {
+	return store.Flow{}, s.err
+}
 
 // ensureOverride is a HandleStore whose Ensure answers handle and err.
 type ensureOverride struct {
@@ -151,7 +163,7 @@ func newHarness(t *testing.T, edit func(*webauthn.Config)) *harness {
 	return &harness{
 		rp:    rp,
 		clock: clk,
-		flows: &flowRecorder{FlowStore: authtest.NewMemoryFlowStore(clk.Now)},
+		flows: &flowRecorder{FlowStore: authtest.NewMemoryFlowStore()},
 		creds: authtest.NewMemoryWebAuthnStore(),
 	}
 }
@@ -583,15 +595,22 @@ func TestRegister_FlowOfAnotherKind(t *testing.T) {
 	puts, _ := h.flows.recorded()
 	foreign := puts[0].flow
 	foreign.Kind = "webauthn.passkey"
-	const foreignID = "foreign-flow-id"
-	if err := h.flows.Put(t.Context(), foreignID, foreign); err != nil {
+	foreignID, err := store.NewFlowID()
+	if err != nil {
+		t.Fatalf("NewFlowID: %v", err)
+	}
+	if err = h.flows.Put(t.Context(), foreignID, foreign, h.clock.Now()); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 
 	e := expectFor(alice, b)
 	e.FlowID = foreignID
-	_, err := h.finish(t, e, respond(t, passkeyAuthenticator(t), b))
+	before := h.flows.takeCount()
+	_, err = h.finish(t, e, respond(t, passkeyAuthenticator(t), b))
 	h.requireRefused(t, err, alice)
+	if got := h.flows.takeCount(); got != before+1 {
+		t.Fatalf("the store saw %d Takes, want 1: the refusal must be the kind, not the shape of the id", got-before)
+	}
 }
 
 // Two relying parties share one flow store and accept the same origin: a
@@ -623,8 +642,8 @@ func TestRegister_EmptyFlowID(t *testing.T) {
 	h := newHarness(t, nil)
 	_, err := h.attempt(t, passkeyAuthenticator(t), alice, passkey, func(e *webauthn.Expect) { e.FlowID = "" })
 	h.requireRefused(t, err, alice)
-	if _, takes := h.flows.recorded(); takes != 0 {
-		t.Fatalf("an empty flow ID reached the store (%d Take calls)", takes)
+	if _, takes := h.flows.recorded(); len(takes) != 0 {
+		t.Fatalf("an empty flow ID reached the store (%d Take calls)", len(takes))
 	}
 }
 
@@ -703,8 +722,8 @@ func TestRegister_OversizedResponse(t *testing.T) {
 			_, err := h.finish(t, expectFor(alice, b), resp)
 			if tc.refuse {
 				h.requireRefused(t, err, alice)
-				if _, takes := h.flows.recorded(); takes != 0 {
-					t.Fatalf("an oversized response reached the flow store (%d Take calls)", takes)
+				if _, takes := h.flows.recorded(); len(takes) != 0 {
+					t.Fatalf("an oversized response reached the flow store (%d Take calls)", len(takes))
 				}
 				return
 			}
@@ -738,9 +757,7 @@ func TestRegister_SameAuthenticatorOtherSubject_ErrDuplicate(t *testing.T) {
 func TestBeginRegistration_FlowRecord(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	start := time.Now()
 	b := h.begin(t, alice, passkey)
-	end := time.Now()
 
 	puts, _ := h.flows.recorded()
 	if len(puts) != 1 {
@@ -750,13 +767,11 @@ func TestBeginRegistration_FlowRecord(t *testing.T) {
 	if p.id != b.FlowID || p.flow.Kind != "webauthn.register" {
 		t.Errorf("flow %q of kind %q, want %q of kind webauthn.register", p.id, p.flow.Kind, b.FlowID)
 	}
-	if raw, err := base64.RawURLEncoding.DecodeString(b.FlowID); err != nil || len(raw) != 32 {
-		t.Errorf("FlowID %q is not 32 bytes of base64url (%d bytes, %v)", b.FlowID, len(raw), err)
+	if !store.ValidFlowID(b.FlowID) {
+		t.Errorf("FlowID %q is not a library flow id", b.FlowID)
 	}
-	// go-webauthn sets the session's expiry from the wall clock; the flow
-	// expires with it.
-	if p.flow.ExpiresAt.Before(start.Add(5*time.Minute)) || p.flow.ExpiresAt.After(end.Add(5*time.Minute)) {
-		t.Errorf("ExpiresAt = %v, want Begin's wall clock plus 5m (%v to %v)", p.flow.ExpiresAt, start, end)
+	if want := h.clock.Now().Add(5 * time.Minute); !p.flow.ExpiresAt.Equal(want) || !p.now.Equal(h.clock.Now()) {
+		t.Errorf("Put at %v of a flow expiring %v, want at %v expiring %v", p.now, p.flow.ExpiresAt, h.clock.Now(), want)
 	}
 }
 

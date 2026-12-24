@@ -26,15 +26,12 @@ const busyTimeout = 5 * time.Second
 //go:embed schema.sql
 var schema string
 
-// Config configures the stores.
+// Config configures the stores. Neither store reads a clock: every time is one
+// the library passes.
 type Config struct {
 	// DB is the database, migrated with [Migrate]. Required. Open it with
 	// [Open], or with the connection settings Open documents.
 	DB *sql.DB
-	// Now is the clock [FlowStore] checks expiry against; nil means
-	// [time.Now]. [WebAuthnStore] reads no clock: it stores the times the
-	// library passes it.
-	Now func() time.Time
 }
 
 // Open opens the SQLite database file at path, creating it when missing, with

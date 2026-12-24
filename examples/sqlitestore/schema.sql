@@ -10,12 +10,14 @@
 -- where "never" means something.
 
 -- Single-use ceremony state (store.FlowStore). A row stays after Take marks it
--- used; the application deletes consumed and expired rows on its own schedule.
+-- used, so its id stays held; the application deletes expired rows, and only
+-- those, on its own schedule. A consumed row goes once its flow has expired.
 CREATE TABLE IF NOT EXISTS flows (
     -- BINARY collation compares the id byte for byte; a case-insensitive
     -- collation would let a case variant of the id consume the flow.
-    id         TEXT    NOT NULL PRIMARY KEY COLLATE BINARY CHECK (length(id) > 0),
-    kind       TEXT    NOT NULL,
+    id         TEXT    NOT NULL PRIMARY KEY COLLATE BINARY
+        CHECK (length(CAST(id AS BLOB)) BETWEEN 1 AND 255), -- bytes, not characters
+    kind       TEXT    NOT NULL CHECK (length(kind) > 0),
     payload    BLOB    NOT NULL CHECK (typeof(payload) = 'blob'),
     expires_at INTEGER NOT NULL,
     used_at    INTEGER -- NULL until Take consumes the flow

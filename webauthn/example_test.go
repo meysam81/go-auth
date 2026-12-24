@@ -43,7 +43,7 @@ func newExampleEnv(synced bool) (*exampleEnv, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &exampleEnv{rp: rp, flows: authtest.NewMemoryFlowStore(nil), creds: authtest.NewMemoryWebAuthnStore(), key: key}, nil
+	return &exampleEnv{rp: rp, flows: authtest.NewMemoryFlowStore(), creds: authtest.NewMemoryWebAuthnStore(), key: key}, nil
 }
 
 // register enrolls the passkey for exampleSub, as the registration example does.
