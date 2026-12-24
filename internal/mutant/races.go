@@ -1,9 +1,11 @@
 package mutant
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -99,4 +101,53 @@ func judgeSeam(atomic bool, inside int, all bool) string {
 		return "the seam never ran inside it: call between after its first data access and before its second, or name it in Atomic"
 	}
 	return ""
+}
+
+// Concurrent makes callers calls of method at the same moment and requires that
+// one answers nil and every other lost. It returns the caller that won.
+func Concurrent(t *testing.T, method string, callers int, lost error, call func(caller int) error) int {
+	t.Helper()
+	errs := make([]error, callers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range errs {
+		wg.Go(func() {
+			<-start
+			errs[i] = call(i)
+		})
+	}
+	close(start)
+	wg.Wait()
+	return OneWinner(t, fmt.Sprintf("%d concurrent calls of %s", callers, method), errs, lost)
+}
+
+// OneWinner requires one nil in errs, and lost in place of every other. It
+// returns the index of the nil.
+func OneWinner(t *testing.T, what string, errs []error, lost error) int {
+	t.Helper()
+	won, err := winner(errs, lost)
+	if err != nil {
+		t.Fatalf("%s: %v (it must be one atomic step, never a read then a write)", what, err)
+	}
+	return won
+}
+
+func winner(errs []error, lost error) (int, error) {
+	won, others := []int{}, []error{}
+	for i, err := range errs {
+		if err == nil {
+			won = append(won, i)
+			continue
+		}
+		if !errors.Is(err, lost) {
+			others = append(others, err)
+		}
+	}
+	if len(others) > 0 {
+		return 0, fmt.Errorf("%d answered another error than %q, the first: %w", len(others), lost.Error(), others[0])
+	}
+	if len(won) != 1 {
+		return 0, fmt.Errorf("%d of %d succeeded, want exactly 1", len(won), len(errs))
+	}
+	return won[0], nil
 }

@@ -1,10 +1,13 @@
 package mutant
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -129,4 +132,58 @@ func TestRequire_FilteredOutStillFails(t *testing.T) {
 	if output, exit := cmd.CombinedOutput(); exit == nil || !strings.Contains(string(output), "New is nil") {
 		t.Fatalf("a suite with a problem passed under a -run pattern (%v):\n%s", exit, output)
 	}
+}
+
+func TestWinner(t *testing.T) {
+	t.Parallel()
+	lost, other := errors.New("lost"), errors.New("busy")
+	wrapped := fmt.Errorf("insert: %w", lost)
+	for _, tc := range []struct {
+		why  string
+		errs []error
+		won  int
+		want string // the start of the error
+	}{
+		{"the first", []error{nil, lost, wrapped}, 0, ""},
+		{"the last", []error{wrapped, lost, nil}, 2, ""},
+		{"two", []error{nil, lost, nil}, 0, "2 of 3 succeeded"},
+		{"none", []error{lost, lost}, 0, "0 of 2 succeeded"},
+		{"another error", []error{nil, other, lost}, 0, `1 answered another error than "lost", the first: busy`},
+	} {
+		won, err := winner(tc.errs, lost)
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%s: %v", tc.why, err)
+		case tc.want != "" && (err == nil || !strings.HasPrefix(err.Error(), tc.want)):
+			t.Errorf("%s: error = %v, want %q", tc.why, err, tc.want)
+		case won != tc.won:
+			t.Errorf("%s: winner = %d, want %d", tc.why, won, tc.won)
+		}
+	}
+}
+
+func TestConcurrent(t *testing.T) {
+	t.Parallel()
+	lost := errors.New("lost")
+	var claimed atomic.Bool
+	var claimedBy atomic.Int32
+	won := Concurrent(t, "M", 8, lost, func(caller int) error {
+		if !claimed.CompareAndSwap(false, true) {
+			return lost
+		}
+		claimedBy.Store(int32(caller)) //nolint:gosec // G115: below 8
+		return nil
+	})
+	if won != int(claimedBy.Load()) {
+		t.Fatalf("Concurrent returned caller %d, but %d won", won, claimedBy.Load())
+	}
+}
+
+func TestConcurrent_TwoWinnersFail(t *testing.T) {
+	t.Parallel()
+	Run(t, Mutant{Name: "BothWin", Fails: "Race", Suite: func(t *testing.T) {
+		t.Run("Race", func(t *testing.T) { //nolint:paralleltest // it runs alone in a child
+			Concurrent(t, "M", 2, errors.New("lost"), func(int) error { return nil })
+		})
+	}})
 }

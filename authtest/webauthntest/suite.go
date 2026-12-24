@@ -7,7 +7,6 @@ import (
 	"errors"
 	"math"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -247,53 +246,27 @@ func duplicateIDOtherSubjectErrDuplicate(t *testing.T, s probe) {
 			t.Fatalf("Insert of an ID another subject holds (RP ID %q): error = %v, want store.ErrDuplicate (a unique index on the credential ID alone)", rp, err)
 		}
 	}
-	if got := s.list(t, intruder); len(got) != 0 {
-		t.Fatalf("the refused credential was stored for the other subject: %+v", got)
-	}
+	s.holdsNone(t, intruder)
 	assertSame(t, s.byID(t, owner, c.ID), c, "the owner's credential")
 }
 
 func concurrentInsertOneWinner(t *testing.T, s probe) {
-	const callers = 16
-	// One credential ID, each caller under its own subject: a SELECT
-	// then INSERT, or a unique index on (subject, ID), lets more than
-	// one through.
-	id := roundtrip.Bytes(t, 16)
-	subjects := make([]string, callers)
-	for i := range subjects {
-		subjects[i] = s.newSubject(t)
+	// One credential ID, each caller under its own subject: a SELECT then
+	// INSERT, or a unique index on (subject, ID), lets more than one through.
+	creds := make([]webauthn.Credential, raceCallers)
+	for i := range creds {
+		creds[i] = newCred(t, s.newSubject(t), rpID)
+		creds[i].ID = creds[0].ID
 	}
-	var wg sync.WaitGroup
-	var won, duplicate, failed atomic.Int32
-	start := make(chan struct{})
-	for i := range callers {
-		c := newCred(t, subjects[i], rpID)
-		c.ID = id
-		wg.Go(func() {
-			<-start
-			switch err := s.creds.Insert(s.ctx, c); {
-			case err == nil:
-				won.Add(1)
-			case errors.Is(err, store.ErrDuplicate):
-				duplicate.Add(1)
-			default:
-				failed.Add(1)
-			}
-		})
+	won := mutant.Concurrent(t, "Insert", raceCallers, store.ErrDuplicate, func(i int) error {
+		return s.creds.Insert(s.ctx, creds[i])
+	})
+	for i := range creds {
+		if i != won {
+			s.holdsNone(t, creds[i].Subject)
+		}
 	}
-	close(start)
-	wg.Wait()
-	if won.Load() != 1 || duplicate.Load() != callers-1 || failed.Load() != 0 {
-		t.Fatalf("%d concurrent Inserts of one credential ID: %d stored, %d store.ErrDuplicate, %d other errors; want exactly 1, %d, 0 (a unique index on the credential ID alone)",
-			callers, won.Load(), duplicate.Load(), failed.Load(), callers-1)
-	}
-	held := 0
-	for _, subject := range subjects {
-		held += len(s.list(t, subject))
-	}
-	if held != 1 {
-		t.Fatalf("%d subjects list the credential ID, want 1", held)
-	}
+	assertSame(t, s.byID(t, creds[won].Subject, creds[won].ID), creds[won], "the credential whose Insert answered nil")
 }
 
 func listFiltersByRPID(t *testing.T, s probe) {
@@ -310,9 +283,7 @@ func listFiltersByRPID(t *testing.T, s probe) {
 func listOtherSubjectIsEmpty(t *testing.T, s probe) {
 	owner, other := s.newSubject(t), s.newSubject(t)
 	s.insert(t, newCred(t, owner, rpID))
-	if got := s.list(t, other); len(got) != 0 {
-		t.Fatalf("List for a subject with no credentials returned %+v", got)
-	}
+	s.holdsNone(t, other)
 }
 
 func recordAssertionApplies(t *testing.T, s probe) {
@@ -325,26 +296,16 @@ func recordAssertionApplies(t *testing.T, s probe) {
 	// whole credential also proves nothing else moved.
 	u := update(c)
 	u.BackupEligible, u.BackupState = true, false
-	applied, err := s.creds.RecordAssertion(s.ctx, u)
-	if err != nil || !applied {
-		t.Fatalf("RecordAssertion = (%v, %v), want (true, nil)", applied, err)
-	}
-	want := c
-	want.SignCount, want.BackupEligible, want.BackupState = u.SignCount, true, false
-	want.Version, want.LastUsedAt = u.Version, u.At
+	s.record(t, "the first", u)
+	want := after(c, u)
 	assertSame(t, s.byID(t, subject, c.ID), want, "credential after the first assertion")
 	assertSame(t, s.byID(t, subject, sib.ID), sib, "sibling credential after the first assertion")
 
 	// Second assertion: the credential is now backed up too.
 	u2 := update(want)
-	u2.BackupEligible, u2.BackupState = true, true
 	u2.At = t1.Add(time.Hour)
-	applied, err = s.creds.RecordAssertion(s.ctx, u2)
-	if err != nil || !applied {
-		t.Fatalf("second RecordAssertion = (%v, %v), want (true, nil)", applied, err)
-	}
-	want.SignCount, want.BackupState, want.LastUsedAt = u2.SignCount, true, u2.At
-	assertSame(t, s.byID(t, subject, c.ID), want, "credential after the second assertion")
+	s.record(t, "the second", u2)
+	assertSame(t, s.byID(t, subject, c.ID), after(want, u2), "credential after the second assertion")
 	assertSame(t, s.byID(t, subject, sib.ID), sib, "sibling credential after the second assertion")
 }
 
@@ -357,10 +318,7 @@ func recordAssertionStaleCounterNotApplied(t *testing.T, s probe) {
 	sib := s.withSibling(t, c, 1)
 	u := update(c)
 	u.PrevSignCount = 1 // the counter moved since the library read it
-	applied, err := s.creds.RecordAssertion(s.ctx, u)
-	if err != nil || applied {
-		t.Fatalf("RecordAssertion with a stale counter = (%v, %v), want (false, nil)", applied, err)
-	}
+	s.notRecorded(t, "a stale counter", u)
 	assertSame(t, s.byID(t, subject, c.ID), c, "credential after a stale assertion")
 	assertSame(t, s.byID(t, subject, sib.ID), sib, "sibling credential after a stale assertion")
 }
@@ -371,10 +329,7 @@ func recordAssertionWrongSubjectNotApplied(t *testing.T, s probe) {
 	s.insert(t, c)
 	u := update(c)
 	u.Subject = other // right credential ID, wrong subject
-	applied, err := s.creds.RecordAssertion(s.ctx, u)
-	if err != nil || applied {
-		t.Fatalf("RecordAssertion for another subject = (%v, %v), want (false, nil)", applied, err)
-	}
+	s.notRecorded(t, "another subject", u)
 	assertSame(t, s.byID(t, owner, c.ID), c, "credential after another subject's assertion")
 }
 
@@ -382,31 +337,15 @@ func concurrentRecordAssertionOneWinner(t *testing.T, s probe) {
 	subject := s.newSubject(t)
 	c := newCred(t, subject, rpID)
 	s.insert(t, c)
-	const callers = 16
-	var wg sync.WaitGroup
-	var applied, refused, failed atomic.Int32
-	start := make(chan struct{})
-	for i := range callers {
-		u := update(c)
-		u.SignCount = c.SignCount + 1 + uint32(i) // each caller verified a different assertion
-		wg.Go(func() {
-			<-start
-			switch ok, err := s.creds.RecordAssertion(s.ctx, u); {
-			case err != nil:
-				failed.Add(1)
-			case ok:
-				applied.Add(1)
-			default:
-				refused.Add(1)
-			}
-		})
+	updates := make([]webauthn.AssertionUpdate, raceCallers)
+	for i := range updates { // each caller verified a different assertion
+		updates[i] = update(c)
+		updates[i].SignCount += uint32(i) //nolint:gosec // G115: below raceCallers
 	}
-	close(start)
-	wg.Wait()
-	if applied.Load() != 1 || refused.Load() != callers-1 || failed.Load() != 0 {
-		t.Fatalf("%d concurrent assertions: %d applied, %d refused, %d errors; want exactly 1, %d, 0 (the update must be conditional on the counter)",
-			callers, applied.Load(), refused.Load(), failed.Load(), callers-1)
-	}
+	won := mutant.Concurrent(t, "RecordAssertion", raceCallers, errNotApplied, func(i int) error {
+		return s.apply(updates[i])
+	})
+	assertSame(t, s.byID(t, subject, c.ID), after(c, updates[won]), "the credential after the assertion that was applied")
 }
 
 // A counter that stays 0 and a last-used time equal to the stored one
@@ -421,10 +360,7 @@ func recordAssertionUnchangedRowApplies(t *testing.T, s probe) {
 		Subject: subject, CredentialID: c.ID, Version: webauthn.CurrentVersion, At: t1,
 	}
 	for _, attempt := range []string{"first", "identical second"} {
-		applied, err := s.creds.RecordAssertion(s.ctx, u)
-		if err != nil || !applied {
-			t.Fatalf("%s RecordAssertion = (%v, %v), want (true, nil): a matched row applies whether or not a value changed", attempt, applied, err)
-		}
+		s.record(t, attempt+", and a matched row applies whether or not a value changed", u)
 	}
 	want := c
 	want.LastUsedAt = t1
@@ -482,15 +418,45 @@ func recordAssertionKeepsCloneMark(t *testing.T, s probe) {
 	c := newCred(t, subject, rpID)
 	c.CloneSuspectedAt = t0.Add(time.Hour)
 	s.insert(t, c)
-	s.record(t, update(c))
+	s.record(t, "a real instant", update(c))
 	assertSame(t, s.byID(t, subject, c.ID), after(c, update(c)), "a marked credential after an assertion")
 }
 
+// raceCallers is how many callers the subtests with one winner start at once.
+const raceCallers = 16
+
+// errNotApplied stands for a RecordAssertion that answers false and no error.
+var errNotApplied = errors.New("not applied")
+
+// apply is RecordAssertion with one answer: nil when u was applied.
+func (s probe) apply(u webauthn.AssertionUpdate) error {
+	applied, err := s.creds.RecordAssertion(s.ctx, u)
+	if err == nil && !applied {
+		return errNotApplied
+	}
+	return err
+}
+
 // record applies u and requires that it was applied.
-func (s probe) record(t *testing.T, u webauthn.AssertionUpdate) {
+func (s probe) record(t *testing.T, why string, u webauthn.AssertionUpdate) {
 	t.Helper()
-	if applied, err := s.creds.RecordAssertion(s.ctx, u); err != nil || !applied {
-		t.Fatalf("RecordAssertion = (%v, %v), want (true, nil)", applied, err)
+	if err := s.apply(u); err != nil {
+		t.Fatalf("RecordAssertion, %s: %v; want it applied", why, err)
+	}
+}
+
+// notRecorded requires that u is answered false, with no error.
+func (s probe) notRecorded(t *testing.T, why string, u webauthn.AssertionUpdate) {
+	t.Helper()
+	if err := s.apply(u); !errors.Is(err, errNotApplied) {
+		t.Fatalf("RecordAssertion, %s: error = %v, want applied = false and no error", why, err)
+	}
+}
+
+func (s probe) holdsNone(t *testing.T, subject string) {
+	t.Helper()
+	if got := s.list(t, subject); len(got) != 0 {
+		t.Fatalf("List returned %+v for a subject that holds no credential", got)
 	}
 }
 
@@ -519,7 +485,7 @@ func zeroInstantRefused(t *testing.T, s probe) {
 	requireRefusal(t, "MarkCloneSuspected at the zero time", s.creds.MarkCloneSuspected(s.ctx, subject, c.ID, time.Time{}))
 	assertSame(t, s.byID(t, subject, c.ID), c, "credential after a mark at the zero time")
 
-	s.record(t, update(c))
+	s.record(t, "a real instant", update(c))
 	if err := s.creds.MarkCloneSuspected(s.ctx, subject, c.ID, t1); err != nil {
 		t.Fatalf("MarkCloneSuspected after the refused one: %v", err)
 	}
@@ -548,7 +514,7 @@ func instantsAreThePassedOnes(t *testing.T, s probe) {
 		s.insert(t, c)
 		u := update(c)
 		u.At = now.Add(time.Hour)
-		s.record(t, u)
+		s.record(t, "a real instant", u)
 		if err := s.creds.MarkCloneSuspected(s.ctx, subject, c.ID, now.Add(2*time.Hour)); err != nil {
 			t.Fatalf("MarkCloneSuspected: %v", err)
 		}
@@ -566,7 +532,6 @@ func concurrentMarkCloneSuspectedKeepsAssertion(t *testing.T, s probe) {
 	subject := s.newSubject(t)
 	creds := make([]webauthn.Credential, credentials)
 	var markErrs, recordErrs [credentials]error
-	var applied [credentials]bool
 	for i := range creds {
 		creds[i] = newCred(t, subject, rpID)
 		s.insert(t, creds[i])
@@ -580,14 +545,14 @@ func concurrentMarkCloneSuspectedKeepsAssertion(t *testing.T, s probe) {
 		})
 		wg.Go(func() {
 			<-start
-			applied[i], recordErrs[i] = s.creds.RecordAssertion(s.ctx, update(creds[i]))
+			recordErrs[i] = s.apply(update(creds[i]))
 		})
 	}
 	close(start)
 	wg.Wait()
 	for i := range creds {
-		if markErrs[i] != nil || recordErrs[i] != nil || !applied[i] {
-			t.Fatalf("credential %d: MarkCloneSuspected = %v, RecordAssertion = (%v, %v); want both to succeed", i, markErrs[i], applied[i], recordErrs[i])
+		if err := errors.Join(markErrs[i], recordErrs[i]); err != nil {
+			t.Fatalf("credential %d: a concurrent mark and assertion: %v; want both to succeed", i, err)
 		}
 		want := after(creds[i], update(creds[i]))
 		want.CloneSuspectedAt = t1
@@ -624,17 +589,9 @@ func insertOtherRefusalNotErrDuplicate(t *testing.T, s probe) {
 func ensureCreatesOnce(t *testing.T, s probe) {
 	subject := s.newSubject(t)
 	first, second := roundtrip.Bytes(t, 64), roundtrip.Bytes(t, 64)
-	got, err := s.handles.Ensure(s.ctx, subject, first)
-	if err != nil || !bytes.Equal(got, first) {
-		t.Fatalf("first Ensure = (%x, %v), want (%x, nil)", got, err, first)
-	}
-	got, err = s.handles.Ensure(s.ctx, subject, second)
-	if err != nil || !bytes.Equal(got, first) {
-		t.Fatalf("second Ensure = (%x, %v), want the first handle %x", got, err, first)
-	}
-	if _, err := s.handles.Subject(s.ctx, second); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("Subject of the discarded handle error = %v, want store.ErrNotFound", err)
-	}
+	s.ensures(t, subject, first, first)
+	s.ensures(t, subject, second, first)
+	s.unknown(t, "the discarded handle", second)
 }
 
 func concurrentEnsureAllAgree(t *testing.T, s probe) {
@@ -661,62 +618,30 @@ func concurrentEnsureAllAgree(t *testing.T, s probe) {
 			t.Fatalf("Ensure %d returned %x, Ensure 0 returned %x; concurrent callers must get one handle", i, results[i], results[0])
 		}
 	}
-	if got, err := s.handles.Subject(s.ctx, results[0]); err != nil || got != subject {
-		t.Fatalf("Subject(%x) = (%q, %v), want %q", results[0], got, err, subject)
-	}
+	s.resolves(t, results[0], subject)
 }
 
 func subjectByHandle(t *testing.T, s probe) {
-	a, b := s.newSubject(t), s.newSubject(t)
 	ha, hb := roundtrip.Bytes(t, 64), roundtrip.Bytes(t, 64)
-	// Each Ensure returns the handle it stored, not another subject's.
-	for _, e := range []struct {
-		subject string
-		handle  []byte
-	}{{a, ha}, {b, hb}} {
-		got, err := s.handles.Ensure(s.ctx, e.subject, e.handle)
-		if err != nil || !bytes.Equal(got, e.handle) {
-			t.Fatalf("Ensure(%q) = (%x, %v), want (%x, nil)", e.subject, got, err, e.handle)
-		}
-	}
-	for _, e := range []struct {
-		subject string
-		handle  []byte
-	}{{a, ha}, {b, hb}} {
-		if got, err := s.handles.Subject(s.ctx, e.handle); err != nil || got != e.subject {
-			t.Fatalf("Subject(%x) = (%q, %v), want %q", e.handle, got, err, e.subject)
-		}
-	}
+	a, b := s.ensure(t, ha), s.ensure(t, hb)
+	s.resolves(t, ha, a)
+	s.resolves(t, hb, b)
 	// Handles match exactly: a prefix and an extension are other handles.
-	for name, near := range map[string][]byte{
-		"a prefix":    ha[:len(ha)-1],
-		"an extended": append(bytes.Clone(ha), 0),
-	} {
-		if got, err := s.handles.Subject(s.ctx, near); !errors.Is(err, store.ErrNotFound) {
-			t.Fatalf("Subject(%s handle) = (%q, %v), want store.ErrNotFound", name, got, err)
-		}
-	}
+	s.unknown(t, "a prefix of a handle", ha[:len(ha)-1])
+	s.unknown(t, "a handle and one byte more", append(bytes.Clone(ha), 0))
 }
 
 // A handle resolves to one subject. An Ensure that replaces on conflict
 // moves the handle, and its owner's passkeys then resolve to the other
 // subject.
 func ensureHandleOfAnotherSubjectRefused(t *testing.T, s probe) {
-	owner, other := s.newSubject(t), s.newSubject(t)
-	held := roundtrip.Bytes(t, 64)
-	if got, err := s.handles.Ensure(s.ctx, owner, held); err != nil || !bytes.Equal(got, held) {
-		t.Fatalf("Ensure(owner) = (%x, %v), want (%x, nil)", got, err, held)
-	}
+	held, fresh := roundtrip.Bytes(t, 64), roundtrip.Bytes(t, 64)
+	owner, other := s.ensure(t, held), s.newSubject(t)
 	if got, err := s.handles.Ensure(s.ctx, other, held); err == nil {
 		t.Fatalf("Ensure of the owner's handle for a subject with none = (%x, nil), want an error", got)
 	}
-	if got, err := s.handles.Subject(s.ctx, held); err != nil || got != owner {
-		t.Fatalf("Subject of the owner's handle after the refused Ensure = (%q, %v), want %q", got, err, owner)
-	}
-	fresh := roundtrip.Bytes(t, 64)
-	if got, err := s.handles.Ensure(s.ctx, other, fresh); err != nil || !bytes.Equal(got, fresh) {
-		t.Fatalf("Ensure(other) after the refusal = (%x, %v), want its own fresh handle %x: the refusal stored nothing", got, err, fresh)
-	}
+	s.resolves(t, held, owner)
+	s.ensures(t, other, fresh, fresh) // the refusal stored nothing
 }
 
 // Handles are bytes. Kept as text under a case-insensitive collation,
@@ -745,10 +670,7 @@ func subjectByHandleCaseVariantErrNotFound(t *testing.T, s probe) {
 		{"raw", raw, swapCase(raw)},
 		{"base64-encoded", b64, b64Variant},
 	} {
-		subject := s.newSubject(t)
-		if got, err := s.handles.Ensure(s.ctx, subject, tc.handle); err != nil || !bytes.Equal(got, tc.handle) {
-			t.Fatalf("Ensure(%s) = (%x, %v), want (%x, nil)", tc.form, got, err, tc.handle)
-		}
+		s.ensure(t, tc.handle)
 		if got, err := s.handles.Subject(s.ctx, tc.variant); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("Subject of a handle whose %s form differs only in letter case = (%q, %v), want store.ErrNotFound (compare bytes exactly)", tc.form, got, err)
 		}
@@ -756,9 +678,7 @@ func subjectByHandleCaseVariantErrNotFound(t *testing.T, s probe) {
 }
 
 func unknownHandleErrNotFound(t *testing.T, s probe) {
-	if _, err := s.handles.Subject(s.ctx, roundtrip.Bytes(t, 64)); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("Subject of an unknown handle error = %v, want store.ErrNotFound", err)
-	}
+	s.unknown(t, "a handle nobody holds", roundtrip.Bytes(t, 64))
 }
 
 // roundTrip inserts a fully populated credential, shaped by shape, and
@@ -879,26 +799,10 @@ func insertInsideInsert(t *testing.T, s probe, race func(first, second func())) 
 		func() { errs[0] = s.creds.Insert(s.ctx, creds[0]) },
 		func() { errs[1] = s.creds.Insert(s.ctx, creds[1]) },
 	)
-	won := oneWinner(t, "Insert inside an Insert of one credential ID", errs)
+	won := mutant.OneWinner(t, "Insert inside an Insert of one credential ID", errs[:], store.ErrDuplicate)
 	assertSame(t, s.byID(t, creds[won].Subject, creds[won].ID), creds[won], "the credential whose Insert answered nil")
-	if got := s.list(t, creds[1-won].Subject); len(got) != 0 {
-		t.Fatalf("the credential of the refused Insert was stored: %+v", got)
-	}
+	s.holdsNone(t, creds[1-won].Subject)
 	assertSame(t, s.byID(t, bystander.Subject, bystander.ID), bystander, "a credential under another ID")
-}
-
-// oneWinner requires one nil and one store.ErrDuplicate of errs, and returns the
-// index of the nil.
-func oneWinner(t *testing.T, what string, errs [2]error) int {
-	t.Helper()
-	switch {
-	case errs[0] == nil && errors.Is(errs[1], store.ErrDuplicate):
-		return 0
-	case errs[1] == nil && errors.Is(errs[0], store.ErrDuplicate):
-		return 1
-	}
-	t.Fatalf("%s: errors = %v and %v, want one nil and one store.ErrDuplicate", what, errs[0], errs[1])
-	return 0
 }
 
 // Two assertions verified against one counter: the second one to be stored is a
@@ -911,21 +815,13 @@ func assertionInsideAssertion(t *testing.T, s probe, race func(first, second fun
 	updates[1].SignCount++
 	updates[1].BackupState = false
 	updates[1].At = t1.Add(time.Hour)
-	var applied [2]bool
 	var errs [2]error
 	race(
-		func() { applied[0], errs[0] = s.creds.RecordAssertion(s.ctx, updates[0]) },
-		func() { applied[1], errs[1] = s.creds.RecordAssertion(s.ctx, updates[1]) },
+		func() { errs[0] = s.apply(updates[0]) },
+		func() { errs[1] = s.apply(updates[1]) },
 	)
-	if errs[0] != nil || errs[1] != nil || applied[0] == applied[1] {
-		t.Fatalf("RecordAssertion inside a RecordAssertion = (%v, %v) and (%v, %v), want one applied and no error (the update must be conditional on the counter)",
-			applied[0], errs[0], applied[1], errs[1])
-	}
-	won := updates[0]
-	if applied[1] {
-		won = updates[1]
-	}
-	assertSame(t, s.byID(t, subject, c.ID), after(c, won), "the credential after the assertion that was applied")
+	won := mutant.OneWinner(t, "RecordAssertion inside a RecordAssertion", errs[:], errNotApplied)
+	assertSame(t, s.byID(t, subject, c.ID), after(c, updates[won]), "the credential after the assertion that was applied")
 }
 
 func markInsideAssertion(t *testing.T, s probe, race func(first, second func())) {
@@ -943,14 +839,13 @@ func (s probe) raceMarkAndAssertion(t *testing.T, race func(mark, assertion func
 	subject := s.newSubject(t)
 	c := newCred(t, subject, rpID)
 	s.insert(t, c)
-	var applied bool
 	var markErr, recordErr error
 	race(
 		func() { markErr = s.creds.MarkCloneSuspected(s.ctx, subject, c.ID, t1.Add(time.Hour)) },
-		func() { applied, recordErr = s.creds.RecordAssertion(s.ctx, update(c)) },
+		func() { recordErr = s.apply(update(c)) },
 	)
-	if markErr != nil || recordErr != nil || !applied {
-		t.Fatalf("interleaved: MarkCloneSuspected = %v, RecordAssertion = (%v, %v); want both to succeed", markErr, applied, recordErr)
+	if err := errors.Join(markErr, recordErr); err != nil {
+		t.Fatalf("an interleaved mark and assertion: %v; want both to succeed", err)
 	}
 	want := after(c, update(c))
 	want.CloneSuspectedAt = t1.Add(time.Hour)
@@ -961,16 +856,37 @@ func (s probe) raceMarkAndAssertion(t *testing.T, race func(mark, assertion func
 func (s probe) ensure(t *testing.T, handle []byte) string {
 	t.Helper()
 	subject := s.newSubject(t)
-	if got, err := s.handles.Ensure(s.ctx, subject, handle); err != nil || !bytes.Equal(got, handle) {
-		t.Fatalf("Ensure = (%x, %v), want (%x, nil)", got, err, handle)
-	}
+	s.ensures(t, subject, handle, handle)
 	return subject
+}
+
+// ensures proposes a handle for subject and requires want back.
+func (s probe) ensures(t *testing.T, subject string, proposed, want []byte) {
+	t.Helper()
+	got, err := s.handles.Ensure(s.ctx, subject, proposed)
+	if err != nil {
+		t.Fatalf("Ensure(%q, %x): %v", subject, proposed, err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("Ensure(%q, %x) = %x, want %x", subject, proposed, got, want)
+	}
 }
 
 func (s probe) resolves(t *testing.T, handle []byte, want string) {
 	t.Helper()
-	if got, err := s.handles.Subject(s.ctx, handle); err != nil || got != want {
-		t.Fatalf("Subject(%x) = (%q, %v), want %q", handle, got, err, want)
+	got, err := s.handles.Subject(s.ctx, handle)
+	if err != nil {
+		t.Fatalf("Subject(%x): %v", handle, err)
+	}
+	if got != want {
+		t.Fatalf("Subject(%x) = %q, want %q", handle, got, want)
+	}
+}
+
+func (s probe) unknown(t *testing.T, why string, handle []byte) {
+	t.Helper()
+	if got, err := s.handles.Subject(s.ctx, handle); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("Subject of %s = (%q, %v), want store.ErrNotFound", why, got, err)
 	}
 }
 
@@ -984,17 +900,18 @@ func ensureInsideEnsure(t *testing.T, s probe, race func(first, second func())) 
 		func() { got[0], errs[0] = s.handles.Ensure(s.ctx, subject, proposed[0]) },
 		func() { got[1], errs[1] = s.handles.Ensure(s.ctx, subject, proposed[1]) },
 	)
-	if errs[0] != nil || errs[1] != nil || !bytes.Equal(got[0], got[1]) {
-		t.Fatalf("Ensure inside an Ensure of one subject = (%x, %v) and (%x, %v), want one handle for both", got[0], errs[0], got[1], errs[1])
+	if err := errors.Join(errs[0], errs[1]); err != nil {
+		t.Fatalf("Ensure inside an Ensure of one subject: %v", err)
+	}
+	if !bytes.Equal(got[0], got[1]) {
+		t.Fatalf("Ensure inside an Ensure of one subject = %x and %x, want one handle for both", got[0], got[1])
 	}
 	discarded := proposed[1]
 	if bytes.Equal(got[0], proposed[1]) {
 		discarded = proposed[0]
 	}
 	s.resolves(t, got[0], subject)
-	if found, err := s.handles.Subject(s.ctx, discarded); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("Subject of the discarded handle = (%q, %v), want store.ErrNotFound", found, err)
-	}
+	s.unknown(t, "the discarded handle", discarded)
 	s.resolves(t, other, bystander)
 }
 
@@ -1010,12 +927,15 @@ func ensureInsideEnsureOfOneHandle(t *testing.T, s probe, race func(first, secon
 		func() { got[0], errs[0] = s.handles.Ensure(s.ctx, subjects[0], handle) },
 		func() { got[1], errs[1] = s.handles.Ensure(s.ctx, subjects[1], handle) },
 	)
-	won := 0
-	if errs[0] != nil {
-		won = 1
+	refused := errors.New("refused") // the contract names no sentinel: any error refuses
+	for i := range errs {
+		if errs[i] != nil {
+			errs[i] = refused
+		}
 	}
-	if errs[won] != nil || errs[1-won] == nil || !bytes.Equal(got[won], handle) {
-		t.Fatalf("Ensure inside an Ensure of one handle for two subjects = (%x, %v) and (%x, %v), want one handle and one error", got[0], errs[0], got[1], errs[1])
+	won := mutant.OneWinner(t, "Ensure inside an Ensure of one handle for two subjects", errs[:], refused)
+	if !bytes.Equal(got[won], handle) {
+		t.Fatalf("the Ensure that succeeded answered %x, want the proposed handle %x", got[won], handle)
 	}
 	s.resolves(t, handle, subjects[won])
 	s.resolves(t, other, bystander)

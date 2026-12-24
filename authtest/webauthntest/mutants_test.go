@@ -316,6 +316,11 @@ func (s *brokenStore) holderOf(h []byte) string {
 func (s *brokenStore) hold(subject string, h []byte) []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.give(subject, h)
+}
+
+// give is hold for a caller that has the lock.
+func (s *brokenStore) give(subject string, h []byte) []byte {
 	if s.handles == nil {
 		s.handles, s.byHandle = make(map[string][]byte), make(map[string]string)
 	}
@@ -382,6 +387,12 @@ func brokenStores() []broken {
 		}},
 		{name: "InsertReadThenWrite", fails: "InterleavedInsert/OneWinner", insert: insertReadThenWrite, seam: "Insert"},
 		{name: "InsertRacesUndeclared", fails: "ConcurrentInsert_OneWinner", insert: insertReadThenWrite, undeclared: true},
+		{name: "InsertLoserGetsAnotherError", fails: "ConcurrentInsert_OneWinner", insert: func(s *brokenStore, c webauthn.Credential) error {
+			if err := s.add(c, sameID(c)); err != nil {
+				return errors.New("constraint violation")
+			}
+			return nil
+		}},
 		{name: "InsertRefusalsAllDuplicate", fails: "Insert_OtherRefusal_NotErrDuplicate", insert: func(s *brokenStore, c webauthn.Credential) error {
 			if len(c.ID) > 1023 {
 				return store.ErrDuplicate
@@ -396,6 +407,10 @@ func brokenStores() []broken {
 		{name: "InstantsDropZone", fails: "CredentialRoundTripsEveryField", insert: insertAs(func(c *webauthn.Credential) {
 			c.CreatedAt, c.LastUsedAt, c.CloneSuspectedAt = wallClock(c.CreatedAt), wallClock(c.LastUsedAt), wallClock(c.CloneSuspectedAt)
 		})},
+		{name: "CreatedAtDropsZone", fails: "CredentialRoundTripsEveryField", insert: insertAs(func(c *webauthn.Credential) { c.CreatedAt = wallClock(c.CreatedAt) })},
+		{name: "LastUsedAtDropsZone", fails: "CredentialRoundTripsEveryField", insert: insertAs(func(c *webauthn.Credential) { c.LastUsedAt = wallClock(c.LastUsedAt) })},
+		{name: "CloneSuspectedAtDropsZone", fails: "CredentialRoundTripsEveryField", insert: insertAs(func(c *webauthn.Credential) { c.CloneSuspectedAt = wallClock(c.CloneSuspectedAt) })},
+		{name: "AlgorithmUnsigned", fails: "CredentialRoundTripsEveryField", insert: insertAs(func(c *webauthn.Credential) { c.Algorithm = max(c.Algorithm, 0) })},
 		{name: "BackupFlagsSwapped", fails: "CredentialRoundTrips_InvertedFlags", insert: insertAs(func(c *webauthn.Credential) {
 			c.BackupEligible, c.BackupState = c.BackupState, c.BackupEligible
 		})},
@@ -420,6 +435,13 @@ func brokenStores() []broken {
 		// RecordAssertion is one update, conditional on the counter.
 		{name: "RecordAssertionReadThenWrite", fails: "InterleavedRecordAssertion/OneWinner", record: recordReadThenWrite, seam: "RecordAssertion"},
 		{name: "RecordAssertionRacesUndeclared", fails: "ConcurrentRecordAssertion_OneWinner", record: recordReadThenWrite, undeclared: true},
+		{name: "RecordAssertionLoserGetsAnError", fails: "ConcurrentRecordAssertion_OneWinner", record: func(s *brokenStore, u webauthn.AssertionUpdate) (bool, error) {
+			applied, err := recordWhere(current)(s, u)
+			if err == nil && !applied {
+				return false, errors.New("conflict")
+			}
+			return applied, err
+		}},
 		{name: "RecordAssertionWritesStaleRecord", fails: "InterleavedRecordAssertion/KeepsCloneMark", seam: "RecordAssertion", record: func(s *brokenStore, u webauthn.AssertionUpdate) (bool, error) {
 			held, found, err := readFirst(s, u)
 			if !found {
@@ -458,6 +480,12 @@ func brokenStores() []broken {
 		{name: "RecordAssertionStoreClock", fails: "InstantsAreThePassedOnes", record: func(s *brokenStore, u webauthn.AssertionUpdate) (bool, error) {
 			if !u.At.IsZero() {
 				u.At = time.Now()
+			}
+			return recordWhere(current)(s, u)
+		}},
+		{name: "RecordAssertionDropsZoneBehindUTC", fails: "InstantsAreThePassedOnes", record: func(s *brokenStore, u webauthn.AssertionUpdate) (bool, error) {
+			if _, offset := u.At.Zone(); offset < 0 {
+				u.At = wallClock(u.At)
 			}
 			return recordWhere(current)(s, u)
 		}},
@@ -508,6 +536,12 @@ func brokenStores() []broken {
 		{name: "MarkStoreClock", fails: "InstantsAreThePassedOnes", mark: func(s *brokenStore, subject string, id []byte, at time.Time) error {
 			if !at.IsZero() {
 				at = time.Now()
+			}
+			return markWhere(owned)(s, subject, id, at)
+		}},
+		{name: "MarkDropsZoneAheadOfUTC", fails: "InstantsAreThePassedOnes", mark: func(s *brokenStore, subject string, id []byte, at time.Time) error {
+			if _, offset := at.Zone(); offset > 0 {
+				at = wallClock(at)
 			}
 			return markWhere(owned)(s, subject, id, at)
 		}},
@@ -568,6 +602,29 @@ func TestMutants_WithoutAFaultPass(t *testing.T) {
 	t.Parallel()
 	for _, b := range []broken{
 		{name: "Neither"},
+		{
+			// The contract leaves both open: a store may refuse a credential the
+			// library never writes, and may answer any error for a handle another
+			// subject holds.
+			name: "Strict",
+			insert: func(s *brokenStore, c webauthn.Credential) error {
+				if len(c.ID) > 1023 || len(c.PublicKey) == 0 || c.RPID == "" || c.CreatedAt.IsZero() || c.Version > webauthn.CurrentVersion {
+					return errors.New("a CHECK")
+				}
+				return s.add(c, sameID(c))
+			},
+			ensure: func(s *brokenStore, subject string, h []byte) ([]byte, error) {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if have, ok := s.handles[subject]; ok {
+					return bytes.Clone(have), nil
+				}
+				if s.byHandle[string(h)] != "" {
+					return nil, errors.New("a unique index")
+				}
+				return s.give(subject, h), nil
+			},
+		},
 		{
 			name:    "Parts",
 			insert:  insertAs(func(*webauthn.Credential) {}),

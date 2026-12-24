@@ -167,13 +167,21 @@ func misuses() []mutant.Mutant {
 	bad := func(name, fails string, h Harness) mutant.Mutant {
 		return mutant.Mutant{Name: name, Fails: fails, Suite: Suite(h)}
 	}
-	rows := make([]mutant.Mutant, 0, 4+3*len(allAtomic))
+	rows := make([]mutant.Mutant, 0, 6+3*len(allAtomic))
 	rows = append(rows,
 		bad("NoNew", "Harness", Harness{NewSubject: newSubject, Atomic: allAtomic}),
 		bad("NoNewSubject", "Harness", Harness{New: newMemory, Atomic: allAtomic}),
 		bad("UnknownAtomic", "Harness", Harness{New: newMemory, NewSubject: newSubject, Atomic: append(slices.Clone(allAtomic), "List")}),
 		bad("NewReturnsNil", "InsertThenList", Harness{
 			New:        func(*testing.T) (webauthn.CredentialStore, webauthn.HandleStore) { return nil, nil },
+			NewSubject: newSubject, Atomic: allAtomic,
+		}),
+		bad("NewReturnsNoCredentialStore", "InsertThenList", Harness{
+			New:        func(*testing.T) (webauthn.CredentialStore, webauthn.HandleStore) { return nil, NewMemoryStore() },
+			NewSubject: newSubject, Atomic: allAtomic,
+		}),
+		bad("NewReturnsNoHandleStore", "InsertThenList", Harness{
+			New:        func(*testing.T) (webauthn.CredentialStore, webauthn.HandleStore) { return NewMemoryStore(), nil },
 			NewSubject: newSubject, Atomic: allAtomic,
 		}),
 	)

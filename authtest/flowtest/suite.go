@@ -1,12 +1,9 @@
 package flowtest
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -423,39 +420,11 @@ func sizeFloors(t *testing.T, s probe) {
 // raceCallers is how many callers the concurrency subtests start at once.
 const raceCallers = 32
 
-// raceAll runs call from raceCallers goroutines at the same moment and
-// requires exactly one nil and lost from every other.
-func raceAll(t *testing.T, method string, lost error, call func(caller int) error) {
-	t.Helper()
-	var wg sync.WaitGroup
-	var won, refused, other atomic.Int32
-	start := make(chan struct{})
-	for i := range raceCallers {
-		wg.Go(func() {
-			<-start
-			switch err := call(i); {
-			case err == nil:
-				won.Add(1)
-			case errors.Is(err, lost):
-				refused.Add(1)
-			default:
-				other.Add(1)
-			}
-		})
-	}
-	close(start)
-	wg.Wait()
-	if won.Load() != 1 || refused.Load() != raceCallers-1 {
-		t.Fatalf("%d concurrent calls of %s: %d won, %d answered %q, %d other errors; want exactly 1, %d, 0 (it must be one atomic step, never a read then a write)",
-			raceCallers, method, won.Load(), refused.Load(), lost, other.Load(), raceCallers-1)
-	}
-}
-
 // The attack: one response sent in many requests at once (CWE-367).
 func concurrentTake(t *testing.T, s probe) {
 	id := roundtrip.ID(t, "flow-")
 	s.put(t, id, flowOf("p", future.Add(time.Hour)), future)
-	raceAll(t, "Take", store.ErrNotFound, func(int) error {
+	mutant.Concurrent(t, "Take", raceCallers, store.ErrNotFound, func(int) error {
 		_, err := s.store.Take(s.ctx, id, suiteKind, future)
 		return err
 	})
@@ -463,26 +432,14 @@ func concurrentTake(t *testing.T, s probe) {
 
 func concurrentPut(t *testing.T, s probe) {
 	id := roundtrip.ID(t, "flow-")
-	payloads := make([][]byte, raceCallers)
-	for i := range payloads {
-		payloads[i] = roundtrip.Bytes(t, 32)
+	flows := make([]store.Flow, raceCallers)
+	for i := range flows {
+		flows[i] = store.Flow{Kind: suiteKind, Payload: roundtrip.Bytes(t, 32), ExpiresAt: future.Add(time.Hour)}
 	}
-	var winner atomic.Int32
-	raceAll(t, "Put", store.ErrDuplicate, func(i int) error {
-		f := store.Flow{Kind: suiteKind, Payload: payloads[i], ExpiresAt: future.Add(time.Hour)}
-		err := s.store.Put(s.ctx, id, f, future)
-		if err == nil {
-			winner.Store(int32(i)) //nolint:gosec // G115: below raceCallers
-		}
-		return err
+	won := mutant.Concurrent(t, "Put", raceCallers, store.ErrDuplicate, func(i int) error {
+		return s.store.Put(s.ctx, id, flows[i], future)
 	})
-	got, err := s.store.Take(s.ctx, id, suiteKind, future)
-	if err != nil {
-		t.Fatalf("Take after the race: %v", err)
-	}
-	if !bytes.Equal(got.Payload, payloads[winner.Load()]) {
-		t.Fatal("the stored flow is not the one of the Put that answered nil")
-	}
+	s.take(t, "the flow of the Put that answered nil", id, flows[won], future)
 }
 
 // The interleaved subtests write their fixtures through the store with the
@@ -500,7 +457,7 @@ func takeInsideTake(t *testing.T, s probe, race func(first, second func())) {
 		func() { got[0], errs[0] = s.store.Take(s.ctx, id, suiteKind, future) },
 		func() { got[1], errs[1] = s.store.Take(s.ctx, id, suiteKind, future) },
 	)
-	won := oneWinner(t, "Take inside a Take", errs, store.ErrNotFound)
+	won := mutant.OneWinner(t, "Take inside a Take", errs[:], store.ErrNotFound)
 	if field := roundtrip.Diff(got[won], f); field != "" {
 		t.Fatalf("the Take that won returned a flow whose %s differs", field)
 	}
@@ -534,7 +491,7 @@ func putInsidePut(t *testing.T, s probe, race func(first, second func())) {
 	s.put(t, other, f, future)
 	id := roundtrip.ID(t, "flow-")
 	flows, errs := s.racePuts(id, future, race)
-	won := oneWinner(t, "Put inside a Put of a fresh id", errs, store.ErrDuplicate)
+	won := mutant.OneWinner(t, "Put inside a Put of a fresh id", errs[:], store.ErrDuplicate)
 	s.take(t, "the Put that answered nil", id, flows[won], future)
 	s.takeNotFound(t, "a second take of it", id, suiteKind, future)
 	s.take(t, "a flow under another id", other, f, future)
@@ -551,7 +508,7 @@ func putInsidePutOverExpired(t *testing.T, s probe, race func(first, second func
 		s.takeNotFound(t, "after two refused Puts over an expired flow", id, suiteKind, now)
 		return
 	}
-	won := oneWinner(t, "Put inside a Put over an expired flow", errs, store.ErrDuplicate)
+	won := mutant.OneWinner(t, "Put inside a Put over an expired flow", errs[:], store.ErrDuplicate)
 	s.take(t, "the Put that answered nil", id, flows[won], now)
 	s.takeNotFound(t, "a second take of it", id, suiteKind, now)
 }
@@ -564,18 +521,4 @@ func (p probe) racePuts(id string, now time.Time, race func(first, second func()
 		func() { errs[1] = p.store.Put(p.ctx, id, flows[1], now) },
 	)
 	return flows, errs
-}
-
-// oneWinner requires one nil and one lost of errs, and returns the index of the
-// nil.
-func oneWinner(t *testing.T, what string, errs [2]error, lost error) int {
-	t.Helper()
-	switch {
-	case errs[0] == nil && errors.Is(errs[1], lost):
-		return 0
-	case errs[1] == nil && errors.Is(errs[0], lost):
-		return 1
-	}
-	t.Fatalf("%s: errors = %v and %v, want one nil and one %q (it must be one atomic step, never a read then a write)", what, errs[0], errs[1], lost)
-	return 0
 }
