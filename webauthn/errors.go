@@ -19,9 +19,9 @@ var (
 	// missed; it is for logs only, never for a client.
 	ErrUnknownCredential = errors.New("webauthn: unknown credential")
 
-	// ErrCloneSuspected is returned when a valid signature carried a counter
-	// that did not advance past a non-zero stored counter (equal or lower),
-	// and for every later valid signature of a credential so marked. The error
+	// ErrCloneSuspected is returned when a valid signature of a credential that
+	// is not backup eligible carried a counter that did not advance past a
+	// non-zero stored counter (equal or lower), and for every later valid signature of a credential so marked. The error
 	// is a *CloneSuspectedError. A failure matches exactly one sentinel.
 	ErrCloneSuspected = errors.New("webauthn: clone suspected")
 )

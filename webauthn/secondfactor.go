@@ -123,7 +123,8 @@ func (rp *RP) BeginSecondFactor(ctx context.Context, flows store.FlowStore, cred
 // sign-in is one factor.
 //
 // A valid signature whose counter did not advance past a non-zero stored
-// counter marks the credential clone-suspected and is ErrCloneSuspected; a
+// counter marks a credential that is not backup eligible clone-suspected and is
+// ErrCloneSuspected; a
 // valid signature of a credential already marked is ErrCloneSuspected too,
 // with no new mark and no recorded use. Either is a *CloneSuspectedError. Every
 // other verification failure is ErrInvalidCredentials: a response larger than

@@ -30,8 +30,9 @@ func assertionCredential(stored *Credential, flags protocol.AuthenticatorFlags) 
 
 // settle completes an assertion go-webauthn has verified against
 // assertionCredential(&stored, asserted.Flags): it refuses a credential
-// already marked clone-suspected and applies the counter rule (check 8),
-// records the assertion (check 9) and returns the verified facts.
+// already marked clone-suspected and applies the counter rule, records the
+// assertion and returns the verified facts, and whether the counter of a
+// backup-eligible credential did not advance.
 //
 // A clone suspicion leaves its own event, after the mark: the typed error stands
 // also when that event is lost, because the owner must still be told.
@@ -54,11 +55,18 @@ func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credenti
 			reason: "credential marked clone-suspected at " + stored.CloneSuspectedAt.UTC().Format(time.RFC3339),
 		})
 	}
+	// Both zero is an authenticator that never counts; a counter above the stored
+	// one advances. Anything else, with a non-zero stored counter, went backwards
+	// or stood still.
 	received := asserted.Counter
-	// Both zero is a synced passkey, which never counts; a counter above the
-	// stored one advances. Anything else, with a non-zero stored counter, is
-	// a counter that went backwards or stood still: a cloned authenticator.
-	if stored.SignCount != 0 && received <= stored.SignCount {
+	regressed := stored.SignCount != 0 && received <= stored.SignCount
+	// A synced passkey is copied between devices by design, so its counter is no
+	// evidence of a clone, and a mark would lock its owner out: the regression is
+	// only logged. The backup eligibility of an imported credential was never
+	// recorded, and a clone can claim it: with a counter, such a credential is
+	// judged as bound to its device whatever the row or the assertion says.
+	synced := stored.BackupEligible && stored.Version != ImportedVersion
+	if regressed && !synced {
 		switch err := creds.MarkCloneSuspected(ctx, stored.Subject, stored.ID, now); {
 		case errors.Is(err, store.ErrNotFound):
 			return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonUnknown, "credential removed during the ceremony", nil)
@@ -77,7 +85,7 @@ func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credenti
 		Subject:        stored.Subject,
 		CredentialID:   stored.ID,
 		PrevSignCount:  stored.SignCount,
-		SignCount:      received,
+		SignCount:      max(stored.SignCount, received),
 		BackupEligible: be, // the stored BE, or the adopted one of an ImportedVersion credential
 		BackupState:    bs,
 		UVInitialized:  trustUV && flags.HasUserVerified() && stored.Confirmation == Confirmed,
@@ -112,5 +120,5 @@ func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credenti
 		AAGUID:         stored.AAGUID,
 		Methods:        methods,
 		At:             now,
-	}, false, nil
+	}, regressed, nil
 }

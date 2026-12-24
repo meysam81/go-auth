@@ -74,8 +74,9 @@ func (rp *RP) BeginPasskey(ctx context.Context, flows store.FlowStore, opts Pass
 // response whose client data (type, challenge, origin, crossOrigin,
 // topOrigin) and authenticator data (RP ID hash, UP, UV) pass for this flow;
 // those checks run before either store is read. A valid signature whose
-// counter did not advance past a non-zero stored counter marks the credential
-// clone-suspected and is ErrCloneSuspected; a valid signature of a credential
+// counter did not advance past a non-zero stored counter marks a credential that
+// is not backup eligible clone-suspected and is ErrCloneSuspected (a synced
+// passkey is copied by design, so for it the event alone says so); a valid signature of a credential
 // already marked is ErrCloneSuspected too, with no new mark and no recorded
 // use. Either is a *CloneSuspectedError, which names the subject. Every other
 // verification failure is ErrInvalidCredentials: a response larger than 64
