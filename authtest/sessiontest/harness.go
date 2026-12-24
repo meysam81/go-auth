@@ -22,10 +22,11 @@ type Capabilities struct {
 
 // Harness connects [Suite] to an application's store.
 //
-// The raced methods are Create, Activate, Rekey, Revoke and RevokeSubject, and
-// with their capability Rotate, EraseSuccessors, Touch, Purge and SetAttrs. Each
-// is proved to be one atomic step in one of two ways: named in Atomic, or run
-// through Seam.
+// The raced methods are Create, Activate, Rekey, Revoke, RevokeSubject and
+// Lookup, and with their capability Rotate, EraseSuccessors, Touch, Purge and
+// SetAttrs. Each is proved to be one atomic step in one of two ways: named in
+// Atomic, or run through Seam. Lookup is among them because its token row and
+// family are one snapshot.
 type Harness struct {
 	// New returns a store no other subtest has written to; a fresh table or
 	// schema is the usual way. It is required, and called once per subtest.
@@ -37,8 +38,14 @@ type Harness struct {
 	// that already holds 32 open connections.
 	New func(t *testing.T) session.Store
 
-	// NewSubject returns the id of a subject no other call has returned, one your
-	// store accepts. It is required.
+	// NewSubject returns the id of a subject no other call has returned. It is
+	// required.
+	//
+	// The suite also uses other spellings of it as subjects of their own: another
+	// letter case, a trailing space, and one filled up to 255 bytes. A store
+	// takes any subject of 1 to 255 bytes of UTF-8 without a NUL byte, so test it
+	// on a schema that does: a foreign key to a table of users, or a column of a
+	// narrower type, refuses them.
 	NewSubject func(t *testing.T) string
 
 	// Capabilities names the optional interfaces the store has.

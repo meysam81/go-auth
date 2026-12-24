@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/meysam81/go-auth/v2/internal/mutant"
+	"github.com/meysam81/go-auth/v2/internal/roundtrip"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/session"
 	"github.com/meysam81/go-auth/v2/store"
@@ -60,6 +61,9 @@ var raced = []struct {
 		{"Activate", everyStore, activateInsideRevokeSubject},
 		{"Rotate", rotates, rotateInsideRevokeSubject},
 		{"Revoke", everyStore, revokeInsideRevokeSubject},
+	}},
+	{"Lookup", everyStore, []scenario{
+		{"Rekey", everyStore, rekeyInsideLookup},
 	}},
 	{"Rotate", rotates, []scenario{
 		{"TwoFirstRotations", rotates, rotateInsideRotate},
@@ -461,6 +465,36 @@ func revokeInsideRevokeSubject(t *testing.T, p *probe, race func(first, second f
 	p.unchanged(t, "after both revokes", f)
 }
 
+// A token row of one moment beside the family of another lets the token a step-up
+// has just replaced read the stepped-up session once (CWE-367).
+func rekeyInsideLookup(t *testing.T, p *probe, race func(first, second func())) {
+	f := p.live(t, exact)
+	old, k := f.clone(), p.rekeyOf(t, &f, exact)
+	var (
+		rec   session.Record
+		row   session.TokenRow
+		found error
+		moved answer
+	)
+	race(func() { rec, row, found = p.store.Lookup(p.ctx, []keyring.Digest{old.rows[0].Digest}) }, p.rekeying(&moved, k))
+	noErrors(t, moved.err)
+	if !moved.ok {
+		t.Fatal("a re-key beside a lookup answered false")
+	}
+	rekeyed(&f, &k, exact)
+	p.unchanged(t, "after a re-key beside a lookup", f)
+	if onlyNotFound(found) {
+		return
+	}
+	noErrors(t, found)
+	if field := roundtrip.Diff(row, old.rows[0]); field != "" {
+		t.Fatalf("a lookup beside a re-key: field %s of the token is not what it was", field)
+	}
+	if field := roundtrip.Diff(rec, old.rec); field != "" {
+		t.Fatalf("a lookup beside a re-key: field %s of the family is of another moment than the token", field)
+	}
+}
+
 // The attack: one refresh token sent twice at once. Two successors would be two
 // sessions of which the owner knows one (CWE-367).
 func rotateInsideRotate(t *testing.T, p *probe, race func(first, second func())) {
@@ -648,6 +682,7 @@ var concurrent = []subtest{
 	{"ConcurrentRekey_OneWinner", everyStore, concurrentRekey},
 	{"ConcurrentRevoke_OneWinner", everyStore, concurrentRevoke},
 	{"ConcurrentRevokeSubject_LeavesNothingLive", everyStore, concurrentRevokeSubject},
+	{"ConcurrentLookup_OneSnapshot", everyStore, concurrentLookup},
 	{"ConcurrentRotate_OneSuccessor", rotates, concurrentRotate},
 	{"ConcurrentReplays_SameSuccessor", rotates, concurrentReplays},
 	{"ConcurrentEraseSuccessors_KeepsLaterOnes", rotates, concurrentErase},
@@ -769,6 +804,54 @@ func concurrentRevokeSubject(t *testing.T, p *probe) {
 			t.Fatalf("a family created before the subject-wide revoke is in state %d after it, want revoked", state)
 		}
 	}
+}
+
+// Requests look the head up while the session is stepped up again and again. The
+// token found is the head of the family beside it at every moment.
+func concurrentLookup(t *testing.T, p *probe) {
+	f := p.live(t, exact)
+	keys, heads := make([]session.Rekey, raceCallers), make([]keyring.Digest, 0, raceCallers+1)
+	heads = append(heads, f.rows[0].Digest)
+	for i := range keys {
+		keys[i] = p.rekeyOf(t, &f, exact)
+		rekeyed(&f, &keys[i], exact)
+		heads = append(heads, keys[i].Next.Digest)
+	}
+	var looking sync.WaitGroup
+	looking.Add(raceCallers - 1)
+	var over atomic.Bool
+	noErrors(t, together(raceCallers, func(caller int) error {
+		if caller == raceCallers-1 {
+			defer over.Store(true)
+			looking.Wait() // every reader has found the first head
+			for i := range keys {
+				if err := answered(p.store.Rekey(p.ctx, keys[i], exact)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		started := sync.OnceFunc(looking.Done)
+		defer started()
+		for at := 0; at < len(heads); {
+			last := over.Load()
+			rec, row, err := p.store.Lookup(p.ctx, heads[at:at+1])
+			switch {
+			case onlyNotFound(err):
+				at++
+				continue
+			case err != nil:
+				return err
+			case row.State != session.TokenCurrent || row.Generation != rec.Generation:
+				return fmt.Errorf("a token in state %d of generation %d beside a family of generation %d: Lookup must be one snapshot", row.State, row.Generation, rec.Generation)
+			case last:
+				return nil
+			}
+			started()
+		}
+		return errors.New("the last head of the family was not found")
+	})...)
+	p.unchanged(t, "after the re-keys", f)
 }
 
 func concurrentRotate(t *testing.T, p *probe) {

@@ -25,7 +25,7 @@ func everything() Capabilities {
 }
 
 // allAtomic names every raced method.
-var allAtomic = []string{"Create", "Activate", "Rekey", "Revoke", "RevokeSubject", "Rotate", "EraseSuccessors", "Touch", "Purge", "SetAttrs"}
+var allAtomic = []string{"Create", "Activate", "Rekey", "Revoke", "RevokeSubject", "Lookup", "Rotate", "EraseSuccessors", "Touch", "Purge", "SetAttrs"}
 
 func without(names []string, name string) []string {
 	return slices.DeleteFunc(slices.Clone(names), func(n string) bool { return n == name })
@@ -60,7 +60,7 @@ func coreOnly(report func(name string)) func(*testing.T) {
 	h := Harness{
 		New:        func(*testing.T) session.Store { return struct{ session.Store }{NewMemoryStore()} },
 		NewSubject: newSubject,
-		Atomic:     []string{"Create", "Activate", "Rekey", "Revoke", "RevokeSubject"},
+		Atomic:     []string{"Create", "Activate", "Rekey", "Revoke", "RevokeSubject", "Lookup"},
 	}
 	for _, tc := range slices.Concat(subtests, concurrent, transactions) {
 		if tc.needs != everyStore && tc.needs.within(h.Capabilities) {
@@ -125,6 +125,11 @@ func (s *seamStore) Revoke(ctx context.Context, subject, family string, now time
 func (s *seamStore) RevokeSubject(ctx context.Context, subject, except string, now time.Time) (int, error) {
 	defer s.gap("RevokeSubject")()
 	return s.MemoryStore.RevokeSubject(ctx, subject, except, now)
+}
+
+func (s *seamStore) Lookup(ctx context.Context, digests []keyring.Digest) (session.Record, session.TokenRow, error) {
+	defer s.gap("Lookup")()
+	return s.MemoryStore.Lookup(ctx, digests)
 }
 
 func (s *seamStore) Rotate(ctx context.Context, r session.Rotation, now time.Time) (session.RotateResult, error) {
@@ -298,7 +303,7 @@ func misuses() []mutant.Mutant {
 		bad("NoNew", "Harness", func(h *Harness) { h.New = nil }),
 		bad("NoNewSubject", "Harness", func(h *Harness) { h.NewSubject = nil }),
 		bad("NewReturnsNil", "Harness", func(h *Harness) { h.New = func(*testing.T) session.Store { return nil } }),
-		bad("UnracedAtomic", "Harness", func(h *Harness) { h.Atomic = append(slices.Clone(allAtomic), "Lookup") }),
+		bad("UnracedAtomic", "Harness", func(h *Harness) { h.Atomic = append(slices.Clone(allAtomic), "Get") }),
 		bad("AtomicWithoutItsCapability", "Harness", func(h *Harness) {
 			h.New, h.Capabilities.Rotate = func(*testing.T) session.Store { return lacking("Rotate") }, false
 			h.Atomic = without(allAtomic, "EraseSuccessors")
