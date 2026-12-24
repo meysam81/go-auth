@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestRaces_Problems(t *testing.T) {
@@ -107,6 +108,21 @@ func TestRaces_InterleaveRefusesTheRest(t *testing.T) {
 		Mutant{Name: "SeamNeverRan", Fails: "InterleavedM", Suite: interleave(Races{Seam: true}, new(int))},
 		Mutant{Name: "SeamInsideAtomic", Fails: "InterleavedM", Suite: interleave(Races{Atomic: []string{"M"}, Seam: true}, new(int), "A")},
 	)
+}
+
+// A competitor that never finishes has recorded no outcome, so a scenario that
+// went on would judge zero values.
+func TestRaces_InterleaveStuckCompetitorFails(t *testing.T) {
+	t.Parallel()
+	hasty := func() *Seam { return &Seam{window: time.Millisecond, grace: 20 * time.Millisecond} }
+	Run(t, Mutant{Name: "Stuck", Fails: "InterleavedM/A", Suite: func(t *testing.T) {
+		Races{Methods: []string{"M"}, Seam: true}.interleave(t, hasty, "M", Scenario{
+			Name: "A",
+			Run: func(t *testing.T, between func(), race func(first, second func())) {
+				race(between, func() { <-t.Context().Done() })
+			},
+		})
+	}})
 }
 
 func TestRequire(t *testing.T) {

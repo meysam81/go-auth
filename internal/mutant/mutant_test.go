@@ -181,3 +181,35 @@ func TestRun_RefusesBadDeclarations(t *testing.T) {
 	}
 	requireReport(t, good, nil, "mutant: no mutants") // Run itself refuses them
 }
+
+// survivorEnv asks TestHelperSurvivor, in the environment of a child, to call
+// Run.
+const survivorEnv = "GOAUTH_TEST_SURVIVOR"
+
+// TestHelperSurvivor calls Run over a suite nothing is wrong with, only in the
+// process that TestRun_SurvivorFailsTheCaller starts: there it must fail.
+func TestHelperSurvivor(t *testing.T) {
+	t.Parallel()
+	if os.Getenv(survivorEnv) == "" {
+		return
+	}
+	Run(t, Mutant{Name: "Survivor", Fails: "Take", Suite: func(t *testing.T) { t.Run("Take", func(*testing.T) {}) }})
+}
+
+// A mutant that passes fails the test that called Run. Without this, a Run that
+// drops the verdict of its children passes every broken store.
+func TestRun_SurvivorFailsTheCaller(t *testing.T) {
+	t.Parallel()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), bin, "-test.run=^TestHelperSurvivor$", "-test.count=1") //nolint:gosec // G204: this test binary
+	cmd.Env = append(os.Environ(), survivorEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	for _, want := range []string{"--- FAIL: TestHelperSurvivor/Survivor", "it survived"} {
+		if err == nil || !strings.Contains(string(out), want) {
+			t.Fatalf("Run over a surviving mutant ended with %v, want a failure that holds %q:\n%s", err, want, out)
+		}
+	}
+}

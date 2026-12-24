@@ -62,6 +62,11 @@ type Scenario struct {
 // for a held one. An atomic method of a harness without a seam has no subtest.
 func (r Races) Interleave(t *testing.T, method string, scenarios ...Scenario) {
 	t.Helper()
+	r.interleave(t, NewSeam, method, scenarios...)
+}
+
+func (r Races) interleave(t *testing.T, newSeam func() *Seam, method string, scenarios ...Scenario) {
+	t.Helper()
 	atomic := slices.Contains(r.Atomic, method)
 	if atomic && !r.Seam {
 		return
@@ -71,7 +76,7 @@ func (r Races) Interleave(t *testing.T, method string, scenarios ...Scenario) {
 		for _, sc := range scenarios {
 			t.Run(sc.Name, func(t *testing.T) {
 				started++
-				seam := NewSeam()
+				seam := newSeam()
 				sc.Run(t, seam.Between, func(first, second func()) {
 					t.Helper()
 					ran, err := seam.Race(first, second)
