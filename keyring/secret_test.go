@@ -285,7 +285,7 @@ func TestSecret_RevealReturnsExactValue(t *testing.T) {
 	}
 }
 
-// Attack: an empty configuration value passes a required check.
+// Attack: an empty configuration value passes a required check (CWE-258).
 func TestSecret_EmptyIsZero(t *testing.T) {
 	t.Parallel()
 

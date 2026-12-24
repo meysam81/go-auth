@@ -37,7 +37,8 @@ func testKey() *masterKey {
 	return &masterKey{id: "k1", active: true, secret: secret}
 }
 
-// Attack: use a MAC key as an encryption key, or one purpose's key for another.
+// Attack: use a MAC key as an encryption key, or one purpose's key for another
+// (RFC 5869 section 3.2).
 func TestSubkey_KindsAndPurposesDiffer(t *testing.T) {
 	t.Parallel()
 
@@ -82,7 +83,7 @@ func TestSeal_KnownAnswer(t *testing.T) {
 }
 
 // Attack: starve the random source so that a value is sealed under a short or
-// constant nonce.
+// constant nonce (CWE-330).
 func TestSeal_RandomFailureReturnsNothing(t *testing.T) {
 	t.Parallel()
 
@@ -97,7 +98,8 @@ func TestSeal_RandomFailureReturnsNothing(t *testing.T) {
 }
 
 // Attack: open a value that was sealed for no owner, or under a purpose outside
-// the grammar. Both values are authentic, so only the check refuses them.
+// the grammar. Both values are authentic, so only the check refuses them
+// (CWE-345).
 func TestOpen_AuthenticValueWithoutOwnerOrPurposeRefused(t *testing.T) {
 	t.Parallel()
 

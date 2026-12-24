@@ -78,7 +78,7 @@ func TestSeal_NonceIsFreshPerCall(t *testing.T) {
 	}
 }
 
-// Attack: a value sealed for no owner can be moved to any row.
+// Attack: a value sealed for no owner can be moved to any row (CWE-345).
 func TestSeal_EmptyAADRefused(t *testing.T) {
 	t.Parallel()
 
@@ -93,7 +93,7 @@ func TestSeal_EmptyAADRefused(t *testing.T) {
 }
 
 // Attack: move a sealed value to another use, another owner's row or another
-// deployment.
+// deployment (CWE-345).
 func TestOpen_WrongPurposeOwnerOrKey(t *testing.T) {
 	t.Parallel()
 
@@ -120,7 +120,7 @@ func TestOpen_WrongPurposeOwnerOrKey(t *testing.T) {
 	}
 }
 
-// Attack: change or cut a stored value.
+// Attack: change or cut a stored value (CWE-354).
 func TestOpen_EveryBitFlipAndTruncation(t *testing.T) {
 	t.Parallel()
 
@@ -141,7 +141,7 @@ func TestOpen_EveryBitFlipAndTruncation(t *testing.T) {
 	}
 }
 
-// Attack: relabel a value with the id of another key.
+// Attack: relabel a value with the id of another key (CWE-345).
 func TestOpen_KeyIDSwapRefused(t *testing.T) {
 	t.Parallel()
 

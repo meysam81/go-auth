@@ -156,7 +156,7 @@ func TestDigest_KnownAnswer(t *testing.T) {
 	}
 }
 
-// Attack: present a value digested for one use at another.
+// Attack: present a value digested for one use at another (CWE-345).
 func TestDigest_PurposesNeverCross(t *testing.T) {
 	t.Parallel()
 
@@ -180,7 +180,7 @@ func TestDigest_PurposesNeverCross(t *testing.T) {
 }
 
 // Attack: give one value two spellings, or reach a key with a value of another
-// shape.
+// shape (CWE-20).
 func TestDigestParser_RefusesMalformed(t *testing.T) {
 	t.Parallel()
 
@@ -246,7 +246,7 @@ func TestDigestTag_AppendCannotOverwrite(t *testing.T) {
 	}
 }
 
-// Attack: change a stored digest or the presented value.
+// Attack: change a stored digest or the presented value (CWE-354).
 func TestVerify_EveryBitFlipAndTruncation(t *testing.T) {
 	t.Parallel()
 
@@ -362,7 +362,7 @@ func TestCandidates_ActiveFirstOnePerKey(t *testing.T) {
 }
 
 // Attack: a purpose that is empty, or that holds the separator of the
-// derivation string, reaches the subkey of another use.
+// derivation string, reaches the subkey of another use (CWE-20).
 func TestPurpose_InvalidRefused(t *testing.T) {
 	t.Parallel()
 

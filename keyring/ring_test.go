@@ -95,6 +95,8 @@ func refusals() []refusal {
 	return rows
 }
 
+// Attack: start with a key that is weak, shared or impossible to rotate
+// (CWE-326).
 func TestNew_RefusesRingThatCannotRotateOrProtect(t *testing.T) {
 	t.Parallel()
 
