@@ -234,7 +234,8 @@ func TestFlow_EmptyPayloadRoundTrips(t *testing.T) {
 
 // The documented purge deletes expired rows and no other. Deleting a consumed
 // row before its flow expires would free its id, and a flow under an id the
-// application derives could be stored and taken a second time.
+// application derives could be stored and taken a second time (replay,
+// CWE-294).
 func TestPurge_DeletesOnlyExpiredFlows(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
