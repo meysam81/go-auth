@@ -514,3 +514,25 @@ func TestZeroIssuerAndVerifier_Refuse(t *testing.T) {
 	zeroRefuses[custom](t)
 	zeroRefuses[struct{}](t)
 }
+
+// rewrites changes the bytes it is given to decode.
+type rewrites struct{}
+
+func (*rewrites) UnmarshalJSON(b []byte) error {
+	if i := bytes.Index(b, []byte(`"sub":"alice"`)); i >= 0 {
+		copy(b[i:], `"sub":"admin"`)
+	}
+	return nil
+}
+
+// Attack: a T that writes into the bytes it decodes makes Issue sign another
+// subject than the one it was given and returns.
+func TestIssue_DecoderCannotChangeTheSignedPayload(t *testing.T) {
+	t.Parallel()
+
+	cfg := config(suites()[0].keys)
+	token, _ := issue(t, mustIssuer[rewrites](t, cfg), jwtx.Claims[rewrites]{Subject: "alice"}, t0)
+	if read := accepted(t, mustVerifier[struct{}](t, cfg), token, "rewrites"); read.Subject != "alice" {
+		t.Errorf("signed the subject %q, want alice", read.Subject)
+	}
+}

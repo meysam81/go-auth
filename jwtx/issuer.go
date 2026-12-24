@@ -1,6 +1,7 @@
 package jwtx
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -83,7 +84,9 @@ func (i *Issuer[T]) issue(c Claims[T], now time.Time) (string, Claims[T], error)
 	if err != nil {
 		return "", none, err
 	}
-	custom, err := decode[T](body)
+	// A copy, because an UnmarshalJSON method of T may write into its argument,
+	// and body is what gets signed.
+	custom, err := decode[T](bytes.Clone(body))
 	if err != nil {
 		return "", none, fmt.Errorf("jwtx: the custom claims do not decode again: %w", err)
 	}
