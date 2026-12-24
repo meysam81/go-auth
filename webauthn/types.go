@@ -10,8 +10,8 @@ import (
 
 // Subject is who a ceremony is for.
 type Subject struct {
-	ID          string // the application's key; opaque to the library
-	Name        string // shown by credential managers, e.g. an email address
+	ID          string // the application's key, 1 to 255 bytes; opaque to the library
+	Name        string // required: shown by credential managers, e.g. an email address
 	DisplayName string
 }
 
@@ -19,11 +19,31 @@ type Subject struct {
 type CredentialKind uint8
 
 const (
+	// KindUnset is refused: a registration names what it creates.
+	KindUnset CredentialKind = 0
 	// Passkey is a discoverable credential with user verification required.
 	Passkey CredentialKind = 1
 	// SecurityKey is requested with the security-key hint and user
 	// verification preferred.
 	SecurityKey CredentialKind = 2
+)
+
+// Confirmation says whether the owner stands behind a stored credential.
+type Confirmation uint8
+
+const (
+	// ConfirmationUnset is a store fault on a loaded credential: a store that
+	// does not keep the field must not make a planted key look like the
+	// owner's.
+	ConfirmationUnset Confirmation = 0
+	// Confirmed is a credential registered behind a request its owner made, or
+	// confirmed since.
+	Confirmed Confirmation = 1
+	// Unconfirmed is a credential created conditionally. It is held and
+	// suspended: it proves nothing until its owner confirms it. Setting it to
+	// Confirmed is the application's own query, behind a step-up the credential
+	// cannot satisfy itself and an assertion of that very credential.
+	Unconfirmed Confirmation = 2
 )
 
 // Credential schema versions. A loaded credential with a version outside 1 to
@@ -50,8 +70,9 @@ type Credential struct {
 	SignCount        uint32
 	BackupEligible   bool // fixed at creation; set once by the first assertion of an ImportedVersion credential
 	BackupState      bool
-	UVInitialized    bool
-	Discoverable     *bool // credProps rk; nil when the client did not report it
+	UVInitialized    bool         // mfa counts only once this is true; see FinishSecondFactor
+	Confirmation     Confirmation // Unconfirmed after a conditional create, until the owner confirms it
+	Discoverable     *bool        // credProps rk; nil when the client did not report it
 	CreatedAt        time.Time
 	LastUsedAt       time.Time
 	CloneSuspectedAt time.Time // non-zero: refused until the application clears it
@@ -65,6 +86,7 @@ type AssertionUpdate struct {
 	SignCount      uint32
 	BackupEligible bool // equals the stored value except when adopting an ImportedVersion credential
 	BackupState    bool
+	UVInitialized  bool      // true sets the stored value, false leaves it as it is; it never lowers
 	Version        uint16    // CurrentVersion after any assertion
 	At             time.Time // becomes the credential's last_used_at
 }
@@ -73,21 +95,30 @@ type AssertionUpdate struct {
 // settings page are the application's own queries; the library calls only these.
 // Times are kept to the microsecond, as package [store] says.
 type CredentialStore interface {
-	// Insert stores a new credential. It returns store.ErrDuplicate when ANY
+	// Insert stores a new credential, Confirmation included. It returns store.ErrDuplicate when ANY
 	// subject already holds this credential ID (a unique index on the ID, not
 	// on (subject, ID)), and for no other refusal: a CHECK, a NOT NULL or
 	// another unique index of the application's is some other error.
 	Insert(ctx context.Context, c Credential) error
 
-	// List returns the subject's credentials for this RP ID.
+	// List returns the subject's credentials for this RP ID, from the writer and
+	// never from a replica that may lag.
 	List(ctx context.Context, subject, rpID string) ([]Credential, error)
 
 	// RecordAssertion applies one verified assertion only while the stored
 	// counter still equals u.PrevSignCount, as one conditional update:
 	//
 	//	UPDATE ... SET sign_count = ?, backup_eligible = ?, backup_state = ?,
-	//	  version = ?, last_used_at = ?
+	//	  version = ?, last_used_at = ?,
+	//	  uv_initialized = CASE WHEN :uv = 1 THEN 1 ELSE uv_initialized END
 	//	WHERE subject = ? AND credential_id = ? AND sign_count = ?
+	//
+	// It raises UVInitialized and never lowers it: a synced passkey keeps a zero
+	// counter, so two assertions can both apply, and the later one must not undo
+	// the earlier. (CASE, because OR over an integer column is an error on
+	// PostgreSQL.) It never writes the clone mark or the confirmation: a cleared
+	// mark lets a clone sign in again, and a written confirmation vouches for a
+	// key nobody asked for.
 	//
 	// applied=false means no row matched (a concurrent assertion won); the
 	// caller fails. A matched row is applied=true even when no value changes

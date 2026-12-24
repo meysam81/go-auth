@@ -922,7 +922,7 @@ func TestBeginSecondFactor_StoreFault(t *testing.T) {
 			creds := listOverride{CredentialStore: h.creds, list: func(string, string) ([]webauthn.Credential, error) {
 				return []webauthn.Credential{{
 					Version: version, ID: []byte{1, 2, 3}, Subject: alice.ID, RPID: rpID, PublicKey: []byte{4, 5, 6},
-					Algorithm: -7, CreatedAt: time.Unix(1_700_000_000, 0),
+					Algorithm: -7, CreatedAt: time.Unix(1_700_000_000, 0), Confirmation: webauthn.Confirmed,
 				}}, nil
 			}}
 			_, err := h.rp.BeginSecondFactor(t.Context(), h.flows, creds, h.creds, alice.ID, stepUp)

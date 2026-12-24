@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS webauthn_credentials (
     backup_eligible    INTEGER NOT NULL CHECK (backup_eligible IN (0, 1)),
     backup_state       INTEGER NOT NULL CHECK (backup_state IN (0, 1)),
     uv_initialized     INTEGER NOT NULL CHECK (uv_initialized IN (0, 1)),
+    -- 1: the owner stands behind it. 2: created without a request, proves nothing.
+    confirmation       INTEGER NOT NULL CHECK (confirmation IN (1, 2)),
     discoverable       INTEGER CHECK (discoverable IN (0, 1)), -- NULL: not reported
     created_at         INTEGER NOT NULL,
     last_used_at       INTEGER, -- NULL: never used

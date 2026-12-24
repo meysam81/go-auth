@@ -149,6 +149,8 @@ func storeFault(c *Credential, subject, rpID string) string {
 		return "credential with an empty public key"
 	case c.CreatedAt.IsZero():
 		return "credential with a zero creation time"
+	case c.Confirmation != Confirmed && c.Confirmation != Unconfirmed:
+		return fmt.Sprintf("credential with no confirmation state (%d)", c.Confirmation)
 	case c.Subject != subject:
 		return "credential of another subject"
 	case c.RPID != rpID: // an empty RP ID included

@@ -205,6 +205,7 @@ func (rp *RP) finishRegistration(ctx context.Context, flows store.FlowStore, cre
 		BackupEligible: got.Flags.BackupEligible,
 		BackupState:    got.Flags.BackupState,
 		UVInitialized:  got.Flags.UserVerified,
+		Confirmation:   Confirmed,
 		Discoverable:   got.Extensions.RK,
 		CreatedAt:      rp.now(),
 	}

@@ -819,7 +819,7 @@ func TestBeginRegistration_StoreFault(t *testing.T) {
 	t.Parallel()
 	valid := webauthn.Credential{
 		Version: webauthn.CurrentVersion, ID: []byte{1, 2, 3}, Subject: alice.ID, RPID: rpID,
-		PublicKey: []byte{4, 5, 6}, Algorithm: -7, CreatedAt: time.Unix(1_700_000_000, 0),
+		PublicKey: []byte{4, 5, 6}, Algorithm: -7, CreatedAt: time.Unix(1_700_000_000, 0), Confirmation: webauthn.Confirmed,
 	}
 	tests := []struct {
 		name  string
