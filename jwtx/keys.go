@@ -1,6 +1,7 @@
 package jwtx
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -13,6 +14,7 @@ import (
 	"fmt"
 	"math/big"
 	"reflect"
+	"slices"
 
 	"github.com/meysam81/go-auth/v2/keyring"
 )
@@ -20,7 +22,8 @@ import (
 const (
 	maxNameLen = 32 // of a key id and of a family
 	minRSABits = 2048
-	fieldSize  = 32 // bytes of one half of an ES256 signature
+	maxRSAExp  = 1<<31 - 1 // crypto/rsa verifies nothing above it
+	fieldSize  = 32        // bytes of one half of an ES256 signature
 )
 
 // Algorithm paired with a key at construction; "none" does not exist.
@@ -95,9 +98,11 @@ func newKeySet(k *keyTable) *KeySet { return &KeySet{state: func() *keyTable { r
 //
 // It returns an error, and no set, for no key; an id outside its grammar or used
 // twice; two Active keys; an Active key without a Signer; a key whose type does
-// not fit its algorithm; an RSA key under 2048 bits; an ECDSA key that is not a
-// point on P-256; an Ed25519 public key that is not 32 bytes; and a Signer whose
-// public key is not Public. A set without an Active key only verifies.
+// not fit its algorithm; an RSA key under 2048 bits, or with a modulus or an
+// exponent that crypto/rsa verifies nothing under; an ECDSA key that is not a
+// point on P-256; an Ed25519 public key that is not 32 bytes, or is a point of
+// small order, under which anyone can sign (zeroed bytes are one); and a Signer
+// whose public key is not Public. A set without an Active key only verifies.
 func NewKeySet(keys ...Key) (*KeySet, error) {
 	if len(keys) == 0 {
 		return nil, errors.New("jwtx: a key set needs at least one key")
@@ -258,8 +263,11 @@ func newAsymmetric(k *Key) (key, error) {
 // usable is false for a signer whose Public method would panic: a nil pointer
 // inside the interface and an Ed25519 key of the wrong length.
 func usable(s crypto.Signer) bool {
-	if k, ok := s.(ed25519.PrivateKey); ok {
+	switch k := s.(type) {
+	case ed25519.PrivateKey:
 		return len(k) == ed25519.PrivateKeySize
+	case *ed25519.PrivateKey:
+		return k != nil && len(*k) == ed25519.PrivateKeySize
 	}
 	v := reflect.ValueOf(s)
 	return v.Kind() != reflect.Pointer || !v.IsNil()
@@ -343,14 +351,58 @@ func newEdDSA(given crypto.PublicKey) (public, error) {
 	if len(k) != ed25519.PublicKeySize {
 		return nil, fmt.Errorf("an Ed25519 public key has %d bytes, not %d", ed25519.PublicKeySize, len(k))
 	}
+	if smallOrder(k) {
+		return nil, errors.New("the Ed25519 public key has small order, and anyone can sign under it")
+	}
 	return eddsa{append(ed25519.PublicKey(nil), k...)}, nil
+}
+
+// smallOrderPoints are the encodings, sign bit clear, of the points of the
+// curve whose order divides 8. The last two spell 0 and 1 a second time.
+var smallOrderPoints = [][]byte{
+	{
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	},
+	{
+		0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	},
+	{
+		0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef, 0x98, 0xf0,
+		0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53, 0xfc, 0x05,
+	},
+	{
+		0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67, 0x0f,
+		0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac, 0x03, 0x7a,
+	},
+	{
+		0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
+	},
+	{
+		0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
+	},
+	{
+		0xee, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
+	},
+}
+
+// smallOrder reports whether a signature under k needs no private key.
+// ed25519.Verify accepts such a key.
+func smallOrder(k ed25519.PublicKey) bool {
+	bare := bytes.Clone(k)
+	bare[len(bare)-1] &= 0x7f
+	return slices.ContainsFunc(smallOrderPoints, func(p []byte) bool { return bytes.Equal(p, bare) })
 }
 
 func (k eddsa) algorithm() string { return "EdDSA" }
 
 func (k eddsa) message(input []byte) ([]byte, crypto.SignerOpts) { return input, crypto.Hash(0) }
 
-func (k eddsa) encode(sig []byte) ([]byte, error) { return sig, nil }
+func (k eddsa) encode(sig []byte) ([]byte, error) { return sized(sig, ed25519.SignatureSize) }
 
 func (k eddsa) check(input, sig []byte) bool { return ed25519.Verify(k.PublicKey, input, sig) }
 
@@ -361,8 +413,12 @@ func newRS256(given crypto.PublicKey) (public, error) {
 	if !ok {
 		return nil, fmt.Errorf("RS256 needs an *rsa.PublicKey, not %T", given)
 	}
-	if k == nil || k.N == nil || k.N.BitLen() < minRSABits {
+	// BitLen ignores the sign.
+	if k == nil || k.N == nil || k.N.Sign() < 0 || k.N.BitLen() < minRSABits {
 		return nil, fmt.Errorf("RS256 needs a modulus of at least %d bits", minRSABits)
+	}
+	if k.N.Bit(0) == 0 || k.E < 3 || k.E%2 == 0 || k.E > maxRSAExp {
+		return nil, fmt.Errorf("RS256 needs an odd modulus and an odd exponent from 3 to %d", maxRSAExp)
 	}
 	return rs256{&rsa.PublicKey{N: new(big.Int).Set(k.N), E: k.E}}, nil
 }
@@ -371,11 +427,20 @@ func (k rs256) algorithm() string { return "RS256" }
 
 func (k rs256) message(input []byte) ([]byte, crypto.SignerOpts) { return digest(input) }
 
-func (k rs256) encode(sig []byte) ([]byte, error) { return sig, nil }
+func (k rs256) encode(sig []byte) ([]byte, error) { return sized(sig, k.Size()) }
 
 func (k rs256) check(input, sig []byte) bool {
 	sum := sha256.Sum256(input)
 	return rsa.VerifyPKCS1v15(k.PublicKey, crypto.SHA256, sum[:], sig) == nil
+}
+
+// sized returns the answer of a signer when it has the one length a signature
+// under its key has. Any other is a token that no verifier accepts.
+func sized(sig []byte, size int) ([]byte, error) {
+	if len(sig) != size {
+		return nil, fmt.Errorf("the signer's answer has %d bytes, not %d", len(sig), size)
+	}
+	return sig, nil
 }
 
 func digest(input []byte) ([]byte, crypto.SignerOpts) {

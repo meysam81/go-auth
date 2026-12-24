@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"reflect"
@@ -358,6 +359,76 @@ func TestIssue_SignerFailure(t *testing.T) {
 	}
 	malformed := stubSigner{public: ecKeys()[0].Public(), answer: []byte{0x30, 0x01}}
 	notIssued(t, signedBy(t, jwtx.ES256, malformed), claims, t0, "not one ASN.1 ECDSA signature")
+}
+
+// A key service that answers with no error and no signature, or with one of
+// another length, makes a token that no verifier accepts (RFC 8032 section
+// 5.1.6: 64 bytes; RFC 8017 section 8.2.1: as long as the modulus).
+func TestIssue_SignatureLength(t *testing.T) {
+	t.Parallel()
+
+	claims := jwtx.Claims[custom]{Subject: "u1"}
+	for alg, tc := range map[jwtx.Algorithm]struct {
+		public crypto.PublicKey
+		size   int
+	}{jwtx.EdDSA: {edKeys()[0].Public(), 64}, jwtx.RS256: {rsaKeys()[0].Public(), 256}} {
+		for _, n := range []int{0, 1, tc.size - 1, tc.size + 1, 2 * tc.size} {
+			notIssued(t, signedBy(t, alg, stubSigner{public: tc.public, answer: make([]byte, n)}), claims, t0, fmt.Sprintf("has %d bytes, not %d", n, tc.size))
+		}
+		if _, _, err := signedBy(t, alg, stubSigner{public: tc.public, answer: make([]byte, tc.size)}).Issue(claims, t0); err != nil {
+			t.Errorf("algorithm %d, %d bytes: %v", alg, tc.size, err)
+		}
+	}
+	empty := stubSigner{public: ecKeys()[0].Public()}
+	notIssued(t, signedBy(t, jwtx.ES256, empty), claims, t0, "not one ASN.1 ECDSA signature")
+}
+
+// partial has fields that encoding/json does not write.
+type partial struct {
+	Role   string
+	Secret string `json:"-"`
+	inner  string
+}
+
+// Issue returns the claims as written, the ones Verify reads, and not the value
+// it was given.
+func TestIssue_ReturnsCustomAsWritten(t *testing.T) {
+	t.Parallel()
+
+	cfg := config(suites()[0].keys)
+	token, c := issue(t, mustIssuer[partial](t, cfg), jwtx.Claims[partial]{Subject: "u1", Custom: partial{Role: "a\xff", Secret: "s", inner: "i"}}, t0)
+	if want := (partial{Role: "a\ufffd"}); c.Custom != want {
+		t.Errorf("Issue returned %+v, want %+v", c.Custom, want)
+	}
+	if read := accepted(t, mustVerifier[partial](t, cfg), token, "partial"); !reflect.DeepEqual(read, c) {
+		t.Errorf("Verify = %+v, Issue wrote %+v", read, c)
+	}
+}
+
+// A type that cannot be read back is an error of Issue, not a token that every
+// verifier of the family refuses, and never a panic.
+func TestIssue_CustomThatDoesNotDecodeRefused(t *testing.T) {
+	t.Parallel()
+
+	cfg, want := config(suites()[0].keys), "the custom claims do not decode again"
+	notIssued(t, mustIssuer[pointerUnderName](t, cfg), jwtx.Claims[pointerUnderName]{Subject: "u1"}, t0, want)
+	notIssued(t, mustIssuer[pointerInSlice](t, cfg), jwtx.Claims[pointerInSlice]{Subject: "u1", Custom: pointerInSlice{Other: make([]pointerUnderName, 1)}}, t0, want)
+	notIssued(t, mustIssuer[struct{ *plain }](t, cfg), jwtx.Claims[struct{ *plain }]{Subject: "u1", Custom: struct{ *plain }{&plain{"x"}}}, t0, want)
+	notIssued(t, mustIssuer[struct{ X fmt.Stringer }](t, cfg), jwtx.Claims[struct{ X fmt.Stringer }]{Subject: "u1", Custom: struct{ X fmt.Stringer }{t0}}, t0, want)
+}
+
+// Issue does not compare nbf with exp, and says so: the token is signed and no
+// instant is good for it.
+func TestIssue_NotBeforeAfterExpiryIsNeverValid(t *testing.T) {
+	t.Parallel()
+
+	cfg := config(suites()[0].keys)
+	start := t0.Add(2 * lifetime)
+	token, c := issue(t, mustIssuer[custom](t, cfg), jwtx.Claims[custom]{Subject: "u1", NotBefore: start}, t0)
+	v := mustVerifier[custom](t, cfg)
+	refusedAt(t, v, token, t0, "early", "before nbf")
+	refusedAt(t, v, token, c.ExpiresAt, "expired", "at exp")
+	refusedAt(t, v, token, start, "expired", "at nbf")
 }
 
 // remote is a key held elsewhere: it offers crypto.Signer and nothing else, and

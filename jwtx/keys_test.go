@@ -9,6 +9,7 @@ import (
 	"crypto/rsa"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"reflect"
 	"slices"
@@ -164,6 +165,29 @@ func TestNewKeySet_WeakRSARefused(t *testing.T) {
 	}
 }
 
+// A key that crypto/rsa verifies nothing under is an error at construction, not
+// a refusal of every request (RFC 8725 section 3.4). Under the exponent 1 every
+// padded digest is its own signature.
+func TestNewKeySet_UnusableRSARefused(t *testing.T) {
+	t.Parallel()
+
+	key := func(n *big.Int, e int) []jwtx.Key {
+		return []jwtx.Key{{ID: "k1", Algorithm: jwtx.RS256, State: keyring.VerifyOnly, Public: &rsa.PublicKey{N: n, E: e}}}
+	}
+	good := rsaKeys()[0].N
+	for _, e := range []int64{math.MinInt32, -65537, -3, -1, 0, 1, 2, 4, 65536, math.MaxInt32 - 1, math.MaxInt32 + 1, math.MaxInt32 + 2, math.MaxInt64} {
+		// An int of 32 bits holds no exponent above the bound.
+		if narrow := int(e); int64(narrow) == e {
+			refusedKeys(t, key(good, narrow), `"k1"`, "an odd exponent from 3 to 2147483647")
+		}
+	}
+	for _, e := range []int{3, 5, 65537, math.MaxInt32} {
+		mustSet(t, key(good, e)...)
+	}
+	refusedKeys(t, key(new(big.Int).Sub(good, big.NewInt(1)), 65537), `"k1"`, "an odd modulus")
+	refusedKeys(t, key(new(big.Int).Neg(good), 65537), `"k1"`, "a modulus of at least 2048 bits")
+}
+
 // Attack: a point on another curve leaks or fixes the key (RFC 8725 section 3.4,
 // invalid curve).
 func TestNewKeySet_ECDSACurveAndPoint(t *testing.T) {
@@ -201,11 +225,27 @@ func TestNewKeySet_Ed25519KeyLength(t *testing.T) {
 	for _, n := range []int{0, 31, 32, 33, 64} {
 		k := jwtx.Key{ID: "k1", Algorithm: jwtx.EdDSA, State: keyring.VerifyOnly, Public: ed25519.PublicKey(make([]byte, n))}
 		if n == 32 {
+			// Zeroed bytes are a point of small order, so the right length is a real key.
+			k.Public = edKeys()[0].Public()
 			mustSet(t, k)
 			continue
 		}
 		refusedKeys(t, []jwtx.Key{k}, `"k1"`, fmt.Sprintf("32 bytes, not %d", n))
 	}
+}
+
+// A constructor answers with an error, never with a panic: a short Ed25519 key
+// behind a pointer reaches its Public method (CWE-248).
+func TestNewKeySet_ShortEd25519PointerSignerRefused(t *testing.T) {
+	t.Parallel()
+
+	good := edKeys()[0]
+	for _, n := range []int{0, 8, 31, 32, 63, 65} {
+		short := append(slices.Clone(good), 0)[:n]
+		refusedKeys(t, []jwtx.Key{{ID: "k1", Algorithm: jwtx.EdDSA, State: keyring.Active, Signer: &short, Public: good.Public()}}, "the signer holds no key")
+	}
+	refusedKeys(t, []jwtx.Key{{ID: "k1", Algorithm: jwtx.EdDSA, State: keyring.Active, Signer: (*ed25519.PrivateKey)(nil), Public: good.Public()}}, "the signer holds no key")
+	mustSet(t, active("k1", jwtx.EdDSA, &good))
 }
 
 // A signer beside a verify-only key is checked and then left out.

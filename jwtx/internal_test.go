@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/rsa"
 	"encoding/asn1"
 	"encoding/base64"
@@ -115,6 +116,21 @@ type answers struct {
 func (a answers) Public() crypto.PublicKey { return a.public }
 
 func (a answers) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) { return a.sig, nil }
+
+// A verify-only key keeps no signer: no later change to the choice of the
+// signing key can make a retired or a not yet promoted key sign.
+func TestNewKeySet_VerifyOnlyKeyKeepsNoSigner(t *testing.T) {
+	t.Parallel()
+
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := onlyKey(t, Key{ID: "k1", Algorithm: ES256, State: keyring.VerifyOnly, Signer: private, Public: &private.PublicKey})
+	if k, ok := own.(asymmetric); !ok || k.signer != nil {
+		t.Errorf("the verify-only key is a %T; want an asymmetric key without a signer", own)
+	}
+}
 
 // RFC 7518 section 3.4: R and S are 32 bytes each, zeros on the left included.
 func TestECDSASignature_FixedWidth(t *testing.T) {
