@@ -28,6 +28,7 @@
 amr 97
 audit 96
 authtest/flowtest 91
+authtest/sessiontest 91
 authtest/webauthntest 88
 hydra 93
 internal/mutant 86
@@ -35,6 +36,7 @@ internal/outbound 90
 internal/roundtrip 88
 keyring 93
 oauthrs 93
+session 95
 store 94
 webauthn 92
 examples/passkeys 0
