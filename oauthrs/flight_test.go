@@ -307,3 +307,21 @@ func TestVerify_TransportGoexit(t *testing.T) {
 	t.Parallel()
 	brokenTransport(t, func(string) { runtime.Goexit() })
 }
+
+// CWE-772: a nil context is a programming error and panics as it does in the
+// standard library; the call gives its slot back all the same.
+func TestVerify_NilContextLeaksNoSlot(t *testing.T) {
+	t.Parallel()
+	in := introspector(t, plainEndpoint, func(c *oauthrs.IntrospectorConfig) { c.HTTPClient, c.MaxConcurrent = always(answer(nil)), 1 })
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("a nil context did not panic")
+			}
+		}()
+		_, _ = in.Verify(nil, "first") //nolint:staticcheck,errcheck // the misuse under test
+	}()
+	if _, err := in.Verify(t.Context(), "second"); err != nil {
+		t.Fatalf("after a nil context: %v", err)
+	}
+}

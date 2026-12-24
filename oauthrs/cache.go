@@ -120,9 +120,9 @@ func (f *flight) join(ctx context.Context, k key, fn func(context.Context) verdi
 	if len(f.calls) >= f.max {
 		return nil, fmt.Errorf("oauthrs: introspection: all %d requests are in use", f.max)
 	}
-	c := &call{done: make(chan struct{})}
+	c, detached := &call{done: make(chan struct{})}, context.WithoutCancel(ctx) // panics on a nil ctx, so before the slot
 	f.calls[k] = c
-	go f.run(context.WithoutCancel(ctx), k, c, fn)
+	go f.run(detached, k, c, fn)
 	return c, nil
 }
 
