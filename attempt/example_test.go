@@ -96,23 +96,25 @@ func ExamplePasswordGuard() {
 			return "", err // a server error: an attempt that is not counted is not compared
 		}
 		switch gate.Decision {
-		case attempt.Proceed, attempt.Friction, attempt.Ceiling:
+		case attempt.Proceed, attempt.Friction, attempt.Ceiling, attempt.Closed:
 		case attempt.Blocked:
 			return "too many attempts, come back in " + gate.RetryAt.Sub(now).String(), nil
 		default:
 			return "", errors.New("unknown decision")
 		}
-		// Compare the password here: matches stands in for the outcome.
-		stepUp := gate.Decision == attempt.Ceiling
-		if stepUp || !matches {
-			if err := guard.ChargeSources(ctx, store, client, gate.Decision, matches, now); err != nil {
+		// Compare the password here: matches stands in for the outcome. At Closed
+		// the same work is done without the stored password, so nothing matches.
+		stepUp := gate.Decision == attempt.Ceiling || gate.Decision == attempt.Closed
+		matched := matches && gate.Decision != attempt.Closed
+		if stepUp || !matched {
+			if err := guard.ChargeSources(ctx, store, client, gate.Decision, matched, now); err != nil {
 				return "", err
 			}
 		}
 		switch {
 		case stepUp:
 			return "check your mail", nil // whatever the outcome
-		case !matches:
+		case !matched:
 			return "wrong identifier or password", nil
 		}
 		return "signed in", guard.Succeeded(ctx, store, identifier, client)

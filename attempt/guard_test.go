@@ -125,6 +125,15 @@ func requireGate(t *testing.T, why string, got attempt.Gate, d attempt.Decision,
 	}
 }
 
+// A deployment may keep Stop as a plain number in its settings, so the value
+// that means "never stop comparing" is part of the contract.
+func TestNoStop_IsMinusOne(t *testing.T) {
+	t.Parallel()
+	if attempt.NoStop != -1 {
+		t.Errorf("NoStop = %d, want -1", attempt.NoStop)
+	}
+}
+
 func TestNewPasswordGuard_Refusals(t *testing.T) {
 	t.Parallel()
 	ring := newRings(t).old

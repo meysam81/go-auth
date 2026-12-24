@@ -46,6 +46,16 @@ func TestNetwork_Buckets(t *testing.T) {
 	}
 }
 
+// Only an IPv4-mapped address is unmapped. IPv4 clients behind a translator into
+// 64:ff9b::/96 (RFC 6052) are one network; the package comment says so.
+func TestNetwork_TranslatedIPv4IsOneNetwork(t *testing.T) {
+	t.Parallel()
+	one, two := attempt.Network(addr(t, "64:ff9b::192.0.2.1")), attempt.Network(addr(t, "64:ff9b::198.51.100.7"))
+	if want := netip.MustParsePrefix("64:ff9b::/64"); one != two || one.Narrow != want {
+		t.Errorf("Network of two translated addresses = %+v and %+v, want %v for both", one, two, want)
+	}
+}
+
 // The attack: one client written in several ways has a budget for each of them
 // (CWE-307).
 func TestNetwork_UnmapsAndDropsZone(t *testing.T) {
