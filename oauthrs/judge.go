@@ -155,7 +155,7 @@ func (ir *introspection) size() int {
 func (ir *introspection) token() Token {
 	t := Token{
 		Subject: ir.Subject, ClientID: ir.ClientID, Issuer: ir.Issuer,
-		Scopes: strings.Fields(ir.Scope), Audience: ir.Audience,
+		Scopes: splitScope(ir.Scope), Audience: ir.Audience,
 		ExpiresAt: time.Unix(ir.Exp, 0), Ext: ir.Ext,
 	}
 	if ir.TokenUse != nil {
@@ -171,6 +171,12 @@ func (ir *introspection) token() Token {
 		t.Ext = nil
 	}
 	return t
+}
+
+// splitScope splits on the space alone, the one separator of RFC 6749 section
+// 3.3: any other white space stays inside a scope, which then equals none.
+func splitScope(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ' ' })
 }
 
 // admits reports whether the rule accepts an answer's token_use, nil when the

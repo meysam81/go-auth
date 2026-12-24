@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -383,6 +384,22 @@ func TestVerify_OtherMembersIgnored(t *testing.T) {
 		body := with(with(answer(nil), name, `{"sub":"admin","Sub":1,"active":false}`), name, `[1e400]`)
 		if got, err := judged(t, body, nil); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%q: Verify = %+v, %v; want %+v", name, got, err, want)
+		}
+	}
+}
+
+// RFC 6749 section 3.3, CWE-863: only a space separates scopes, so no other
+// white space makes a second scope out of one.
+func TestVerify_ScopeSplitsOnSpaceOnly(t *testing.T) {
+	t.Parallel()
+	for scope, want := range map[string][]string{
+		"read admin": {"read", "admin"}, "  read   admin ": {"read", "admin"}, "": {}, " ": {},
+		"read\tadmin": {"read\tadmin"}, "read\nadmin": {"read\nadmin"}, "read\radmin": {"read\radmin"}, "read\vadmin": {"read\vadmin"},
+		"read\u0085admin": {"read\u0085admin"}, "read\u00a0admin": {"read\u00a0admin"}, "read\u2003admin": {"read\u2003admin"},
+	} {
+		tok, err := judged(t, answer(func(a *answerJSON) { a.Scope = scope }), nil)
+		if err != nil || !slices.Equal(tok.Scopes, want) {
+			t.Errorf("scope %q: Verify = %q, %v; want %q", scope, tok.Scopes, err, want)
 		}
 	}
 }
