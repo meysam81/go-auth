@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/meysam81/go-auth/v2/authtest"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -22,6 +23,21 @@ func BenchmarkValidFlowID(b *testing.B) {
 	for b.Loop() {
 		if !store.ValidFlowID(id) {
 			b.Fatal("a valid id was refused")
+		}
+	}
+}
+
+// BenchmarkTakeFirst measures the helper with a memory store's Put and Take.
+func BenchmarkTakeFirst(b *testing.B) {
+	b.ReportAllocs()
+	ctx, id := b.Context(), newFlowID(b)
+	for b.Loop() {
+		flows := authtest.NewMemoryFlowStore()
+		if err := flows.Put(ctx, id, takenFlow(), takeNow); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := store.TakeFirst(ctx, flows, id, "k", takeNow).Take(ctx, id, "k", takeNow); err != nil {
+			b.Fatal(err)
 		}
 	}
 }
