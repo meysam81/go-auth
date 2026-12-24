@@ -8,7 +8,8 @@
 // Build one [Policy] per process: the bound on concurrent calls is per value, so
 // two values double the memory it may take. A nil or zero Policy returns an error
 // from every method and runs nothing. The bytes of a password stay the caller's:
-// the package neither keeps nor changes them, and a [Blocklist] must not either.
+// the package neither keeps nor changes them. A [Blocklist] is given a copy, which
+// it must not keep.
 //
 // # Errors
 //
@@ -122,7 +123,8 @@
 //  1. Read the session fingerprint first, then the string and the version in one read.
 //  2. Call Verify, or Equalise where there is no such identifier, where the
 //     subject has no password, and past the stop of the attempt budget, where the
-//     stored string is never compared.
+//     stored string is never compared. An attempt the budget has blocked calls
+//     neither: it is answered before the account is looked up.
 //  3. Answer and count a password the application has invalidated exactly as
 //     ErrMismatch. Any other answer confirms a leaked password.
 //  4. Apply every other refusal of the account only after a match. Before it, the
@@ -133,22 +135,36 @@
 //  6. The rehash fails closed. Unless one row changed without an error, read the
 //     row again. Go on only if the version is the one verified, the string is
 //     unchanged or Verify accepts the new one, and the account checks pass.
-//  7. Bind the session to the version of the row the sign-in went on with.
+//  7. Bind the session to the version of the row the sign-in went on with. After
+//     the store is restored from a backup, revoke every session: a version may
+//     come round again.
 //
 // # Setting, changing, removing and resetting
 //
 //   - A signed-in person proves first: the current password, under a budget of its
 //     own, and a second factor where there is one. Without a password, a sign-in is
-//     no proof, however recent.
+//     no proof, however recent: the proof is a passkey assertion that verified the
+//     user, or the mailed single-use link of the reset path, which sets a first
+//     password and never creates or removes a factor.
 //   - Call Hash outside any transaction. A reset checks its token without spending
 //     it and reads the version before Hash, so a bad token costs no KDF and a
 //     refused password leaves the link working.
 //   - In one transaction, invalidate the reset tokens, write on the version read
 //     before the proof, raise the epoch and end the other sessions. No row changed
 //     refuses the whole change. This holds for an operator's write too.
+//   - A reset does the same in one transaction that locks the account row first, as
+//     every change of credentials does, and consumes its token: of concurrent
+//     callers one wins. It ends every session. It also serves an account without a
+//     password.
+//   - Stores that cannot share a transaction go in this order: consume (a reset),
+//     invalidate, write, revoke. The commit of the write records that the revoke is
+//     owed; retry it until it is acknowledged, and before any further change of the
+//     subject's credentials. Report the change as done only then. Every error, and a
+//     write that changed no row, fails the request.
 //   - Tell the subject at an address on record.
 //   - Where registration answers a known address like a new one, both call Hash,
-//     with a NewPassword built from the request alone.
+//     with a NewPassword built from the request alone. An attempt budget stands in
+//     front, because registration reaches the KDF without a password to guess.
 //   - A bulk import calls ValidateImported on every string. Verify and a rehash
 //     never apply Check.
 //
