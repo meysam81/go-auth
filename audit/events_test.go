@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"maps"
 	"math"
 	"path/filepath"
@@ -302,14 +303,15 @@ type declared struct {
 	consts map[string]string // every exported constant and its value
 }
 
-func parseDeclared(t *testing.T) declared {
+// parseSources parses the package's files, tests left out, by file name.
+func parseSources(t *testing.T) map[string]*ast.File {
 	t.Helper()
-	files, err := filepath.Glob("*.go")
+	names, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := declared{consts: map[string]string{}}
-	for _, name := range files {
+	files := map[string]*ast.File{}
+	for _, name := range names {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
 		}
@@ -317,6 +319,15 @@ func parseDeclared(t *testing.T) declared {
 		if err != nil {
 			t.Fatal(err)
 		}
+		files[name] = file
+	}
+	return files
+}
+
+func parseDeclared(t *testing.T) declared {
+	t.Helper()
+	d := declared{consts: map[string]string{}}
+	for _, file := range parseSources(t) {
 		for _, decl := range file.Decls {
 			d.add(t, decl)
 		}
@@ -393,6 +404,72 @@ func TestEvents_KindsUniqueAndLevels(t *testing.T) {
 	}
 	if !maps.Equal(src.consts, wantConsts) {
 		t.Errorf("constants declared:\n%v\nwant:\n%v", src.consts, wantConsts)
+	}
+}
+
+// outsideEvent has every exported method of an event and a field none may have.
+type outsideEvent struct{ Password string }
+
+func (outsideEvent) Kind() audit.Kind { return "outside" }
+func (outsideEvent) Refusal() bool    { return false }
+
+// The vocabulary is closed: a type from another package is no Event, so that no
+// caller can hand a Logger a field that carries a credential (CWE-532).
+func TestEvent_RefusesOutsideType(t *testing.T) {
+	t.Parallel()
+	e := any(outsideEvent{Password: "hunter2"})
+	if _, ok := e.(audit.Event); ok {
+		t.Error("a type declared outside the package is an Event")
+	}
+}
+
+// A struct that embeds an event is sealed by promotion: it would be an Event
+// with fields nobody reviewed, and the tests that list the events by their own
+// sealed methods would not see it (CWE-532).
+func TestEvents_NoStructEmbedsAnother(t *testing.T) {
+	t.Parallel()
+	for name, file := range parseSources(t) {
+		ast.Inspect(file, func(n ast.Node) bool {
+			s, ok := n.(*ast.StructType)
+			if !ok {
+				return true
+			}
+			for _, f := range s.Fields.List {
+				if len(f.Names) == 0 {
+					t.Errorf("%s: a struct embeds %s", name, types.ExprString(f.Type))
+				}
+			}
+			return true
+		})
+	}
+}
+
+// A struct that embeds an event is promoted to an event without declaring
+// sealed itself, so the search for sealed methods does not see it. Every struct
+// but the adapter and the discarding logger must therefore be a listed event.
+func TestEvents_EveryStructIsListed(t *testing.T) {
+	t.Parallel()
+	var declared []string
+	for _, file := range parseSources(t) {
+		ast.Inspect(file, func(n ast.Node) bool {
+			spec, ok := n.(*ast.TypeSpec)
+			if !ok || spec.Name.Name == "Slog" || spec.Name.Name == "discard" {
+				return true
+			}
+			if _, ok := spec.Type.(*ast.StructType); ok {
+				declared = append(declared, spec.Name.Name)
+			}
+			return true
+		})
+	}
+	listed := make([]string, 0, len(allEvents))
+	for _, c := range allEvents {
+		listed = append(listed, reflect.TypeOf(c.zero).Name())
+	}
+	slices.Sort(declared)
+	slices.Sort(listed)
+	if !slices.Equal(declared, listed) {
+		t.Errorf("structs declared:\n%v\nevents listed:\n%v", declared, listed)
 	}
 }
 
