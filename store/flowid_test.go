@@ -79,7 +79,7 @@ func TestNewFlowID_ValidAndDistinct(t *testing.T) {
 }
 
 // The two id spaces are disjoint: were an application's id a valid library id,
-// a client could name the application's flow to a Finish and burn it.
+// a client could name the application's flow to a Finish and burn it (CWE-639).
 func TestAppFlowID_NeverALibraryID(t *testing.T) {
 	t.Parallel()
 	library, err := store.NewFlowID()

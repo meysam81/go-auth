@@ -1,6 +1,7 @@
 package webauthn_test
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -124,7 +125,7 @@ func TestKinds_StoredValues(t *testing.T) {
 
 // The attack: a client names a flow of the application's own to a Finish. The
 // stored flow is a copy of a genuine one, so only the id's shape stands
-// between the client and burning it.
+// between the client and burning it (CWE-639).
 func TestFinish_ApplicationFlowIDMakesNoStoreCall(t *testing.T) {
 	t.Parallel()
 	offer := store.AppFlowID("offer")
@@ -159,7 +160,7 @@ func TestFinish_ApplicationFlowIDMakesNoStoreCall(t *testing.T) {
 }
 
 // The attack: a flow id seen in one ceremony is posted to another ceremony's
-// Finish, to burn a sign-in in progress.
+// Finish, to burn a sign-in in progress (CWE-841).
 func TestTake_OtherCeremonyLeavesFlowUsable(t *testing.T) {
 	t.Parallel()
 	for _, victim := range ceremonies {
@@ -193,7 +194,7 @@ func TestTake_OtherCeremonyLeavesFlowUsable(t *testing.T) {
 
 // One clock decides a flow's expiry at both ends, however far it is from the
 // wall clock: a store or a Begin that read its own would refuse one of these
-// or accept a flow past its time.
+// or accept a flow past its time (CWE-613).
 func TestFinish_ExpiryUsesConfigNow(t *testing.T) {
 	t.Parallel()
 	const timeout = 5 * time.Minute // the default
@@ -229,7 +230,8 @@ func TestFinish_ExpiryUsesConfigNow(t *testing.T) {
 	}
 }
 
-// A clock that answers the zero time passes every comparison with an expiry.
+// A clock that answers the zero time passes every comparison with an expiry
+// (CWE-613).
 // It is a fault of the service, never a verification result, and burns no flow.
 func TestCeremony_ZeroClockIsAnInfrastructureFailure(t *testing.T) {
 	t.Parallel()
@@ -260,9 +262,8 @@ func TestCeremony_ZeroClockIsAnInfrastructureFailure(t *testing.T) {
 	}
 }
 
-// An application that finishes a ceremony in its own transaction takes the
-// flow first: a refused Finish, whose transaction rolls back, leaves it
-// consumed.
+// Every Finish runs against the store TakeFirst returns, and an id it has
+// taken finishes nothing a second time (replay, CWE-294).
 func TestFinish_OnTakeFirstStore(t *testing.T) {
 	t.Parallel()
 	for _, c := range ceremonies {
@@ -291,4 +292,41 @@ func TestFinish_OnTakeFirstStore(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The attack: a captured response is replayed after the transaction that
+// refused it rolled back and undid the consume (CWE-294). TakeFirst consumes
+// before the Finish runs, so a Finish that never reaches the flow, or whose
+// writes are rolled back, leaves it spent.
+func TestFinish_OnTakeFirstStore_ConsumedBeforeTheFinish(t *testing.T) {
+	t.Parallel()
+	for _, c := range ceremonies {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, nil)
+			a := c.authenticator(t, h)
+
+			// Consumed by TakeFirst itself, and still answered to the Finish.
+			id, resp := c.mustBegin(t, h, a)
+			taken := store.TakeFirst(t.Context(), h.flows, id, c.kind, h.clock.Now())
+			if _, err := h.flows.Take(t.Context(), id, c.kind, h.clock.Now()); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("Take after TakeFirst, before any Finish: error = %v, want store.ErrNotFound", err)
+			}
+			if err := c.finish(t, h, taken, id, resp); err != nil {
+				t.Fatalf("Finish on the store TakeFirst returned: %v", err)
+			}
+		})
+	}
+	t.Run("refused before the take", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, nil)
+		c := ceremonies[0]
+		id, _ := c.mustBegin(t, h, c.authenticator(t, h))
+		taken := store.TakeFirst(t.Context(), h.flows, id, c.kind, h.clock.Now())
+		// A Finish refuses an oversized response before it asks for the flow.
+		requireOnly(t, c.finish(t, h, taken, id, bytes.Repeat([]byte{' '}, 64<<10+1)), webauthn.ErrInvalidCredentials)
+		if _, err := h.flows.Take(t.Context(), id, c.kind, h.clock.Now()); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("Take after the refused Finish: error = %v, want store.ErrNotFound", err)
+		}
+	})
 }

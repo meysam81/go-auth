@@ -109,7 +109,8 @@ func TestTakeFirst_TakesAtOnceWithTheGivenArguments(t *testing.T) {
 }
 
 // The attack: a client names an application's own flow to a Finish. Without
-// the grammar check TakeFirst would be a way around it, and burn the flow.
+// the grammar check TakeFirst would be a way around it, and burn the flow
+// (CWE-639).
 func TestTakeFirst_ApplicationIDMakesNoStoreCall(t *testing.T) {
 	t.Parallel()
 	offer := store.AppFlowID("offer")
@@ -135,6 +136,8 @@ func TestTakeFirst_ApplicationIDMakesNoStoreCall(t *testing.T) {
 	requireFlow(t, got, err)
 }
 
+// Every flow, an expired one included, is unexpired against a zero now
+// (CWE-613).
 func TestTakeFirst_ZeroNowMakesNoStoreCall(t *testing.T) {
 	t.Parallel()
 	base := &recordingStore{flow: takenFlow()}
@@ -151,6 +154,8 @@ func TestTakeFirst_ZeroNowMakesNoStoreCall(t *testing.T) {
 	requireTakeError(t, got, err, isNotFound, "store.ErrNotFound")
 }
 
+// The attack: one captured response finishes twice, or in two requests at once
+// (replay, CWE-294; a race between check and use, CWE-367).
 func TestTakeFirst_AnswersOnce(t *testing.T) {
 	t.Parallel()
 	id, other := newFlowID(t), newFlowID(t)
@@ -204,7 +209,7 @@ func TestTakeFirst_ReturnedStoreIgnoresNow(t *testing.T) {
 }
 
 // A store that is down must not read as an unknown flow, and never hands out
-// what it returned beside the error.
+// what it returned beside the error (failing open, CWE-636).
 func TestTakeFirst_KeepsTheStoreError(t *testing.T) {
 	t.Parallel()
 	down := errors.New("database is down")
