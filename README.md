@@ -19,7 +19,8 @@
   <a href="https://pkg.go.dev/github.com/meysam81/go-auth/v2"><img alt="Go reference" src="https://img.shields.io/badge/pkg.go.dev-reference-007d9c?logo=go&logoColor=white&style=flat-square"></a>
 </p>
 
-**v2 is in alpha. Expect breaking changes between alpha releases until `v2.0.0`.** This is the `v2`
+**v2 is in alpha. Expect breaking changes until `v2.0.0`.** Alphas ship while packages are added, betas
+once the library is feature-complete, then release candidates, and `v2.0.0` after a period in use. This is the `v2`
 branch. `main` keeps v1 (`github.com/meysam81/go-auth`) until `v2.0.0`, when `v2` merges into it.
 
 A full auth framework brings its own user table, sessions and HTTP routes, and a hosted identity
@@ -57,7 +58,7 @@ and `authtest` also build go-webauthn and its dependencies (`.dependency-footpri
 
 ## Install
 
-Go 1.26 or newer.
+Go 1.26.12 or newer.
 
 ```sh
 go get github.com/meysam81/go-auth/v2@latest
