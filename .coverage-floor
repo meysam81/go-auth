@@ -28,7 +28,9 @@
 amr 97
 audit 96
 authtest/flowtest 91
+authtest/hashtest 88
 authtest/webauthntest 88
+hash 97
 hydra 96
 internal/mutant 86
 internal/outbound 90

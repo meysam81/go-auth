@@ -49,7 +49,9 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   reaches is listed and left to `.coverage-floor`. A new package needs a line:
   a percentage, or `none` for test helpers and examples. Locally, with the
   gremlins version `ci.yml` pins on `PATH`:
-  `.github/mutation-floor.sh check webauthn`. `packages` first runs
+  `.github/mutation-floor.sh check webauthn`. The mutants run with `-short`,
+  which leaves out the tests that compare durations: they take minutes, and what
+  else runs decides them when several mutants run at once. `packages` first runs
   `.github/mutation-floor-test.sh`, which feeds the script the input it must
   refuse. The floor shows that a check is tested, not that it is the right
   check.
@@ -60,6 +62,12 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   `GOAUTH_TEST_HYDRA_ADMIN_URL` and `GOAUTH_TEST_HYDRA_PUBLIC_URL`, and run
   `go test -tags interop ./internal/interop`; without a server they fail, never
   skip.
+- **Equal time.** A step of `test` runs the two tests of `hash` that compare how
+  long a password check takes for every kind of account,
+  `TestAccountKindIsNotVisibleInTime` and `TestEqualiseTakesTheTimeOfACompare`,
+  without the race detector, which distorts time and under which they skip. They
+  compare medians with each other, never with a number of seconds, and measure a
+  case outside the band again. The step fails when either did not run.
 - **The release.** Squash merges take the pull request's title and leave the
   body out (the settings below), so the commit release-please reads is exactly
   the title `pr-title` checked.
