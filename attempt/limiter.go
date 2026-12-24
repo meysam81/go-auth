@@ -10,8 +10,8 @@ import (
 	"github.com/meysam81/go-auth/v2/keyring"
 )
 
-// limiterName is the longest name of a Limiter, in bytes: the longest purpose of
-// a keyring less the prefix.
+// limiterName is the longest name of a Limiter, in bytes. With the prefix of its
+// purpose it stays inside the longest purpose of a keyring.
 const limiterName = 48
 
 var (

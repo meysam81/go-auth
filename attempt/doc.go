@@ -60,7 +60,9 @@
 //     account up.
 //  5. Look the account up. Then make the same reads for an account and for none,
 //     under a fixed subject id that no account holds, and answer that id like an
-//     account without a password, never with an error (CWE-204). First read the
+//     account without a password, never with an error (CWE-204). Its credential
+//     epoch is one constant that is not zero: a zero one reads as unanswered,
+//     and unknown identifiers alone would get a server error. First read the
 //     credential fingerprint that the session is minted against, so a password
 //     change during the sign-in refuses the session. Then read the password digest,
 //     its version and whether it was invalidated, in one read, so an old digest
@@ -83,8 +85,9 @@
 //     a write made only for a right password shows to a stopwatch.
 //  10. A worker, off the answer path, drops the rows without the flag. For the
 //     others it applies the account checks, spends the step-up mail budget and
-//     then issues a one-time token of 256 bits, for at most 10 minutes, bound to
-//     the row, and mails it in the fragment of a link. The budget is spent first,
+//     then issues a one-time token of 256 bits and of a purpose of its own, for
+//     at most 10 minutes, bound to the row, voiding the older ones of the
+//     subject, and mails it in the fragment of a link. The budget is spent first,
 //     so a refused send voids no earlier token.
 //  11. Redemption is a POST behind the origin guard. Check the token; compare its
 //     binding with the SHA-256 of the cookie in constant time, and refuse a
@@ -92,7 +95,9 @@
 //     must still have the version of the binding and not be invalidated, and the
 //     account checks must pass: otherwise refuse and lift nothing. Then Lift
 //     every identifier of the account, and go on with the second factor and the
-//     session. The password was proved at the compare, not at the click.
+//     session, with the fingerprint and the password version of the binding and
+//     not with ones read now. The password was proved at the compare, not at the
+//     click.
 //  12. A completed password reset calls Lift for every identifier of the account.
 //     Passkey sign-in and account recovery are never closed by a password budget.
 //
@@ -140,6 +145,11 @@
 //	Mark    INSERT ... ON CONFLICT (k) DO NOTHING
 //	Marked  SELECT 1 WHERE k IN (...) LIMIT 1
 //	Unmark  DELETE WHERE k IN (...)
+//
+// PostgreSQL wants the columns of the row that is there qualified with the name
+// of the table in the CASE expressions of Hit, as in goauth_attempts.n: a bare
+// one is ambiguous beside excluded and is refused (measured on version 17).
+// SQLite takes both (measured on version 3.54).
 //
 // The condition that Sweep repeats is load-bearing. Without it PostgreSQL, under
 // read committed, deletes a window that a concurrent Hit reopened after the inner
@@ -201,6 +211,13 @@
 //   - Source budgets are peeked, so that a success does not charge a network that
 //     others share. A burst from one source passes until its first failure is
 //     charged. The pair and the identifier bound each account exactly.
+//   - A client that disconnects during the compare can make the store fail the
+//     hits of ChargeSources. The event is recorded and the source is not charged.
+//     The pair and the identifier were hit before the compare, and stand.
+//   - Only an IPv4-mapped address is taken for its IPv4 address. Behind a
+//     translator that maps IPv4 clients into one IPv6 /96, such as 64:ff9b::/96
+//     (RFC 6052), all of them are one network and share its budgets, so the
+//     failures of one block the others. Resolve the address from in front of it.
 //   - Someone who shares the network of the owner shares the pair, and can use it
 //     up until it closes. Keep that window short.
 //   - Stop bounds guesses and not work: at Closed the application does the same
