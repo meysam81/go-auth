@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/meysam81/go-auth/v2/amr"
 )
@@ -127,11 +128,11 @@ func methodNames(methods []amr.Method) []string {
 func snakeCase(name string) string {
 	var b strings.Builder
 	for i, r := range name {
-		if r >= 'A' && r <= 'Z' {
+		if unicode.IsUpper(r) {
 			if i > 0 {
 				b.WriteByte('_')
 			}
-			r += 'a' - 'A'
+			r = unicode.ToLower(r)
 		}
 		b.WriteRune(r)
 	}
