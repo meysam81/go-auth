@@ -307,10 +307,18 @@ if err != nil {
 	log.Fatal(err)
 }
 in, err := oauthrs.NewIntrospector(oauthrs.IntrospectorConfig{
-	Endpoint:   "http://hydra-admin:4445/admin/oauth2/introspect",
-	Issuer:     "https://auth.example.com",
-	HTTPClient: &http.Client{Timeout: 5 * time.Second},
-	CacheTTL:   30 * time.Second,
+	Endpoint: "http://hydra-admin:4445/admin/oauth2/introspect",
+	Issuer:   "https://auth.example.com",
+	// Its own transport, so no proxy from the environment sees a token.
+	HTTPClient:      &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}},
+	Audience:        oauthrs.RequireAudience("https://api.example.com/mcp"),
+	Auth:            oauthrs.NoIntrospectionAuth(), // an admin endpoint on a network you control
+	TokenUse:        oauthrs.RequireAccessTokenUse,
+	ClientTokens:    oauthrs.RefuseSubjectIsClientID,
+	MaxConcurrent:   64,
+	CacheTTL:        30 * time.Second,
+	RefusalCacheTTL: 10 * time.Second,
+	Leeway:          30 * time.Second,
 })
 if err != nil {
 	log.Fatal(err)

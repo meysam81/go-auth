@@ -104,6 +104,9 @@ func (r *Resource) MetadataPath() string { return r.metadataPath }
 type ErrorCode string
 
 const (
+	// NoErrorCode is refused by WriteChallenge: a challenge without a code is
+	// WriteAuthRequired.
+	NoErrorCode ErrorCode = ""
 	// InvalidToken answers every failure of BearerToken and Verify (401).
 	InvalidToken ErrorCode = "invalid_token"
 	// InsufficientScope answers a verified token that lacks a scope (403).
@@ -138,6 +141,9 @@ func (r *Resource) WriteAuthRequired(w http.ResponseWriter, scopes ...string) er
 // writeChallenge writes a challenge whose attributes start with errorAttr
 // (empty, or `error="<code>", `), after checking every scope is supported.
 func (r *Resource) writeChallenge(w http.ResponseWriter, status int, errorAttr string, scopes []string) error {
+	if r == nil || r.document == nil {
+		return errors.New("oauthrs: the Resource was not built by NewResource")
+	}
 	if len(scopes) == 0 {
 		scopes = r.scopes
 	}
@@ -162,13 +168,17 @@ func identifier(field, raw string, loopback bool) (*url.URL, error) {
 		return nil, fmt.Errorf("oauthrs: %s %q: %w", field, raw, err)
 	}
 	h := u.Hostname()
-	devHTTP := loopback && u.Scheme == "http" && (h == "localhost" || h == "127.0.0.1" || h == "::1")
+	devHTTP := loopback && u.Scheme == "http" && loopbackHost(h)
 	if (u.Scheme != "https" && !devHTTP) || h == "" || u.User != nil || u.RawQuery != "" ||
 		u.Fragment != "" || u.String() != raw || u.Host != strings.ToLower(u.Host) || strings.ContainsAny(raw, `"\`) {
 		return nil, fmt.Errorf("oauthrs: %s %q must be a canonical https URL with no user info, query or fragment", field, raw)
 	}
 	return u, nil
 }
+
+// loopbackHost reports whether h, a URL's Hostname, is one of the three exact
+// spellings of this host.
+func loopbackHost(h string) bool { return h == "localhost" || h == "127.0.0.1" || h == "::1" }
 
 // scopeToken reports whether s is an RFC 6749 section 3.3 scope-token.
 func scopeToken(s string) bool {

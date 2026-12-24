@@ -30,7 +30,7 @@ audit 98
 hydra 93.2
 internal/outbound 98
 keyring 92
-oauthrs 87.2
+oauthrs 97.3
 store 98
 webauthn 96.8
 authtest none

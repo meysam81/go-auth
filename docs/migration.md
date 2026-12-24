@@ -6,6 +6,29 @@ What an application that uses this library changes when it moves to a newer vers
 
 Newest first.
 
+### `oauthrs`: `NewIntrospector` requires seven more choices
+
+Code compiles and then fails at start-up until `Audience`, `Auth`, `TokenUse`, `ClientTokens`,
+`MaxConcurrent`, `RefusalCacheTTL` and `Leeway` are set. To keep the earlier behaviour as closely as v2
+allows:
+
+| Field             | Value                                                                                                          |
+| ----------------- | -------------------------------------------------------------------------------------------------------------- |
+| `Audience`        | `AudienceCheckedByCaller()`; then choose `RequireAudience` if the server grants audiences                      |
+| `Auth`            | `NoIntrospectionAuth()`                                                                                        |
+| `TokenUse`        | `RequireAccessTokenUse`                                                                                        |
+| `ClientTokens`    | `AcceptSubjectIsClientID`                                                                                      |
+| `MaxConcurrent`   | `1024`                                                                                                         |
+| `RefusalCacheTTL` | `NoRefusalCache`                                                                                               |
+| `Leeway`          | `time.Minute` (`nbf` was not read before; `NoLeeway` refuses a fresh token when this host's clock runs behind) |
+
+Still new under those values: a token bound to a key (`cnf`, or `token_type` `DPoP`) and one whose `nbf`
+is ahead are refused, `Verify` fails with a plain error while every request slot is in use, `CacheTTL`
+counts from the start of the request, and a token whose `ext`, scope and audience exceed 8 KiB together is
+not cached. An answer whose `nbf` is not a whole number, or whose `token_type` is not a string, is now a
+plain error. So is an answer that repeats a member the package reads or spells it in another case (`Sub`
+for `sub`), and any call while `Now` returns the zero time. The scope member splits on spaces only.
+
 ### `authtest`: one package per suite
 
 | Before                                                                                    | After                                                                                                                                                |
