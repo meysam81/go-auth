@@ -71,6 +71,17 @@ func TestFinish_OriginComparedExactly(t *testing.T) {
 	}
 }
 
+// The origin is judged before anything else in the response is: a registration
+// that is wrong in its origin and in its attestation is refused for the origin.
+func TestRegister_OriginJudgedBeforeAttestation(t *testing.T) {
+	t.Parallel()
+	r := newTrial(t, webauthn.KindRegistration, nil)
+	r.begin(t)
+	r.answer(t, withOrigin(origin+"/"), attestation("made-up", map[string]any{}))
+	requireOnly(t, r.finish(t), webauthn.ErrInvalidCredentials)
+	r.h.log.requireEvents(t, audit.WebAuthnRefused{Purpose: r.expect.Purpose, Subject: r.expect.Subject, Reason: audit.ReasonClaims})
+}
+
 // New keeps its own copy: a caller that changes the slice afterwards changes no
 // decision.
 func TestNew_CopiesOrigins(t *testing.T) {
@@ -107,6 +118,7 @@ func TestNew_RefusesOriginNoBrowserSends(t *testing.T) {
 		{rpID, "https://app.example.test:80", true},
 		{"localhost", "http://localhost:443", true},
 		{rpID, "https://app.example.test:4430", true},
+		{rpID, "https://app.example.test:65535", true},
 	} {
 		err := configure(tc.rp, tc.origin)
 		switch {
