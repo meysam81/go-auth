@@ -211,14 +211,15 @@ func (m *Manager) added(ctx context.Context, st Store, cr CredentialReader, req 
 
 // differsOnlyBy reports whether now is before plus added, one epoch later. The
 // exact epoch finds a change that left every id and suspension as it was, such
-// as a password set and removed again.
+// as a password set and removed again. A proof without an id adds nothing, and
+// for a kind that holds nothing it would compare equal to that.
 func differsOnlyBy(before, now amr.CredentialState, added []amr.Proof) bool {
 	if now.Epoch != before.Epoch+1 {
 		return false
 	}
 	fresh := make(map[amr.InputKind][][]byte)
 	for _, p := range added {
-		if !before.Of(p.Kind).Answered() || slices.ContainsFunc(before.Of(p.Kind).IDs(), sameID(p.ID)) {
+		if len(p.ID) == 0 || !before.Of(p.Kind).Answered() || slices.ContainsFunc(before.Of(p.Kind).IDs(), sameID(p.ID)) {
 			return false
 		}
 		fresh[p.Kind] = append(fresh[p.Kind], p.ID)
