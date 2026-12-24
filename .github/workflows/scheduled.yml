@@ -172,12 +172,9 @@ jobs:
           path: "**/testdata/fuzz/**"
           retention-days: 30
 
-  # hydra and oauthrs against the real server their doc comments name: what it
-  # answers, byte for byte, where the packages compare a body, and whole
-  # authorization-code flows. The unit tests answer with doubles, so only this
-  # job sees a Hydra release that rewords an error. Renovate bumps the image;
-  # start this workflow by hand on that pull request's branch. The browser of
-  # the tests never follows the login and consent addresses.
+  # The gate's job of the same name (ci.yml) once a night: the tests drive real
+  # expiry times, so a flow that fails now and then shows here first. Renovate
+  # bumps the image in both files.
   hydra-interop:
     if: (github.event_name == 'schedule' && github.event.schedule == '17 3 * * *') || inputs.run == 'nightly'
     permissions:
