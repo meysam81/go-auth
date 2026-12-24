@@ -21,6 +21,13 @@ func InvalidPurposes() []Purpose {
 	}
 }
 
+// SealWithNonce seals under a fixed nonce, so that every process of a fuzz run
+// has the same seeds. It is exported for the tests of package keyring_test.
+func SealWithNonce(id string, secret, nonce []byte, p Purpose, aad, plaintext []byte) (Sealed, error) {
+	k := &masterKey{id: id, secret: secret}
+	return k.seal(bytes.NewReader(nonce), p, aad, plaintext)
+}
+
 // testKey is the key of the published known answers.
 func testKey() *masterKey {
 	secret := make([]byte, 32)
