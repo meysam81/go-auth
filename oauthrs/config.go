@@ -188,7 +188,7 @@ type IntrospectorConfig struct {
 	RefusalCacheTTL time.Duration     // required: NoRefusalCache, or up to 60 s
 	CacheSize       int               // entries in each cache; 0 = 10,000; at most 1,048,576
 	Leeway          time.Duration     // required: NoLeeway, or up to 60 s; for nbf only, never exp
-	Now             func() time.Time  // nil = time.Now
+	Now             func() time.Time  // nil = time.Now; the zero time makes Verify fail
 }
 
 // NewIntrospector validates cfg. A client credential is never sent in clear:

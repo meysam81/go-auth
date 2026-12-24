@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -415,6 +416,62 @@ func TestVerify_CacheTTLCountsFromTheRequest(t *testing.T) {
 			if _, err := in.Verify(t.Context(), "tok"); (err == nil) != (name == "verified") || hits.Load() != step.hits {
 				t.Errorf("%s, step %d: %v after %d requests, want %d", name, i, err, hits.Load(), step.hits)
 			}
+		}
+	}
+}
+
+// CWE-613: every expiry lies after the zero time, so a clock that reads it can
+// judge none. Nothing is served then, a cached verdict included, and nothing
+// is cached.
+func TestVerify_ZeroNowRefused(t *testing.T) {
+	t.Parallel()
+	for name, body := range map[string]string{"verified": answer(nil), "refused": `{"active":false}`} {
+		now := t0
+		in := introspector(t, plainEndpoint, func(c *oauthrs.IntrospectorConfig) {
+			c.HTTPClient, c.CacheTTL, c.RefusalCacheTTL = always(body), 30*time.Second, 30*time.Second
+			c.Now = func() time.Time { return now }
+		})
+		_, before := in.Verify(t.Context(), "tok")
+		now = time.Time{}
+		for _, token := range []string{"tok", "never-asked"} {
+			tok, err := in.Verify(t.Context(), token)
+			noSentinel(t, name+", "+token, tok, err)
+		}
+		now = t0
+		if _, after := in.Verify(t.Context(), "tok"); errors.Is(after, oauthrs.ErrInvalidToken) != errors.Is(before, oauthrs.ErrInvalidToken) {
+			t.Errorf("%s: err = %v once the clock is back, want %v", name, after, before)
+		}
+	}
+}
+
+// CWE-613: the same for a clock that fails while the request runs. An nbf far
+// in the past would otherwise let an expired token pass.
+func TestVerify_ZeroNowAfterTheAnswer(t *testing.T) {
+	t.Parallel()
+	for name, body := range map[string]string{
+		"valid":   answer(nil),
+		"expired": answer(func(a *answerJSON) { a.Exp, a.Nbf = 1, math.MinInt64 }),
+	} {
+		var asked atomic.Int32
+		in := introspector(t, plainEndpoint, func(c *oauthrs.IntrospectorConfig) {
+			c.CacheTTL, c.RefusalCacheTTL = 30*time.Second, 30*time.Second
+			c.Now = func() time.Time {
+				if asked.Load() == 1 {
+					return time.Time{}
+				}
+				return t0
+			}
+			c.HTTPClient = &http.Client{Timeout: 5 * time.Second, Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+				asked.Add(1)
+				return ok(r, body), nil
+			})}
+		})
+		tok, err := in.Verify(t.Context(), "tok")
+		noSentinel(t, name, tok, err)
+		asked.Store(2)
+		_, err = in.Verify(t.Context(), "tok")
+		if asked.Load() != 3 {
+			t.Errorf("%s: %d requests once the clock is back (%v); want a second one, for nothing was cached", name, asked.Load()-1, err)
 		}
 	}
 }

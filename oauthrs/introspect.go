@@ -17,6 +17,10 @@ import (
 
 const maxIntrospectionBytes = 64 << 10
 
+// errNoClock refuses the zero time: every expiry lies after it, so nothing
+// would ever expire, cached answers included.
+var errNoClock = errors.New("oauthrs: Now returned the zero time")
+
 // Introspector verifies bearer tokens at an introspection endpoint.
 type Introspector struct {
 	endpoint, issuer string
@@ -77,6 +81,9 @@ func (in *Introspector) Verify(ctx context.Context, token string) (Token, error)
 		return Token{}, fail("token is not a b64token of at most 4096 bytes")
 	}
 	k, now := sha256.Sum256([]byte(token)), in.now()
+	if now.IsZero() {
+		return Token{}, errNoClock
+	}
 	if v, ok := in.verified.get(k, now); ok {
 		return v.tok, nil
 	}
@@ -89,7 +96,11 @@ func (in *Introspector) Verify(ctx context.Context, token string) (Token, error)
 		if err != nil {
 			return verdict{err: err}
 		}
-		v := in.judge(ir, in.now())
+		answered := in.now()
+		if answered.IsZero() {
+			return verdict{err: errNoClock}
+		}
+		v := in.judge(ir, answered)
 		in.remember(k, v, start)
 		return v
 	})
