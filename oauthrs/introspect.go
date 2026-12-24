@@ -26,7 +26,10 @@ type Introspector struct {
 	clientTokens     ClientTokenRule
 	leeway           time.Duration // 0 for NoLeeway
 	now              func() time.Time
-	cache            *cache // nil without a CacheTTL
+	cacheTTL         time.Duration
+	refusalCacheTTL  time.Duration
+	verified         *cache // nil without a CacheTTL
+	refused          *cache // nil under NoRefusalCache
 	flight           flight
 }
 
@@ -55,33 +58,54 @@ func (t Token) HasScopes(required ...string) bool {
 	return true
 }
 
-// Verify asks the endpoint about token and returns it only when it is an
-// active access token from the issuer with a subject, a client and a future
-// expiry. Every refusal matches ErrInvalidToken; any other error is an
-// infrastructure failure. With a CacheTTL, a verified token is answered from
-// memory until min(CacheTTL, exp); a refusal or a failure is never cached.
-// Concurrent calls for one token share one request.
+// Verify asks the endpoint about token and returns it only when it is active
+// and meets every rule of the config; the package documentation lists them in
+// order. Every refusal matches ErrInvalidToken. Any other error is an
+// infrastructure failure, among them all MaxConcurrent requests being in use:
+// Verify then fails at once and never queues.
+//
+// With a CacheTTL a verified token is answered from memory until the earlier
+// of CacheTTL and its exp, and with a RefusalCacheTTL a refusal is, unless the
+// token is only not valid yet; both count from the moment the request started.
+// A failure is never cached. Concurrent calls for one token share one request.
 func (in *Introspector) Verify(ctx context.Context, token string) (Token, error) {
 	if !validToken(token) {
 		return Token{}, fail("token is not a b64token of at most 4096 bytes")
 	}
-	k := sha256.Sum256([]byte(token))
-	if in.cache != nil {
-		if t, ok := in.cache.get(k, in.now()); ok {
-			return t, nil
-		}
+	k, now := sha256.Sum256([]byte(token)), in.now()
+	if v, ok := in.verified.get(k, now); ok {
+		return v.tok, nil
+	}
+	if v, ok := in.refused.get(k, now); ok {
+		return Token{}, v.err
 	}
 	return in.flight.do(ctx, k, func(ctx context.Context) verdict {
+		start := in.now()
 		ir, err := in.fetch(ctx, token)
 		if err != nil {
 			return verdict{err: err}
 		}
 		v := in.judge(ir, in.now())
-		if v.err == nil && in.cache != nil {
-			in.cache.put(k, v.tok, in.now())
-		}
+		in.remember(k, v, start)
 		return v
 	})
+}
+
+// remember caches v if it may be cached, counting from start, the time just
+// before the request: the server answered at some later moment, so the TTL is a
+// true bound on how old an answer can be.
+func (in *Introspector) remember(k key, v verdict, start time.Time) {
+	switch {
+	case !v.keep:
+	case v.err != nil:
+		in.refused.put(k, v, start.Add(in.refusalCacheTTL))
+	default:
+		expires := start.Add(in.cacheTTL)
+		if v.tok.ExpiresAt.Before(expires) {
+			expires = v.tok.ExpiresAt
+		}
+		in.verified.put(k, v, expires)
+	}
 }
 
 // fetch asks the endpoint about token. Its error is always an infrastructure

@@ -208,17 +208,21 @@ func NewIntrospector(cfg IntrospectorConfig) (*Introspector, error) {
 	in := &Introspector{
 		endpoint: cfg.Endpoint, issuer: cfg.Issuer, client: client, audience: cfg.Audience, auth: cfg.Auth,
 		tokenUse: cfg.TokenUse, clientTokens: cfg.ClientTokens, leeway: max(cfg.Leeway, 0), now: cfg.Now,
+		cacheTTL: cfg.CacheTTL, refusalCacheTTL: cfg.RefusalCacheTTL,
 		flight: flight{max: cfg.MaxConcurrent, calls: make(map[key]*call)},
 	}
 	if in.now == nil {
 		in.now = time.Now
 	}
+	size := cfg.CacheSize
+	if size == 0 {
+		size = defaultCacheSize
+	}
 	if cfg.CacheTTL > 0 {
-		size := cfg.CacheSize
-		if size == 0 {
-			size = defaultCacheSize
-		}
-		in.cache = newCache(cfg.CacheTTL, size)
+		in.verified = newCache(size)
+	}
+	if cfg.RefusalCacheTTL > 0 {
+		in.refused = newCache(size)
 	}
 	return in, nil
 }

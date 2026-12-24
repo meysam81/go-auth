@@ -8,6 +8,9 @@ import (
 	"time"
 )
 
+// maxEntryBytes is the most a verified token may hold and still be cached.
+const maxEntryBytes = 8 << 10
+
 // introspection is the part of an RFC 7662 answer the rules read. A member of
 // another JSON type than the one named here makes the answer unreadable, which
 // is a server failure and never a refusal.
@@ -77,12 +80,25 @@ func (in *Introspector) judge(ir *introspection, now time.Time) verdict {
 	case ir.Exp == 0 || !now.Before(expires):
 		return refuse("no exp, or expired")
 	case ir.Nbf > now.Add(in.leeway).Unix():
-		return refuse("not valid yet")
+		return verdict{err: fail("not valid yet")} // time alone makes it valid: never cached
 	}
-	return verdict{tok: ir.token()}
+	return verdict{tok: ir.token(), keep: ir.size() <= maxEntryBytes}
 }
 
-func refuse(reason string) verdict { return verdict{err: fail(reason)} }
+func refuse(reason string) verdict { return verdict{err: fail(reason), keep: true} }
+
+// size is what a cached token would hold of the members whose length the
+// server decides. The scope counts as received: the split scopes keep it alive.
+func (ir *introspection) size() int {
+	n := len(ir.Scope)
+	if string(ir.Ext) != "null" {
+		n += len(ir.Ext)
+	}
+	for _, a := range ir.Audience {
+		n += len(a)
+	}
+	return n
+}
 
 // token copies the answer's facts; an absent instant is the zero time.
 func (ir *introspection) token() Token {

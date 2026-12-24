@@ -11,11 +11,19 @@ import (
 
 type key = [32]byte // sha256 of a token; the token itself is never kept
 
-// cache holds verified tokens only, each until min(TTL, exp). It keeps at
-// most size entries and evicts the oldest insertion first.
+// verdict is what one answer says of a token: the token, or why it is not
+// accepted.
+type verdict struct {
+	tok  Token
+	err  error
+	keep bool // may be cached; never set for an infrastructure failure
+}
+
+// cache holds verdicts, each until its own instant. It keeps at most size
+// entries and evicts the oldest insertion first. A nil cache is off: it holds
+// nothing.
 type cache struct {
 	mu      sync.Mutex
-	ttl     time.Duration
 	size    int
 	entries map[key]cacheEntry
 	order   []key // insertion order; order[next] is the oldest once full
@@ -23,29 +31,33 @@ type cache struct {
 }
 
 type cacheEntry struct {
-	tok     Token
+	v       verdict
 	expires time.Time
 }
 
-func newCache(ttl time.Duration, size int) *cache {
-	return &cache{ttl: ttl, size: size, entries: make(map[key]cacheEntry)}
+func newCache(size int) *cache {
+	return &cache{size: size, entries: make(map[key]cacheEntry)}
 }
 
-func (c *cache) get(k key, now time.Time) (Token, bool) {
+func (c *cache) get(k key, now time.Time) (verdict, bool) {
+	if c == nil {
+		return verdict{}, false
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.entries[k]
 	if !ok || !now.Before(e.expires) {
-		return Token{}, false
+		return verdict{}, false
 	}
-	return e.tok.clone(), true
+	e.v.tok = e.v.tok.clone()
+	return e.v, true
 }
 
-func (c *cache) put(k key, t Token, now time.Time) {
-	expires := now.Add(c.ttl)
-	if t.ExpiresAt.Before(expires) {
-		expires = t.ExpiresAt
+func (c *cache) put(k key, v verdict, expires time.Time) {
+	if c == nil {
+		return
 	}
+	v.tok = v.tok.clone()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, ok := c.entries[k]; !ok {
@@ -57,19 +69,12 @@ func (c *cache) put(k key, t Token, now time.Time) {
 			c.next = (c.next + 1) % c.size
 		}
 	}
-	c.entries[k] = cacheEntry{tok: t.clone(), expires: expires}
+	c.entries[k] = cacheEntry{v: v, expires: expires}
 }
 
 func (t Token) clone() Token {
 	t.Scopes, t.Audience, t.Ext = slices.Clone(t.Scopes), slices.Clone(t.Audience), slices.Clone(t.Ext)
 	return t
-}
-
-// verdict is what one answer says of a token: the token, or why it is not
-// accepted.
-type verdict struct {
-	tok Token
-	err error
 }
 
 // flight runs one introspection per token at a time and at most max at once.
