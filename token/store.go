@@ -126,7 +126,8 @@ type Importer interface {
 	// returns store.ErrDuplicate and changes nothing. digests includes r.Digest.
 	// The SQL shape, after the lock:
 	//   SELECT 1 FROM <tokens> WHERE digest IN (...)
-	// then the INSERT of Insert.
+	// then the INSERT of Insert. As a script: refuse if the key of any digest
+	// exists; then write as Insert does.
 	Import(ctx context.Context, r Record, digests []keyring.Digest, now time.Time) error
 }
 
@@ -138,5 +139,6 @@ type Finder interface {
 	//   SELECT ... FROM <tokens>
 	//   WHERE digest IN (...) AND purpose = :purpose
 	//     AND used_at IS NULL AND expires_at > :now
+	// As a script: the checks of Consume, without the mark.
 	Find(ctx context.Context, p Purpose, digests []keyring.Digest, now time.Time) (Record, error)
 }
