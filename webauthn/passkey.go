@@ -199,12 +199,11 @@ func (rp *RP) verifyUnkeyed(s *gowebauthn.SessionData, parsed *protocol.ParsedCr
 	return parsed.Response.AuthenticatorData.Verify(hash[:], nil, s.UserVerification == protocol.VerificationRequired, true)
 }
 
-// discover resolves a discoverable assertion to the stored credential (check
-// 5): the user handle must resolve to a subject, and the credential ID must
-// be among that subject's credentials for this RP ID. Either miss is
-// ErrUnknownCredential. A store error is returned wrapped; an empty subject or
-// a listed credential that fails rule 3 is a store fault, refused as
-// ErrInvalidCredentials. It names the subject in c once the handle resolves.
+// discover resolves a discoverable assertion to the stored credential: the user
+// handle must resolve to a subject, and the credential ID must be among that
+// subject's credentials for this RP ID. Either miss is ErrUnknownCredential. A
+// store error is returned wrapped; an empty subject or a listed credential that
+// breaks the store contract is a store fault, refused as ErrInvalidCredentials. It names the subject in c once the handle resolves.
 func (rp *RP) discover(ctx context.Context, creds CredentialStore, handles HandleStore, rawID, handle []byte, c *ceremony) (Credential, error) {
 	subject, err := handles.Subject(ctx, handle)
 	switch {

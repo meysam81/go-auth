@@ -176,7 +176,7 @@ func (rp *RP) finishSecondFactor(ctx context.Context, flows store.FlowStore, cre
 		return Verified{}, false, err
 	}
 
-	// Check 6, against the credentials the subject holds now: one removed
+	// Looked up among the credentials the subject holds now: one removed
 	// since Begin is simply absent.
 	list, err := rp.credentials(ctx, creds, p.Subject)
 	if err != nil {

@@ -85,6 +85,7 @@ import (
 	"log"
 
 	"github.com/meysam81/go-auth/v2/amr"
+	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/authtest/flowtest"
 	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/webauthn"
@@ -98,6 +99,7 @@ func main() {
 		RPID:    "example.com",
 		RPName:  "Example",
 		Origins: []string{origin},
+		Audit:   audit.Discard(), // audit.NewSlog(logger) writes the events to your log
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -172,13 +174,20 @@ stores, proven by the `authtest` suites; copy it, it is not a supported package.
 ## WebAuthn in detail
 
 Configure the relying party once. The RP ID is fixed for the life of every
-credential.
+credential. Origins are compared byte for byte, so write them as a browser does:
+no trailing slash and no default port. A logger is required, because every
+ceremony leaves an event; `audit.Discard()` says that you want none.
 
 ```go
+events, err := audit.NewSlog(slog.Default())
+if err != nil {
+	log.Fatal(err)
+}
 rp, err := webauthn.New(webauthn.Config{
 	RPID:    "example.com",
 	RPName:  "Example",
 	Origins: []string{"https://app.example.com"},
+	Audit:   events,
 })
 ```
 
@@ -221,7 +230,22 @@ such as a store outage or a store answering against its contract: answer it as
 a server error (500), never as a failed sign-in. An error's text is for logs
 only: never send it to a client.
 
-`ErrCloneSuspected` is a `*webauthn.CloneSuspectedError` (`errors.As`). When
+A credential carries two facts that decide what its sign-in is worth.
+`UVInitialized` says that user verification was established for it: at a
+registration that verified the user, or later in a second-factor ceremony begun
+with `TrustUserVerification`, which you set only when you verified another
+factor, such as the password, in the same exchange. Until then `Methods` holds no
+`mfa`, whatever the assertion's flags say. `Confirmation` says whether the owner
+stands behind it: a passkey created with `Conditional: true` is stored
+`Unconfirmed`, because nobody was asked for anything. Its assertions verify, but
+it proves nothing: `webauthn.FingerprintInputs` answers it as suspended. Set it to
+`Confirmed` in your store only after a step-up and an assertion of that same
+passkey.
+
+`ErrCloneSuspected` is a `*webauthn.CloneSuspectedError` (`errors.As`). It is for
+a key bound to one device, whose signature counter went back or stood still. A
+synced passkey is copied between devices by design, so it is never marked for its
+counter; the audit event says when that counter did not advance. When
 its `New` is true, that ceremony marked the credential: tell its `Subject`
 that the key may have been cloned. Two concurrent ceremonies can both report
 `New`, so deduplicate the notices by `CredentialID`. `Subject` and

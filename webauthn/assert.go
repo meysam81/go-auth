@@ -16,7 +16,7 @@ import (
 
 // assertionCredential returns stored in go-webauthn's form for verifying an
 // assertion whose authenticator data carries flags. go-webauthn refuses an
-// assertion whose BE differs from the credential's (check 7), so a credential
+// assertion whose BE differs from the credential's, so a credential
 // keeps its stored BE, which is fixed at creation. An ImportedVersion
 // credential has no recorded BE: it takes BE and BS from this assertion, and
 // settle records them. BE=0 with BS=1 is refused by go-webauthn either way.
