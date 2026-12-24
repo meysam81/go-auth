@@ -188,3 +188,45 @@ func TestKeys_SuccessorOfAnUnknownKeyIsRetry(t *testing.T) {
 	w.requireNoWrite("a successor under a key not received yet")
 	w.requireState("a successor under a key not received yet", i.Session.Family, session.StateActive)
 }
+
+// A re-authentication stamps the reading it judged under the active key, not the
+// value the application read earlier, which may name a key about to be retired.
+func TestKeys_ReauthStampsUnderTheActiveKey(t *testing.T) {
+	t.Parallel()
+	k1 := newKey(t, "k1", keyring.Active)
+	w := newWorld(t, func(c *session.Config) { c.Ring = newRing(t, k1) })
+	i := w.mint()
+	req := w.stepUp(i.Session, base) // Since is made under k1
+	k1.State = keyring.VerifyOnly
+	cfg := w.cfg
+	cfg.Ring = newRing(t, newKey(t, "k2", keyring.Active), k1)
+	if _, err := w.manager(cfg).Reauthenticate(w.ctx, w.st, w.creds, w.admit, req, base); err != nil {
+		t.Fatal(err)
+	}
+	if id := keyIDOf(t, w.record(i.Session.Family).Fingerprint); id != "k2" {
+		t.Errorf("the stamp names key %q, want the active k2", id)
+	}
+}
+
+// What the wrong stamp would cost: a re-authentication that wrote back Since
+// would keep the old key alive on a session, and retiring that key would sign it
+// out. An application without rotation re-stamps in no other way.
+func TestReauth_StampsUnderTheActiveKey(t *testing.T) {
+	t.Parallel()
+	p := newPhases(t)
+	w := newWorld(t, func(c *session.Config) { c.Ring = p.first })
+	w.ring = p.first
+	i := w.mint()
+	held := w.since() // read under the old key, as by an instance not yet promoted
+	w.use(p.second)
+	req := w.stepUp(i.Session, base)
+	req.Since = held
+	got, err := w.reauth(req, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.use(p.last)
+	if _, err := w.verify(got.Token, base); err != nil {
+		t.Fatalf("after the old key was retired: %v", err)
+	}
+}

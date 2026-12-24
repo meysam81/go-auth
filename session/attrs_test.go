@@ -208,3 +208,15 @@ func TestFormat_SealedAttrs(t *testing.T) {
 		t.Errorf("a version without data = %+v, %v", s.Attrs, err)
 	}
 }
+
+// Attributes are written by compare-and-set on a revision the caller has read.
+// A request that never read one carries 0 and loses.
+func TestSetAttrs_UnreadRevisionIsAConflict(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	i := w.mint()
+	err := w.m.SetAttrs(w.ctx, w.st, i.Session, session.Attrs{Version: 1, Data: []byte("unread")}, base)
+	if !errors.Is(err, session.ErrConflict) {
+		t.Errorf("SetAttrs with revision 0 = %v, want ErrConflict", err)
+	}
+}

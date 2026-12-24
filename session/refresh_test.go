@@ -612,3 +612,17 @@ func TestRefresh_UnknownOutcomeRefuses(t *testing.T) {
 		w.requireRefusal("an outcome for a current token", err, session.ErrInvalidSession, audit.ReasonUnknown, i.Session.Family)
 	}
 }
+
+// The log never says that a session ended when the revoke ended nothing.
+func TestRefresh_AtRotationCapAlreadyEndedRecordsNoRevoke(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, func(c *session.Config) { c.Rotation = session.Rotating(grace, skew, 1) })
+	i := w.mint()
+	next := w.refresh(i.Token, base)
+	w.tape.then("Lookup", 1, func() { w.endNow(i.Session.Family) })
+	_, err := w.tryRefresh(next.Token, base)
+	requireReason(t, "a refresh at the cap", err, audit.ReasonExpired)
+	if n := count[audit.SessionRevoked](w.log.take()); n != 0 {
+		t.Errorf("%d session_revoked events for a revoke that ended nothing", n)
+	}
+}

@@ -432,3 +432,46 @@ func TestRevoke_WinsAgainstARotationLoop(t *testing.T) {
 		})
 	}
 }
+
+// A subject no store can hold is refused before storage is touched, whatever the
+// store would have done with it.
+func TestManager_UnstorableSubjectNoStoreCall(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	for why, subject := range map[string]string{"empty": "", "256 bytes": strings.Repeat("s", 256), "a NUL byte": "a\x00", "invalid UTF-8": "a\xff"} {
+		requireInfra(t, "Revoke, "+why, w.m.Revoke(w.ctx, w.st, subject, "family", base))
+		_, err := w.m.RevokeSubject(w.ctx, w.st, subject, "", base)
+		requireInfra(t, "RevokeSubject, "+why, err)
+		_, err = w.m.List(w.ctx, w.st, subject, base)
+		requireInfra(t, "List, "+why, err)
+		requireInfra(t, "Purge, "+why, w.m.Purge(w.ctx, w.st, subject, base))
+		w.requireCalls(why)
+	}
+}
+
+// A subject is 1 to 255 bytes of UTF-8 without a NUL byte,
+// and every method that takes one refuses another before it touches storage,
+// because databases differ in what they accept.
+func TestSubject_UnstorableReachesNoStore(t *testing.T) {
+	t.Parallel()
+	for name, subject := range map[string]string{
+		"empty": "", "too long": strings.Repeat("s", 256), "a NUL byte": "a\x00b", "not UTF-8": "a\xffb",
+	} {
+		w := newWorld(t)
+		family := w.mint().Session.Family
+		for method, call := range map[string]func() error{
+			"Revoke":        func() error { return w.m.Revoke(w.ctx, w.st, subject, family, base) },
+			"RevokeSubject": func() error { _, err := w.m.RevokeSubject(w.ctx, w.st, subject, "", base); return err },
+			"List":          func() error { _, err := w.m.List(w.ctx, w.st, subject, base); return err },
+			"Purge":         func() error { return w.m.Purge(w.ctx, w.st, subject, base) },
+		} {
+			w.forget()
+			if err := call(); err == nil {
+				t.Errorf("%s, %s: no error", method, name)
+			}
+			if calls := w.tape.methods(); len(calls) != 0 {
+				t.Errorf("%s, %s: the store was called: %v", method, name, calls)
+			}
+		}
+	}
+}
