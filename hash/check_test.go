@@ -217,3 +217,29 @@ func TestCheckDoesNotChangeThePassword(t *testing.T) {
 		t.Errorf("the password became %q", password)
 	}
 }
+
+type wipingBlocklist struct{}
+
+func (wipingBlocklist) Blocked(_ context.Context, password []byte, _ []string) (bool, error) {
+	clear(password)
+	return false, nil
+}
+
+// Attack: a list that wipes the bytes it was given, as careful code wipes a
+// secret, leaves Hash a run of NUL bytes to store, which anyone who knows the
+// length then signs in with (CWE-374).
+func TestBlocklistCannotChangeWhatIsHashed(t *testing.T) {
+	t.Parallel()
+	p := cheapPolicy(t, func(c *hash.Config) { c.Blocklist = wipingBlocklist{} })
+	password := []byte("password")
+	encoded, err := p.Hash(t.Context(), hash.NewPassword{Password: password, MinRunes: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(password) != "password" {
+		t.Errorf("the caller's bytes became %q", password)
+	}
+	if _, err := p.Verify(t.Context(), []byte("password"), encoded); err != nil {
+		t.Errorf("the password that was set: %v", err)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"unicode/utf8"
 )
 
@@ -77,7 +78,8 @@ func (p *Policy) judge(ctx context.Context, np NewPassword) (Rejection, error) {
 	case utf8.RuneCount(np.Password) < np.MinRunes:
 		return TooShort, nil
 	}
-	blocked, err := p.cfg.Blocklist.Blocked(ctx, np.Password, np.Words)
+	// Copies: a list that wipes or changes what it is given must not change what Hash hashes.
+	blocked, err := p.cfg.Blocklist.Blocked(ctx, bytes.Clone(np.Password), slices.Clone(np.Words))
 	if err != nil {
 		return RejectionUnset, listFailure(err)
 	}
