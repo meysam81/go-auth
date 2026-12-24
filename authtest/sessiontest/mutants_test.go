@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -285,6 +286,63 @@ func (s *brokenStore) rightSetAttrs(family string, rev uint64, sealed keyring.Se
 	return s.MemoryStore.SetAttrs(context.Background(), family, rev, sealed, version, now)
 }
 
+// foldsCase and padsSpaces compare as a collation does: the first as a
+// case-insensitive column, the second as a CHAR(n) one.
+func foldsCase(a, b string) bool { return strings.EqualFold(a, b) }
+
+func padsSpaces(a, b string) bool { return strings.TrimRight(a, " ") == strings.TrimRight(b, " ") }
+
+// oneSpelling returns the id of ids that same takes for id.
+func oneSpelling(same func(a, b string) bool, ids []string, id string) (string, bool) {
+	for _, other := range ids {
+		if same(other, id) {
+			return other, true
+		}
+	}
+	return id, false
+}
+
+// heldAs returns the subject of a stored family that same takes for subject, or
+// subject when there is none.
+func (s *brokenStore) heldAs(same func(a, b string) bool, subject string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held := make([]string, 0, len(s.families))
+	for id := range s.families {
+		held = append(held, s.families[id].Subject)
+	}
+	found, _ := oneSpelling(same, held, subject)
+	return found
+}
+
+func revokeAs(same func(a, b string) bool) func(*brokenStore, string, string, time.Time) (bool, error) {
+	return func(s *brokenStore, subject, family string, now time.Time) (bool, error) {
+		if of := s.held(family).Subject; same(of, subject) {
+			subject = of
+		}
+		return s.rightRevoke(subject, family, now)
+	}
+}
+
+func purgeAs(same func(a, b string) bool) func(*brokenStore, string, time.Time) error {
+	return func(s *brokenStore, subject string, now time.Time) error {
+		return s.MemoryStore.Purge(context.Background(), s.heldAs(same, subject), now)
+	}
+}
+
+// lookupInTwoReads returns a Lookup that reads the token row and then, after gap,
+// the family it names.
+func lookupInTwoReads(gap func(*brokenStore)) func(*brokenStore, []keyring.Digest) (session.Record, session.TokenRow, error) {
+	return func(s *brokenStore, digests []keyring.Digest) (session.Record, session.TokenRow, error) {
+		_, row, err := s.rightLookup(digests...)
+		if err != nil {
+			return session.Record{}, session.TokenRow{}, err
+		}
+		gap(s)
+		return s.held(row.Family), row, nil
+	}
+}
+
 func outcomeOf(o session.RotateOutcome) (session.RotateResult, error) {
 	return session.RotateResult{Outcome: o}, nil
 }
@@ -534,9 +592,22 @@ func brokenCreates() []broken {
 			s.mu.Unlock()
 			return s.rightLookup(found)
 		}},
+		{name: "TombstoneFoldsSubject", fails: "SubjectsCompareAsBytes", create: func(s *brokenStore, r session.Record, t session.TokenRow, now time.Time) error {
+			s.mu.Lock()
+			_, purged := oneSpelling(foldsCase, slices.Collect(maps.Keys(s.purged)), r.Subject)
+			s.mu.Unlock()
+			if purged {
+				return session.ErrPurged
+			}
+			return s.rightCreate(r, t, now)
+		}},
 		{name: "LookupReadsFirstDigestOnly", fails: "LookupMatchesAnyDigest", lookup: func(s *brokenStore, digests []keyring.Digest) (session.Record, session.TokenRow, error) {
 			return s.rightLookup(digests[:min(1, len(digests))]...)
 		}},
+		{name: "LookupInTwoReads", fails: "InterleavedLookup/Rekey", seam: "Lookup", lookup: lookupInTwoReads(func(s *brokenStore) { s.between() })},
+		{name: "LookupRacesUndeclared", fails: "ConcurrentLookup_OneSnapshot", undeclared: true, lookup: lookupInTwoReads(func(*brokenStore) {
+			time.Sleep(time.Millisecond)
+		})},
 		{name: "CreateIgnoresTombstone", fails: "PurgeLeavesTombstone", create: func(s *brokenStore, r session.Record, t session.TokenRow, now time.Time) error {
 			s.mu.Lock()
 			delete(s.purged, r.Subject)
@@ -678,6 +749,10 @@ func brokenRekeys() []broken {
 			}
 			return s.rightRekey(k, now)
 		}},
+		{name: "RekeyFoldsSubject", fails: "SubjectsCompareAsBytes", rekey: func(s *brokenStore, k session.Rekey, now time.Time) (bool, error) {
+			k.Subject = s.heldAs(foldsCase, k.Subject)
+			return s.rightRekey(k, now)
+		}},
 		{name: "RekeyExpiredFamily", fails: "RekeyRefused", rekey: func(s *brokenStore, k session.Rekey, now time.Time) (bool, error) {
 			if f := s.held(k.Family); f.Family != "" && !now.Before(f.ExpiresAt) {
 				now = f.ExpiresAt.Add(-tick)
@@ -696,6 +771,14 @@ func brokenRevokes() []broken {
 				subject = f.Subject
 			}
 			return s.rightRevoke(subject, family, now)
+		}},
+		{name: "RevokeFoldsSubject", fails: "SubjectsCompareAsBytes", revoke: revokeAs(foldsCase)},
+		{name: "RevokePadsSubject", fails: "SubjectsCompareAsBytes", revoke: revokeAs(padsSpaces)},
+		{name: "RevokeSubjectFoldsSubject", fails: "SubjectsCompareAsBytes", revokeSubject: func(s *brokenStore, subject, except string, now time.Time) (int, error) {
+			return s.endWhere(s.heldAs(foldsCase, subject), except, now, func(session.Record) bool { return true })
+		}},
+		{name: "RevokeSubjectFoldsExcept", fails: "SubjectsCompareAsBytes", revokeSubject: func(s *brokenStore, subject, except string, now time.Time) (int, error) {
+			return s.endWhere(subject, except, now, func(f session.Record) bool { return !foldsCase(f.Family, except) })
 		}},
 		{name: "RevokeKeepsAttrs", fails: "Revoke", revoke: func(s *brokenStore, subject, family string, now time.Time) (bool, error) {
 			before := s.held(family)
@@ -975,6 +1058,11 @@ func brokenCapabilities() []broken {
 		}, false)},
 		{name: "ListIgnoresExpiry", fails: "List", list: listWhere(func(f *session.Record, _ time.Time) bool { return f.State == session.StateActive }, false)},
 
+		{name: "ListFoldsSubject", fails: "SubjectsCompareAsBytes", list: func(s *brokenStore, subject string, now time.Time) ([]session.Record, error) {
+			return s.MemoryStore.List(context.Background(), s.heldAs(foldsCase, subject), now)
+		}},
+		{name: "PurgeFoldsSubject", fails: "SubjectsCompareAsBytes", purge: purgeAs(foldsCase)},
+		{name: "PurgePadsSubject", fails: "SubjectsCompareAsBytes", purge: purgeAs(padsSpaces)},
 		{name: "PurgeKeepsTokens", fails: "PurgeLeavesTombstone", purge: func(s *brokenStore, subject string, now time.Time) error {
 			rows := s.rowsOf(s.familiesOf(subject)...)
 			err := s.MemoryStore.Purge(context.Background(), subject, now)

@@ -70,6 +70,7 @@ var subtests = []subtest{
 	{"UnknownIsNotFound", everyStore, unknownIsNotFound},
 	{"LookupComparesBytes", everyStore, lookupComparesBytes},
 	{"LookupMatchesAnyDigest", everyStore, lookupMatchesAnyDigest},
+	{"SubjectsCompareAsBytes", everyStore, subjectsCompareAsBytes},
 	{"ZeroInstantRefused", everyStore, zeroInstantRefused},
 	{"ActivateMint", everyStore, activateMint},
 	{"ActivateMintDeadline", everyStore, activateMintDeadline},
@@ -561,6 +562,48 @@ func lookupComparesBytes(t *testing.T, p *probe) {
 		p.noToken(t, "a digest that differs by "+tc.why, tc.digest)
 	}
 	p.unchanged(t, "after the digests that differ", f)
+}
+
+// A collation that folds case or pads with spaces makes two subjects one, so a
+// revoke, a list or an erasure meant for one reaches the other (CWE-178,
+// CWE-639).
+func subjectsCompareAsBytes(t *testing.T, p *probe) {
+	f := p.live(t, future)
+	now := future.Add(time.Minute)
+	variants := []string{f.rec.Subject + " "}
+	for _, v := range []string{strings.ToUpper(f.rec.Subject), strings.ToLower(f.rec.Subject)} {
+		if v != f.rec.Subject {
+			variants = append(variants, v)
+		}
+	}
+	for _, subject := range variants {
+		if ended, err := p.store.Revoke(p.ctx, subject, f.rec.Family, now); ended || err != nil {
+			t.Fatalf("Revoke under another spelling of the subject = %v, %v, want false", ended, err)
+		}
+		if n, err := p.store.RevokeSubject(p.ctx, subject, "", now); n != 0 || err != nil {
+			t.Fatalf("RevokeSubject of another spelling = %d, %v, want 0", n, err)
+		}
+		if p.h.Capabilities.List {
+			got, err := as[session.Lister](t, p).List(p.ctx, subject, now)
+			if err != nil || len(got) != 0 {
+				t.Fatalf("List of another spelling = %d families, %v, want none", len(got), err)
+			}
+		}
+		if p.h.Capabilities.Purge {
+			if err := as[session.Purger](t, p).Purge(p.ctx, subject, now); err != nil {
+				t.Fatalf("Purge of another spelling: %v", err)
+			}
+		}
+		k := p.rekeyOf(t, &f, now)
+		k.Subject = subject
+		p.rekeys(t, "a re-key under another spelling of the subject", k, now, false)
+		p.unchanged(t, "after calls under another spelling of its subject", f)
+	}
+	g := p.live(t, future) // the tombstone of another spelling stops no mint
+	// A family id to keep is compared as bytes too.
+	if n, err := p.store.RevokeSubject(p.ctx, p.subject, strings.ToUpper(g.rec.Family), now); n != 2 || err != nil {
+		t.Fatalf("RevokeSubject keeping another spelling of a family id = %d, %v, want 2", n, err)
+	}
 }
 
 func lookupMatchesAnyDigest(t *testing.T, p *probe) {

@@ -41,7 +41,7 @@ func ExampleSuite() {
 			NewSubject:   func(*testing.T) string { return rand.Text() },
 			Capabilities: sessiontest.Capabilities{Rotate: true, Touch: true, List: true, Purge: true, Attrs: true},
 			Atomic: []string{
-				"Create", "Activate", "Rekey", "Revoke", "RevokeSubject",
+				"Create", "Activate", "Rekey", "Revoke", "RevokeSubject", "Lookup",
 				"Rotate", "EraseSuccessors", "Touch", "Purge", "SetAttrs",
 			},
 		})(t)
