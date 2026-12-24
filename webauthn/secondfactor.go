@@ -169,6 +169,10 @@ func (rp *RP) finishSecondFactor(ctx context.Context, flows store.FlowStore, cre
 	if i < 0 {
 		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonUnknown, "credential not among the subject's credentials for this RP ID", nil)
 	}
+	err = refuseOversizedKey(list[i].PublicKey)
+	if err != nil {
+		return Verified{}, false, err
+	}
 	u := newUser(p.Handle, "", "", list)
 	u.creds[i] = assertionCredential(&list[i], parsed.Response.AuthenticatorData.Flags)
 

@@ -266,6 +266,12 @@ func refusals() []refusal {
 			return r.finish(t)
 		}
 	}
+	attestedRSA := func(bits int) func(*testing.T, *trial) error {
+		return func(t *testing.T, r *trial) error {
+			t.Helper()
+			return r.run(t, withKey(rsaKey(t, bits)))
+		}
+	}
 	registration, passkeys, second := allKinds[:1], allKinds[1:2], allKinds[2:]
 	wrongChallenge := func(c *webauthntest.Ceremony) { c.Challenge = base64.RawURLEncoding.EncodeToString(make([]byte, 32)) }
 	wrongOrigin := func(c *webauthntest.Ceremony) { c.Origin = "https://evil.example" }
@@ -285,6 +291,14 @@ func refusals() []refusal {
 		{name: "a user handle of 65 bytes", reason: audit.ReasonInput, kinds: passkeys, run: tampered(func(c *webauthntest.Ceremony) {
 			c.UserHandle = bytes.Repeat([]byte{0x5a}, 65)
 		})},
+		{name: "an attestation nobody asked for", reason: audit.ReasonInput, kinds: registration, run: tampered(attestation("tpm", map[string]any{}))},
+		{name: "an RSA key of 2047 bits", reason: audit.ReasonInput, kinds: registration, run: attestedRSA(2047)},
+		{name: "an RSA key of 8193 bits", reason: audit.ReasonInput, kinds: registration, run: attestedRSA(8193)},
+		{name: "a stored RSA key of 8193 bits", reason: audit.ReasonInput, kinds: assertions, resolved: true, run: func(t *testing.T, r *trial) error {
+			t.Helper()
+			key := rsaKey(t, 8193)
+			return withStored(t, r, func(c *webauthn.Credential) { c.PublicKey = key })
+		}},
 
 		{name: "unknown flow", reason: audit.ReasonFlow, kinds: allKinds, run: flowID(func(t *testing.T) string {
 			t.Helper()

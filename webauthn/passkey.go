@@ -137,14 +137,18 @@ func (rp *RP) finishPasskey(ctx context.Context, flows store.FlowStore, creds Cr
 
 	// go-webauthn calls the handler before verifying the assertion and wraps
 	// its error in its own; the handler's outcome is carried out unchanged in
-	// lookupErr instead, so an unknown credential, a store fault and a store
-	// outage each keep their own classification.
+	// lookupErr instead, so an unknown credential, a store fault, a store outage
+	// and an oversized key each keep their own classification.
 	var (
 		stored    Credential
 		lookupErr error
 	)
 	handler := func(rawID, handle []byte) (gowebauthn.User, error) {
 		if stored, lookupErr = rp.discover(ctx, creds, handles, rawID, handle, c); lookupErr != nil {
+			return nil, lookupErr
+		}
+		lookupErr = refuseOversizedKey(stored.PublicKey)
+		if lookupErr != nil {
 			return nil, lookupErr
 		}
 		lc := assertionCredential(&stored, parsed.Response.AuthenticatorData.Flags)

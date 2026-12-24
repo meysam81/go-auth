@@ -7,7 +7,6 @@ import (
 	"fmt"
 
 	"github.com/go-webauthn/webauthn/protocol"
-	"github.com/go-webauthn/webauthn/protocol/webauthncbor"
 	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 
@@ -137,7 +136,9 @@ func (rp *RP) registrationOptions(u *user, opts RegistrationOptions) []gowebauth
 // Every verification failure is ErrInvalidCredentials, a response larger than
 // 64 KiB included, one from an origin that is not a configured one byte for
 // byte, and one with a base64url member that is padded, broken over lines or
-// otherwise not the one spelling of its bytes, which toJSON() always sends. A credential ID any subject already holds is returned so
+// otherwise not the one spelling of its bytes, which toJSON() always sends. An
+// attestation is refused as well, since none was requested, and so is an RSA key
+// under 2048 or over 8192 bits. A credential ID any subject already holds is returned so
 // that errors.Is(err, store.ErrDuplicate) holds; the application must not
 // resolve it by re-binding the credential. Any other store error is returned
 // wrapped. The flow is consumed by every attempt that reaches it, a response
@@ -175,6 +176,15 @@ func (rp *RP) finishRegistration(ctx context.Context, flows store.FlowStore, cre
 	if err != nil {
 		return Credential{}, err
 	}
+	attested := &parsed.Response.AttestationObject
+	err = acceptAttestation(attested)
+	if err != nil {
+		return Credential{}, err
+	}
+	alg, err := attestedKey(attested.AuthData.AttData.CredentialPublicKey)
+	if err != nil {
+		return Credential{}, err
+	}
 	// go-webauthn checks the challenge, type, origin, crossOrigin and
 	// topOrigin, the RP ID hash, UP (unless conditional), UV when the session
 	// requires it, the key's algorithm against the session's credParams, and
@@ -182,10 +192,6 @@ func (rp *RP) finishRegistration(ctx context.Context, flows store.FlowStore, cre
 	got, err := rp.wa.CreateCredential(newUser(p.Handle, "", "", nil), p.Session, parsed)
 	if err != nil {
 		return Credential{}, fail(ErrInvalidCredentials, audit.ReasonClaims, "registration response refused", err)
-	}
-	alg, err := keyAlgorithm(got.PublicKey)
-	if err != nil {
-		return Credential{}, fail(ErrInvalidCredentials, audit.ReasonMalformed, "unreadable credential public key", err)
 	}
 
 	c := Credential{
@@ -223,15 +229,4 @@ func (rp *RP) finishRegistration(ctx context.Context, flows store.FlowStore, cre
 		return Credential{}, fmt.Errorf("webauthn: insert credential: %w", err)
 	}
 	return c, nil
-}
-
-// keyAlgorithm returns the COSE algorithm of an attested credential public
-// key. The client-reported publicKeyAlgorithm is never read: no signature
-// covers it.
-func keyAlgorithm(coseKey []byte) (int, error) {
-	var pk webauthncose.PublicKeyData
-	if err := webauthncbor.Unmarshal(coseKey, &pk); err != nil {
-		return 0, err
-	}
-	return int(pk.Algorithm), nil
 }
