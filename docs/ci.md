@@ -29,9 +29,8 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   this module's own imports, so a dependency upgrade that starts pulling in a
   new package is invisible to it; here it is an added line in the diff.
   Regenerate with `.github/dependency-footprint.sh > .dependency-footprint`.
-  `amr` and `store` also have a depguard rule of their own: standard library
-  only; so does `audit`, which may also import `amr`, and so do `oauthrs`,
-  `hydra` and `internal/outbound`, which may also import `internal/outbound`.
+  Every package also has a depguard rule of its own that names each package of
+  this module it may import (`docs/design.md` section 2).
 - **The Go floor.** `test` runs on the Go version go.mod declares as well as on
   the newest release, so code that needs a newer standard library fails before
   a consumer on the declared version finds out. For Go module updates, Renovate
