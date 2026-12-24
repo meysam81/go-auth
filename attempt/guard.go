@@ -293,3 +293,120 @@ func (g *PasswordGuard) identify(ctx context.Context, c Counter, m Marks, keys [
 	}
 	return Gate{Decision: d}, nil
 }
+
+// charges reports whether an attempt that was compared under d is one that did
+// not sign in. A match at Proceed or Friction is settled by Succeeded, and at
+// Closed nothing was compared, so nothing can have matched.
+func (d Decision) charges(matched bool) bool {
+	switch d {
+	case Proceed, Friction, Closed:
+		return !matched
+	case Ceiling:
+		return true
+	default:
+		return false
+	}
+}
+
+// ChargeSources hits the source budgets for a compared attempt that did not sign
+// in: a mismatch at Proceed or Friction, every attempt at Ceiling or Closed. It
+// records PasswordRefused and never returns [ErrExceeded].
+//
+// A failed hit does not keep the other one or the event back: a caller who
+// disconnects makes the store fail, and must not erase the trace of a guess.
+func (g *PasswordGuard) ChargeSources(ctx context.Context, c Counter, client netip.Addr, d Decision, matched bool, now time.Time) error {
+	if err := g.usable(); err != nil {
+		return err
+	}
+	n := Network(client)
+	switch {
+	case c == nil:
+		return errNoStore
+	case !n.Narrow.IsValid():
+		return errNoClient
+	case now.IsZero():
+		return errZeroNow
+	case !d.charges(matched):
+		return fmt.Errorf("attempt: a decision of %d with matched %v is not an attempt to charge for", d, matched)
+	}
+	sources, err := g.sources(n)
+	if err != nil {
+		return err
+	}
+	errs := make([]error, 0, len(sources)+1)
+	for _, s := range sources {
+		_, err := s.budget.hit(ctx, c, s.key, now)
+		errs = append(errs, err)
+	}
+	return errors.Join(append(errs, audit.Record(ctx, g.log, audit.PasswordRefused{Decision: d.eventName(), Matched: matched}))...)
+}
+
+// Succeeded records PasswordSucceeded, then resets the pair and identifier
+// counts. It never removes a mark and never resets a source. It stops at the
+// first failure and is safe to repeat.
+func (g *PasswordGuard) Succeeded(ctx context.Context, c Counter, identifier string, client netip.Addr) error {
+	if err := g.usable(); err != nil {
+		return err
+	}
+	n := Network(client)
+	switch {
+	case c == nil:
+		return errNoStore
+	case identifier == "":
+		return errNoIdentifier
+	case !n.Narrow.IsValid():
+		return errNoClient
+	}
+	pair, pairErr := g.pairKey(identifier, n)
+	ident, identErr := g.ident.key(identifier)
+	if err := errors.Join(pairErr, identErr); err != nil {
+		return err
+	}
+	if err := audit.Record(ctx, g.log, audit.PasswordSucceeded{}); err != nil {
+		return err
+	}
+	if err := g.pair.reset(ctx, c, pair); err != nil {
+		return err
+	}
+	return g.ident.reset(ctx, c, ident)
+}
+
+// Lift records StepUpLifted, removes the mark under every ring key and resets
+// the identifier count and, when client is valid, the pair count: after a
+// completed step-up or a completed password reset. It stops at the first failure
+// and is safe to repeat.
+func (g *PasswordGuard) Lift(ctx context.Context, c Counter, m Marks, identifier string, client netip.Addr) error {
+	if err := g.usable(); err != nil {
+		return err
+	}
+	switch {
+	case c == nil || m == nil:
+		return errNoStore
+	case identifier == "":
+		return errNoIdentifier
+	}
+	ident, err := g.ident.keys(identifier)
+	if err != nil {
+		return err
+	}
+	resets := []charge{{&g.ident, ident[0]}}
+	if n := Network(client); n.Narrow.IsValid() { // an operator has no client
+		pair, err := g.pairKey(identifier, n)
+		if err != nil {
+			return err
+		}
+		resets = append(resets, charge{&g.pair, pair})
+	}
+	if err := audit.Record(ctx, g.log, audit.StepUpLifted{}); err != nil {
+		return err
+	}
+	if err := m.Unmark(ctx, ident); err != nil {
+		return g.ident.fault("unmark", err)
+	}
+	for _, r := range resets {
+		if err := r.budget.reset(ctx, c, r.key); err != nil {
+			return err
+		}
+	}
+	return nil
+}

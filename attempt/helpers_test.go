@@ -182,6 +182,12 @@ func (r *recorder) setFail(err error) {
 	r.fail = err
 }
 
+func (r *recorder) taken() []entry {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.entries)
+}
+
 // events returns the recorded events and forgets them.
 func (r *recorder) events() []audit.Event {
 	r.mu.Lock()

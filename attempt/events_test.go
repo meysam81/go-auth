@@ -1,7 +1,11 @@
 package attempt_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,5 +118,107 @@ func TestBeginEvents(t *testing.T) {
 			r.begin(t, who, six, future)
 			r.log.want(t, "Begin", tc.want...)
 		})
+	}
+}
+
+// The attack: read the addresses of the users out of the log (CWE-532). A
+// whole history is searched, field by field, for the identifier, the address, its
+// networks and every store key.
+func TestPasswordEvents_NameNoIdentifier(t *testing.T) {
+	t.Parallel()
+	r := newGuardRig(t)
+	for i := range 21 { // to Closed
+		r.refused(t, who, source(i), future)
+	}
+	for range 13 { // to Blocked by the pair, then by the source
+		r.refused(t, who, six, future)
+	}
+	if err := errors.Join(
+		r.Succeeded(t.Context(), r.store, who, six),
+		r.Lift(t.Context(), r.store, r.store, who, six),
+	); err != nil {
+		t.Fatal(err)
+	}
+	secret := []string{who, "owner", "example.com", "198.51", "2001:db8", "v1."}
+	for _, c := range r.store.made() {
+		secret = append(secret, c.keys...)
+	}
+	kinds := make(map[audit.Kind]bool)
+	for _, e := range r.log.events() {
+		kinds[e.Kind()] = true
+		v := reflect.ValueOf(e)
+		for i := range v.NumField() {
+			name, text := v.Type().Field(i).Name, fmt.Sprint(v.Field(i).Interface())
+			for _, s := range secret {
+				if strings.Contains(text, s) {
+					t.Errorf("%s of %s is %q, which names %q", name, e.Kind(), text, s)
+				}
+			}
+			known := map[string]string{
+				"Budget": "sign-in", "Scope": "pair source identifier", "Matched": "false true",
+				"Decision": "proceed friction ceiling closed blocked",
+			}[name]
+			if !strings.Contains(" "+known+" ", " "+text+" ") {
+				t.Errorf("%s of %s is %q, want one of: %s", name, e.Kind(), text, known)
+			}
+		}
+	}
+	for _, kind := range []audit.Kind{
+		audit.KindAttemptsExceeded, audit.KindPasswordRefused, audit.KindPasswordSucceeded, audit.KindStepUpMarked, audit.KindStepUpLifted,
+	} {
+		if !kinds[kind] {
+			t.Errorf("the history never recorded %s", kind)
+		}
+	}
+}
+
+func TestPasswordEvents_Table(t *testing.T) {
+	t.Parallel()
+	for _, tc := range settledTable() {
+		if !tc.ok {
+			continue
+		}
+		r := newGuardRig(t)
+		if err := r.ChargeSources(t.Context(), r.store, four, tc.d, tc.matched, future); err != nil {
+			t.Fatal(err)
+		}
+		r.log.want(t, "ChargeSources", audit.PasswordRefused{Decision: tc.event, Matched: tc.matched})
+	}
+	// Both are recorded before anything is written: a success that cannot be
+	// recorded gives nothing.
+	for _, tc := range []struct {
+		event  audit.Event
+		settle func(r *guardRig) error
+	}{
+		{audit.PasswordSucceeded{}, func(r *guardRig) error { return r.Succeeded(t.Context(), r.store, who, four) }},
+		{audit.StepUpLifted{}, func(r *guardRig) error { return r.Lift(t.Context(), r.store, r.store, who, four) }},
+	} {
+		r := newGuardRig(t)
+		if err := tc.settle(r); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.log.taken(); len(got) != 1 || got[0].event != tc.event || got[0].calls != 0 {
+			t.Errorf("recorded %+v, want %+v before the first store call", got, tc.event)
+		}
+	}
+}
+
+// The attack: send a guess and close the connection, so that its event is lost
+// with the request (CWE-778).
+func TestEvents_SurviveACancelledRequest(t *testing.T) {
+	t.Parallel()
+	r := newGuardRig(t)
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), ctxKey{}, "request 7"))
+	cancel()
+	r.store.fail = func(int, call) error { return ctx.Err() } // as a store does that heeds the context
+	if err := r.ChargeSources(ctx, r.store, six, attempt.Proceed, false, future); !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want context.Canceled", err)
+	}
+	got := r.log.taken()
+	if len(got) != 1 || got[0].event != (audit.PasswordRefused{Decision: "proceed"}) {
+		t.Fatalf("recorded %+v, want the refused password", got)
+	}
+	if got[0].ctxErr != nil || got[0].value != "request 7" {
+		t.Errorf("the logger's context: error %v, value %v, want none and the request's", got[0].ctxErr, got[0].value)
 	}
 }

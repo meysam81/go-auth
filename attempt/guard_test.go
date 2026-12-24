@@ -604,8 +604,81 @@ func TestGuard_UnusableRefuses(t *testing.T) {
 		gate, err := g.Begin(t.Context(), r.store, r.store, who, four, future)
 		requirePlain(t, "Begin of a "+name+" guard", err)
 		requireGate(t, name, gate, attempt.DecisionUnset, time.Time{})
+		requirePlain(t, "ChargeSources of a "+name+" guard", g.ChargeSources(t.Context(), r.store, four, attempt.Proceed, false, future))
+		requirePlain(t, "Succeeded of a "+name+" guard", g.Succeeded(t.Context(), r.store, who, four))
+		requirePlain(t, "Lift of a "+name+" guard", g.Lift(t.Context(), r.store, r.store, who, four))
 	}
 	if calls := r.store.made(); len(calls) != 0 {
 		t.Errorf("the store was called: %+v", calls)
+	}
+}
+
+// refused makes one attempt with a wrong password: it begins and, unless it is
+// blocked, charges the sources.
+func (r *guardRig) refused(t *testing.T, identifier string, client netip.Addr, now time.Time) attempt.Gate {
+	t.Helper()
+	gate := r.begin(t, identifier, client, now)
+	if gate.Decision == attempt.Blocked {
+		return gate
+	}
+	if err := r.ChargeSources(t.Context(), r.store, client, gate.Decision, false, now); err != nil {
+		t.Fatal(err)
+	}
+	return gate
+}
+
+// The attack: guess at other accounts and sign in to an own one in between, so
+// that the success refills the budget of the source (CWE-307).
+func TestBegin_ValidAccountDoesNotRefillSource(t *testing.T) {
+	t.Parallel()
+	r := newGuardRig(t)
+	for i := range 8 {
+		requireGate(t, "a guess", r.refused(t, fmt.Sprintf("victim%d@example.com", i), four, future), attempt.Proceed, time.Time{})
+		if i == 7 {
+			break // the source is used up, for the own account too
+		}
+		requireGate(t, "the own account", r.begin(t, who, four, future), attempt.Proceed, time.Time{})
+		if err := r.Succeeded(t.Context(), r.store, who, four); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, identifier := range []string{"victim9@example.com", who} {
+		requireGate(t, identifier, r.begin(t, identifier, four, future), attempt.Blocked, future.Add(time.Hour))
+	}
+}
+
+// The attack: a client that holds a /48 takes a fresh /64 for each guess.
+func TestBegin_IPv6BudgetsBothNetworks(t *testing.T) {
+	t.Parallel()
+	r := newGuardRig(t)
+	client := func(i int) netip.Addr {
+		b := netip.MustParseAddr("2001:db8:1::1").As16()
+		b[7] = byte(i) // the /64
+		return netip.AddrFrom16(b)
+	}
+	for i := range 12 {
+		requireGate(t, "a guess", r.refused(t, fmt.Sprintf("victim%d@example.com", i), client(i), future), attempt.Proceed, time.Time{})
+	}
+	requireGate(t, "a fresh /64 of the /48", r.begin(t, who, client(200), future), attempt.Blocked, future.Add(2*time.Hour))
+	requireGate(t, "another /48", r.begin(t, who, netip.MustParseAddr("2001:db8:2::1"), future), attempt.Proceed, time.Time{})
+
+	// One /64 is stopped by its own, smaller budget.
+	one := newGuardRig(t)
+	for i := range 8 {
+		one.refused(t, fmt.Sprintf("victim%d@example.com", i), six, future)
+	}
+	requireGate(t, "one /64", one.begin(t, who, six, future), attempt.Blocked, future.Add(time.Hour))
+
+	ipv4 := newGuardRig(t)
+	ipv4.refused(t, who, four, future)
+	for _, c := range ipv4.store.made() {
+		for _, key := range c.keys {
+			if key == ipv4.keyOf("wide", "") || key == ipv4.keyOf("wide", "192.0.2.1/32") {
+				t.Errorf("%s touched a wide key for an IPv4 client", c.method)
+			}
+		}
+	}
+	if n := len(ipv4.store.made()); n != 5 {
+		t.Errorf("a refused IPv4 attempt made %d store calls, want 5: none for a wide network", n)
 	}
 }
