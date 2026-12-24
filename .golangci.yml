@@ -73,8 +73,8 @@ linters:
       # share one module; and every outside module widens the attack surface of
       # every consumer, so each is named where a review sees it.
       #
-      # A file must satisfy every rule that matches it, so no rule here covers
-      # the whole tree. An entry is a prefix unless it ends in `$`: a package of
+      # A file must satisfy every rule that matches it, so no rule here matches
+      # every file. An entry is a prefix unless it ends in `$`: a package of
       # this module does, or `store` would also allow `store/anything`. Only the
       # examples and the tests may import every package, by the prefix.
       #
@@ -135,7 +135,8 @@ linters:
           allow:
             - $gostd
 
-        # The packages under test and what they may import.
+        # authtest may import the packages whose contracts it tests, and what
+        # their rows list.
         authtest:
           files:
             - "${base-path}/authtest/*.go"
