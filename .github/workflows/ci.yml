@@ -251,16 +251,71 @@ jobs:
       - name: Run govulncheck
         run: govulncheck ./...
 
-  # The fuzz targets cover the WebAuthn ceremony
-  # decoders, which are the parsers reachable with attacker-controlled bytes
-  # before any credential is verified. Each target gets a bounded 30 s
-  # discovery run from its seed corpus; the seeds themselves (added with f.Add)
-  # run as ordinary tests in the test job.
+  # The packages the fuzz and mutation matrices run over. A matrix built from an
+  # empty list is a skipped job, which ci-gate refuses, but the reason would be
+  # hard to read there, so an empty list fails here.
+  packages:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      fuzz: ${{ steps.fuzz.outputs.packages }}
+      mutation: ${{ steps.mutation.outputs.packages }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: List the packages with a fuzz target
+        id: fuzz
+        run: |
+          set -euo pipefail
+          module=$(go list -m)
+          packages=()
+          for pkg in $(go list ./...); do
+            # -list compiles the package, so a broken test build fails the job;
+            # a package with no fuzz target simply yields no matches.
+            targets=$(go test -list='^Fuzz' "$pkg" | { grep '^Fuzz' || true; })
+            if [ -n "$targets" ]; then
+              packages+=("${pkg#"$module"/}")
+            fi
+          done
+          # Without this, deleting every target -- or a refactor that renames
+          # the file they live in -- would leave nothing to fuzz. Every parser
+          # that reads untrusted input has a fuzz target, and zero is never the
+          # right answer for this repository.
+          if [ "${#packages[@]}" -eq 0 ]; then
+            echo "::error::no fuzz targets were found; the fuzz gate would certify nothing"
+            exit 1
+          fi
+          printf 'packages=%s\n' "$(jq -cn '$ARGS.positional' --args "${packages[@]}")" | tee -a "$GITHUB_OUTPUT"
+      # Also fails when a package has no line in .mutation-floor.
+      - name: List the packages with a mutation floor
+        id: mutation
+        run: |
+          set -euo pipefail
+          packages=$(.github/mutation-floor.sh list)
+          printf 'packages=%s\n' "$(jq -cnR '[inputs]' <<<"$packages")" | tee -a "$GITHUB_OUTPUT"
+
+  # Every parser reachable with attacker-controlled bytes has a fuzz target.
+  # Each target gets a bounded 30 s discovery run from its seed corpus; the
+  # seeds themselves run as ordinary tests in the test job. One job per package,
+  # so a new package with targets does not lengthen the others' run.
   fuzz:
+    needs: packages
     permissions:
       contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.packages.outputs.fuzz) }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -271,32 +326,59 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Fuzz every target for a bounded budget
+        env:
+          PACKAGE: ${{ matrix.package }}
         run: |
           set -euo pipefail
-          found=0
-          for pkg in $(go list ./...); do
-            # -list compiles the package, so a broken test build still fails the
-            # job; a package with no fuzz target simply yields no matches.
-            targets="$(go test -list='^Fuzz' "$pkg" | { grep '^Fuzz' || true; })"
-            for target in $targets; do
-              found=$((found + 1))
-              echo "::group::fuzz $pkg $target"
-              # go test refuses -fuzz when the pattern matches more than one
-              # target, so each is anchored and run on its own.
-              go test -run='^$' -fuzz="^${target}$" -fuzztime=30s "$pkg"
-              echo "::endgroup::"
-            done
+          targets=$(go test -list='^Fuzz' "./$PACKAGE" | grep '^Fuzz')
+          for target in $targets; do
+            echo "::group::fuzz $PACKAGE $target"
+            # go test refuses -fuzz when the pattern matches more than one
+            # target, so each is anchored and run on its own. Minimizing an
+            # input may take a minute by default, twice the budget of the whole
+            # run; 1x keeps the 30 s for finding inputs.
+            go test -run='^$' -fuzz="^${target}$" -fuzztime=30s -fuzzminimizetime=1x "./$PACKAGE"
+            echo "::endgroup::"
           done
-          # Without this the job passes when there is nothing to fuzz, so
-          # deleting every target -- or a refactor that renames the file they
-          # live in -- would read as a green fuzz gate. Every parser that
-          # reads untrusted input has a fuzz target, and zero is never the
-          # right answer for this repository.
-          if [ "$found" -eq 0 ]; then
-            echo "::error::no fuzz targets were found; the fuzz gate certified nothing"
-            exit 1
-          fi
-          echo "fuzzed $found target(s)"
+
+  # Coverage says a line ran; mutation testing says a test would notice if it
+  # were wrong. gremlins changes one condition or operator at a time and reruns
+  # the package's tests; the share they catch may not fall below the package's
+  # line in .mutation-floor. Every package runs on every pull request, because
+  # its result also depends on the packages it imports.
+  mutation:
+    needs: packages
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.packages.outputs.mutation) }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      # v0.6.0 counted a mutant that does not compile as killed; v0.8.0 does
+      # not. Building gremlins needs a newer Go than go.mod declares, and
+      # setup-go forbids switching, so this one step allows it; the mutants run
+      # on go.mod's Go. scheduled.yml carries the same pin and is bumped with it.
+      - name: Install gremlins
+        env:
+          # renovate: go=github.com/go-gremlins/gremlins
+          GREMLINS_VERSION: v0.8.0
+          GOTOOLCHAIN: auto
+        run: go install "github.com/go-gremlins/gremlins/cmd/gremlins@${GREMLINS_VERSION}"
+      - name: Hold the package to its mutation floor
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: .github/mutation-floor.sh check "$PACKAGE"
 
   # F-23: the runnable examples are `main` packages with no tests, so the root
   # build covers them only if they live in this module.
@@ -561,7 +643,9 @@ jobs:
       - checks
       - build
       - govulncheck
+      - packages
       - fuzz
+      - mutation
       - build-examples
       - pr-title
       - api-diff
