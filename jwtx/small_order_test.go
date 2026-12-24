@@ -74,6 +74,21 @@ func TestNewKeySet_Ed25519SmallOrderRefused(t *testing.T) {
 	refusedKeys(t, []jwtx.Key{active("k1", jwtx.EdDSA, zero)})
 }
 
+// The y coordinate 2 belongs to no point of the curve (RFC 8032 section 5.1.3).
+// The package comment says that such a key is accepted and verifies nothing.
+func TestNewKeySet_Ed25519KeyOffTheCurveVerifiesNothing(t *testing.T) {
+	t.Parallel()
+
+	off := make(ed25519.PublicKey, ed25519.PublicKeySize)
+	off[0] = 2
+	set := mustSet(t, jwtx.Key{ID: "k1", Algorithm: jwtx.EdDSA, State: keyring.VerifyOnly, Public: off})
+	if n := forged(t, set); n != 0 {
+		t.Errorf("%d of 64 payloads forged with no private key", n)
+	}
+	token, _ := issue(t, mustIssuer[custom](t, config(mustSet(t, active("k1", jwtx.EdDSA, edKeys()[0])))), jwtx.Claims[custom]{Subject: "alice"}, t0)
+	refusedAt(t, mustVerifier[custom](t, config(set)), token, t0, "signature", "a token of a real key")
+}
+
 // forged counts the payloads that verify under set with a signature made of
 // public values only.
 func forged(t *testing.T, set *jwtx.KeySet) int {

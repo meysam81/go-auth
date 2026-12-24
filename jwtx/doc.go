@@ -10,15 +10,19 @@
 //
 // One [Config] serves an [Issuer] and its verifiers. A family is one kind of
 // token: it names the header typ, so an access token is refused where a download
-// link is expected, also when both share a key set. Everything unusable is a
-// constructor error, and a nil or zero Issuer or [Verifier] refuses everything.
+// link is expected, also when both share a key set. A missing field and one out
+// of its bounds are constructor errors, and a nil or zero Issuer or [Verifier]
+// refuses everything.
 //
 // Keys come from one of two places. [RingKeys] signs HS256 under a subkey of a
 // keyring, one per family, for an issuer and verifiers that share a secret.
 // [NewKeySet] holds asymmetric keys, for verifiers that must not be able to sign.
 // Its signing key is a crypto.Signer, so it may live in a key management service.
-// A key under which anyone could sign, or nothing could verify, is an error:
-// zeroed bytes in the place of an Ed25519 key are one (RFC 8725 section 3.4).
+// An Ed25519 key of small order is an error, because anyone can sign under it:
+// zeroed bytes are one (RFC 8725 section 3.4). So are an RSA key that crypto/rsa
+// verifies nothing under and an ECDSA key that is not a point on P-256. That an
+// Ed25519 key is a point of its curve is not checked: one that is not is
+// accepted, and no signature verifies under it.
 // Do not print a [Key]: it shows whatever its Signer shows.
 //
 // The type parameter T is a struct of the family's own claims, flattened into the
@@ -26,6 +30,11 @@
 // Issue checks the encoded T again. A T with an UnmarshalJSON method is given the
 // whole payload. Issue also reads T back and refuses one that encoding/json
 // writes and cannot read, such as an embedded pointer to an unexported struct.
+//
+// A field whose json tag has the option "embed" and no name is refused, whatever
+// its type: Go 1.27 writes its members into the payload, and earlier versions
+// write the field under its own name. Embed the struct in Go instead, which every
+// version writes alike.
 //
 // # Format
 //

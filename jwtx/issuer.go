@@ -28,8 +28,9 @@ type Issuer[T any] struct{ settings settings }
 // NewIssuer validates cfg and refuses a key set with no signing key.
 //
 // It returns an error for a missing or out-of-bounds field, for ring keys made
-// for another family, and for a T that is not a struct or has a field named like
-// a reserved claim in any letter case.
+// for another family, and for a T that is not a struct, has a field named like a
+// reserved claim in any letter case, or has one with the json option "embed" and
+// no name, which versions of Go write differently.
 func NewIssuer[T any](cfg Config) (*Issuer[T], error) {
 	s, err := newSettings(cfg, reflect.TypeFor[T]())
 	if err != nil {
