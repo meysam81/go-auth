@@ -8,6 +8,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rsa"
 	"errors"
+	"fmt"
 	"math/big"
 	"reflect"
 	"strings"
@@ -67,6 +68,8 @@ func TestVerify_Audience(t *testing.T) {
 	}
 }
 
+// RFC 7519 sections 4.1.2 and 4.1.7: an empty subject or id names nobody and
+// nothing.
 func TestVerify_SubjectAndIDNonEmpty(t *testing.T) {
 	t.Parallel()
 
@@ -96,7 +99,7 @@ func TestVerify_WrongClaimType(t *testing.T) {
 }
 
 // Attack: encoding/json reads null as an absent claim, and the not-before of a
-// token is never checked.
+// token is never checked (RFC 7519 section 4.1.5).
 func TestVerify_NullClaimIsNotAbsent(t *testing.T) {
 	t.Parallel()
 
@@ -108,7 +111,7 @@ func TestVerify_NullClaimIsNotAbsent(t *testing.T) {
 }
 
 // Attack: encoding/json matches names without regard to case, so SUB would be
-// read as sub.
+// read as sub (RFC 7519 section 10.1.1: claim names are case-sensitive).
 func TestVerify_ClaimNameIsExact(t *testing.T) {
 	t.Parallel()
 
@@ -149,6 +152,7 @@ func TestVerify_DuplicateClaimRefused(t *testing.T) {
 	}
 }
 
+// RFC 8725 section 3.12: a token of another format is another kind of token.
 func TestVerify_FormatVersion(t *testing.T) {
 	t.Parallel()
 
@@ -159,7 +163,7 @@ func TestVerify_FormatVersion(t *testing.T) {
 }
 
 // Attack: a token that never ends, from an issuer that was configured, or
-// broken into, to write one.
+// broken into, to write one (CWE-613).
 func TestVerify_MaximumLifetime(t *testing.T) {
 	t.Parallel()
 
@@ -178,6 +182,8 @@ func TestVerify_MaximumLifetime(t *testing.T) {
 	})
 }
 
+// RFC 7519 sections 4.1.4 and 4.1.6: a token that ends before it was issued was
+// never valid.
 func TestVerify_ExpiryAfterIssue(t *testing.T) {
 	t.Parallel()
 
@@ -271,6 +277,7 @@ func TestVerify_NumericDateOverflow(t *testing.T) {
 	}
 }
 
+// RFC 7519 section 7.2: the claims set is one JSON object.
 func TestVerify_PayloadMustBeOneObject(t *testing.T) {
 	t.Parallel()
 
@@ -325,6 +332,52 @@ func TestVerify_CustomClaims(t *testing.T) {
 	}
 	for _, o := range []object{goodPayload().add("level", `"7"`), goodPayload().add("role", "7"), goodPayload().add("level", "1.5"), goodPayload().add("role", `"admin"`).add("level", "[]")} {
 		refused(t, v, s.token(o), "custom", o.String())
+	}
+}
+
+type plain struct{ X string }
+
+// Types that encoding/json panics on when it reads the member "other", at any
+// depth: it cannot set the pointer.
+type (
+	pointerUnderName struct {
+		*plain `json:"other"`
+	}
+	pointerInField struct {
+		Other pointerUnderName `json:"other"`
+	}
+	pointerInSlice struct {
+		Other []pointerUnderName `json:"other"`
+	}
+	pointerInMap struct {
+		Other map[string]*pointerUnderName `json:"other"`
+	}
+)
+
+// panics is a type whose own method panics.
+type panics struct{}
+
+func (*panics) UnmarshalJSON([]byte) error { panic("the method panics") }
+
+// Attack: a token that the family's own issuer signed stops every request that
+// carries it (CWE-248). A type that cannot be read is a refusal.
+func TestVerify_PanicInDecoderIsRefusal(t *testing.T) {
+	t.Parallel()
+
+	keepsRefusing[pointerUnderName](t, `null`, `{"X":"x"}`, `"x"`)
+	keepsRefusing[pointerInField](t, `{"other":{}}`)
+	keepsRefusing[pointerInSlice](t, `[{"other":{}}]`)
+	keepsRefusing[pointerInMap](t, `{"a":{"other":{}}}`)
+	keepsRefusing[panics](t, `1`)
+}
+
+func keepsRefusing[T any](t *testing.T, others ...string) {
+	t.Helper()
+	s := suites()[0]
+	v := mustVerifier[T](t, config(s.keys))
+	for _, other := range others {
+		var zero T
+		refused(t, v, s.token(goodPayload().add("other", other)), "custom", fmt.Sprintf("%T from %s", zero, other))
 	}
 }
 

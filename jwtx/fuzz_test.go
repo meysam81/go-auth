@@ -164,9 +164,7 @@ func FuzzIssue_VerifiesOrRefuses(f *testing.F) {
 		if err != nil {
 			t.Fatalf("Verify refuses what Issue signed: %v", err)
 		}
-		// encoding/json writes U+FFFD for each invalid byte of a field of T.
-		written.Custom.Role = string([]rune(role))
-		if !reflect.DeepEqual(read, written) || read.Subject != subject || id != "" && read.ID != id || read.SessionID != sid {
+		if !reflect.DeepEqual(read, written) || read.Subject != subject || id != "" && read.ID != id || read.SessionID != sid || utf8.ValidString(role) && read.Custom.Role != role {
 			t.Fatalf("Verify = %+v, Issue wrote %+v", read, written)
 		}
 	})

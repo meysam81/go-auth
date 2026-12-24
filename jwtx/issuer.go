@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"time"
 	"unicode/utf8"
@@ -39,14 +40,20 @@ func NewIssuer[T any](cfg Config) (*Issuer[T], error) {
 	return &Issuer[T]{settings: s}, nil
 }
 
-// Issue signs c. It returns the claims as written.
+// Issue signs c. It returns the claims as written, which are those Verify reads:
+// what encoding/json leaves out of Custom, or changes in it, is left out or
+// changed here too.
 //
 // It refuses, with an error that is not [ErrInvalidToken]: an empty subject; an
 // ExpiresAt that is not after now, later than now + Lifetime, or in the same
 // whole second as now; a claim that is not valid UTF-8; a Custom that does not
-// encode to one JSON object, or encodes to one with a reserved name; a token
-// longer than the 8192 bytes a verifier accepts; a signer that fails; and a zero
+// encode to one JSON object, encodes to one with a reserved name, or does not
+// decode again; a token longer than the 8192 bytes a verifier accepts; a signer
+// that fails, or answers with what has not the form of a signature; and a zero
 // now, because a zero instant is before every expiry.
+//
+// It does not compare NotBefore with the expiry: when it is far enough after it,
+// the token is signed and no verifier ever accepts it.
 func (i *Issuer[T]) Issue(c Claims[T], now time.Time) (keyring.Secret, Claims[T], error) {
 	token, written, err := i.issue(c, now)
 	if err != nil {
@@ -76,11 +83,15 @@ func (i *Issuer[T]) issue(c Claims[T], now time.Time) (string, Claims[T], error)
 	if err != nil {
 		return "", none, err
 	}
+	custom, err := decode[T](body)
+	if err != nil {
+		return "", none, fmt.Errorf("jwtx: the custom claims do not decode again: %w", err)
+	}
 	token, err := i.settings.sign(body)
 	if err != nil {
 		return "", none, err
 	}
-	return token, claimsOf(p, c.Custom), nil
+	return token, claimsOf(p, custom), nil
 }
 
 func claimsOf[T any](p *payload, custom T) Claims[T] {
@@ -92,7 +103,8 @@ func claimsOf[T any](p *payload, custom T) Claims[T] {
 	}
 }
 
-// newPayload completes p and refuses what a verifier would.
+// newPayload completes p and refuses the reserved claims no verifier accepts,
+// except a NotBefore too far after the expiry.
 func (s *settings) newPayload(p *payload, expires, now time.Time) (*payload, error) {
 	if p.Subject == "" {
 		return nil, errors.New("jwtx: a subject is required")
@@ -140,7 +152,7 @@ func encode(p *payload, custom any) ([]byte, error) {
 	if err := errors.Join(ownErr, customErr); err != nil {
 		return nil, fmt.Errorf("jwtx: encode the claims: %w", err)
 	}
-	names, err := members(family)
+	names, err := members(family, math.MaxInt)
 	if err != nil {
 		return nil, fmt.Errorf("jwtx: the custom claims are %w", err)
 	}

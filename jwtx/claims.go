@@ -2,6 +2,7 @@ package jwtx
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/meysam81/go-auth/v2/amr"
@@ -160,4 +161,19 @@ func (s *settings) checkTimes(p *payload, now time.Time) error {
 		return fail("early")
 	}
 	return nil
+}
+
+// decode reads the fields of T from a payload.
+//
+// encoding/json panics for some types, such as an embedded pointer to an
+// unexported struct under a name of its own, and a method of T can. That is an
+// error here, so that no token crashes a verifier.
+func decode[T any](body []byte) (custom T, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("a panic: %v", r)
+		}
+	}()
+	err = json.Unmarshal(body, &custom)
+	return custom, err
 }

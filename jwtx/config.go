@@ -106,13 +106,19 @@ func checkFields(t reflect.Type, seen map[reflect.Type]bool) error {
 			continue
 		}
 		name, options, _ := strings.Cut(tag, ",")
-		if inner := promoted(&f, options); inner != nil && !validName(name) {
+		inner := promoted(&f, options)
+		if inner != nil && !validName(name) {
 			if err := checkFields(inner, seen); err != nil {
 				return err
 			}
-			continue
+			// A name that some version of Go cuts from a malformed tag is
+			// checked below.
+			if name == "" {
+				continue
+			}
 		}
-		if f.IsExported() && slices.ContainsFunc(names(&f, name), reserved) {
+		// An embedded struct with a name is written under it, exported or not.
+		if (f.IsExported() || inner != nil) && slices.ContainsFunc(names(&f, name), reserved) {
 			return fmt.Errorf("jwtx: the field %s of %v is named like a reserved claim", f.Name, t)
 		}
 	}
@@ -135,13 +141,13 @@ func promoted(f *reflect.StructField, options string) reflect.Type {
 
 // names is every name encoding/json may give a field whose tag says name. What
 // it does with a malformed one depends on the version of Go: it takes the name
-// of the field, the tag as it is, or the part before a quote or a backslash.
+// of the field, or the letters, digits and underscores the tag starts with.
 func names(f *reflect.StructField, name string) []string {
 	if validName(name) {
 		return []string{name}
 	}
-	cut := strings.IndexFunc(name, func(r rune) bool { return strings.ContainsRune("\\\"'`", r) })
-	return []string{f.Name, name, name[:max(cut, 0)]}
+	rest := strings.TrimLeftFunc(name, func(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r) })
+	return []string{f.Name, name[:len(name)-len(rest)]}
 }
 
 // validName reports whether every version of encoding/json takes the name in a

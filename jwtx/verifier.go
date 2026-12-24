@@ -1,8 +1,8 @@
 package jwtx
 
 import (
-	"encoding/json"
 	"errors"
+	"math"
 	"reflect"
 	"time"
 
@@ -43,7 +43,7 @@ func (v *Verifier[T]) MaxLifetime() time.Duration {
 // client. A zero now and a nil or zero verifier return an error that is not
 // ErrInvalidToken.
 func (v *Verifier[T]) Verify(token keyring.Secret, now time.Time) (Claims[T], error) {
-	var none, c Claims[T]
+	var none Claims[T]
 	if v == nil || v.settings.keys.load() == nil {
 		return none, errors.New("jwtx: a nil or zero verifier verifies nothing")
 	}
@@ -54,7 +54,7 @@ func (v *Verifier[T]) Verify(token keyring.Secret, now time.Time) (Claims[T], er
 	if err != nil {
 		return none, err
 	}
-	names, err := members(body)
+	names, err := members(body, math.MaxInt)
 	if err != nil {
 		return none, fail("payload")
 	}
@@ -62,10 +62,11 @@ func (v *Verifier[T]) Verify(token keyring.Secret, now time.Time) (Claims[T], er
 	if err != nil {
 		return none, err
 	}
-	if err := json.Unmarshal(body, &c.Custom); err != nil {
+	custom, err := decode[T](body)
+	if err != nil {
 		return none, fail("custom")
 	}
-	return claimsOf(&p, c.Custom), nil
+	return claimsOf(&p, custom), nil
 }
 
 // authenticate returns the payload of a token whose signature verifies under the
@@ -76,11 +77,11 @@ func (s *settings) authenticate(token string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	header, err := members(parts.header)
+	header, err := members(parts.header, 3)
 	alg, algOK := text(header["alg"])
 	kid, kidOK := text(header["kid"])
 	typ, typOK := text(header["typ"])
-	if err != nil || len(header) != 3 || !algOK || !kidOK || !typOK {
+	if err != nil || !algOK || !kidOK || !typOK {
 		return nil, fail("header")
 	}
 	k, known := s.keys.load().byID[kid]

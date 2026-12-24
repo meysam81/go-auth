@@ -28,7 +28,7 @@ func split(token string) (compact, error) {
 	if len(token) > maxTokenSize {
 		return compact{}, fail("size")
 	}
-	segments := strings.Split(token, ".")
+	segments := strings.SplitN(token, ".", 4)
 	if len(segments) != 3 || segments[0] == "" || segments[1] == "" || segments[2] == "" {
 		return compact{}, fail("segments")
 	}
@@ -61,7 +61,10 @@ var errObject = errors.New("not one JSON object with distinct names in UTF-8")
 // last of two equal names, ignores case and takes null for an object. It refuses
 // invalid UTF-8 first: encoding/json reads each such byte as U+FFFD, which makes
 // two different names, or two different subjects, one.
-func members(b []byte) (map[string]json.RawMessage, error) {
+//
+// It refuses an object of more than most members without reading the rest: the
+// reader costs an allocation or more per member, and nobody has signed a header.
+func members(b []byte, most int) (map[string]json.RawMessage, error) {
 	if !utf8.Valid(b) {
 		return nil, errObject
 	}
@@ -71,6 +74,9 @@ func members(b []byte) (map[string]json.RawMessage, error) {
 	}
 	out := map[string]json.RawMessage{}
 	for d.More() {
+		if len(out) == most {
+			return nil, errObject
+		}
 		var value json.RawMessage
 		token, err := d.Token()
 		name, ok := token.(string)

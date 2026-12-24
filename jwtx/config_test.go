@@ -183,6 +183,7 @@ type (
 	Named        struct{ Iss string }
 	tagged       struct{ Subject string }
 	hiddenExp    int64
+	Harmless     struct{ Subject string }
 	selfSubInner struct{ Sub string }
 )
 
@@ -306,6 +307,45 @@ func TestCustom_ReservedFieldRefused(t *testing.T) {
 	constructs[struct {
 		X *Named `json:",omitempty,embed"`
 	}](t, "the option embed on a pointer", cfg, want)
+
+	// From Go 1.27 the name of a malformed tag is what it starts with.
+	constructs[struct {
+		X string `json:"sub.x'"` //nolint:staticcheck // SA5008: malformed on purpose
+	}](t, "sub before a dot", cfg, want)
+	constructs[struct {
+		X string "json:\"iss x`\"" //nolint:staticcheck // SA5008: malformed on purpose
+	}](t, "iss before a space", cfg, want)
+	constructs[struct {
+		X string `json:"jti-\\"` //nolint:staticcheck // SA5008: malformed on purpose
+	}](t, "jti before a hyphen", cfg, want)
+	constructs[struct {
+		X string `json:"auth_time/'"` //nolint:staticcheck // SA5008: malformed on purpose
+	}](t, "auth_time before a slash", cfg, want)
+}
+
+// An embedded struct with a tag name is written under that name, also when its
+// type is unexported (RFC 8725 section 3.12).
+func TestCustom_ReservedEmbeddedTagRefused(t *testing.T) {
+	t.Parallel()
+
+	cfg, want := config(ecSet(t)), "named like a reserved claim"
+	type under struct {
+		tagged `json:"sub"`
+	}
+	constructs[under](t, "unexported", cfg, want)
+	constructs[struct{ under }](t, "two levels", cfg, want)
+	constructs[struct {
+		tagged `json:"EXP"`
+	}](t, "unexported, another case", cfg, want)
+	constructs[struct {
+		*tagged `json:"sub"`
+	}](t, "unexported pointer", cfg, want)
+	constructs[struct {
+		Harmless `json:"sub'x"` //nolint:staticcheck // SA5008: malformed on purpose
+	}](t, "exported, sub before a quote", cfg, want)
+	constructs[struct {
+		tagged `json:"sub\\"` //nolint:staticcheck // SA5008: malformed on purpose
+	}](t, "unexported, sub before a backslash", cfg, want)
 }
 
 func TestCustom_HarmlessFieldAccepted(t *testing.T) {
@@ -324,6 +364,12 @@ func TestCustom_HarmlessFieldAccepted(t *testing.T) {
 	constructs[struct {
 		X string `json:"x\\sub"` //nolint:staticcheck // SA5008: malformed on purpose
 	}](t, "sub after a backslash", cfg, "")
+	constructs[struct {
+		X string `json:"subs.x'"` //nolint:staticcheck // SA5008: malformed on purpose
+	}](t, "subs before a dot", cfg, "")
+	constructs[struct {
+		tagged `json:"who"`
+	}](t, "embedded unexported under a name", cfg, "")
 	constructs[struct {
 		X Named `json:",omitzero"`
 	}](t, "a named struct with another option", cfg, "")

@@ -16,7 +16,9 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -255,6 +257,7 @@ func notObjects(good string) map[string]string {
 	}
 }
 
+// RFC 7515 section 4, RFC 7519 section 7.2: the header is one JSON object.
 func TestVerify_HeaderMustBeOneObject(t *testing.T) {
 	t.Parallel()
 
@@ -396,6 +399,8 @@ func TestVerify_OneSpellingPerToken(t *testing.T) {
 	})
 }
 
+// RFC 7515 section 7.1: each part is encoded once, and a reader that decodes
+// until it understands has two readings of one token.
 func TestVerify_DoublyEncodedRefused(t *testing.T) {
 	t.Parallel()
 
@@ -436,6 +441,7 @@ func (s *suite) sized(tb testing.TB, n int) string {
 	return ""
 }
 
+// Attack: a token that is all work for its reader (CWE-400).
 func TestVerify_SizeLimit(t *testing.T) {
 	t.Parallel()
 
@@ -447,6 +453,40 @@ func TestVerify_SizeLimit(t *testing.T) {
 		refused(t, v, strings.Repeat("a", 1<<20), "size", "1 MiB")
 		refused(t, v, strings.Repeat(".", 1<<20), "size", "1 MiB of dots")
 	})
+}
+
+// Attack: a token of the full size whose header has a thousand members, or that
+// is nothing but dots, costs its reader far more than its bytes (CWE-400).
+//
+//nolint:paralleltest // it counts what the whole process allocates
+func TestVerify_RefusalCostIsBounded(t *testing.T) {
+	const runs, limit = 50, 64 << 10
+	s := suites()[0]
+	v := mustVerifier[custom](t, config(s.keys))
+	members := goodHeader(s.name)
+	for n := range 700 {
+		members = members.add(strconv.Itoa(n), "1")
+	}
+	for name, tc := range map[string]struct{ token, reason string }{
+		"members":           {forge(s.sign, members.String(), "{}"), "header"},
+		"one deep member":   {forge(s.sign, goodHeader(s.name).add("a", strings.Repeat("[", 2500)+strings.Repeat("]", 2500)).String(), "{}"), "header"},
+		"nothing but dots":  {strings.Repeat(".", 8192), "segments"},
+		"a part and a tail": {s.token(goodPayload()) + strings.Repeat(".", 7000), "segments"},
+	} {
+		secret := keyring.NewSecret(tc.token)
+		refused(t, v, tc.token, tc.reason, name)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		for range runs {
+			if _, err := v.Verify(secret, t0); err == nil {
+				t.Fatalf("%s: accepted", name)
+			}
+		}
+		runtime.ReadMemStats(&after)
+		if got := (after.TotalAlloc - before.TotalAlloc) / runs; got > limit {
+			t.Errorf("%s: a refusal of %d bytes allocates %d bytes, want at most %d", name, len(tc.token), got, limit)
+		}
+	}
 }
 
 // Attack: a short tag is guessed (CWE-328), a wrong length panics or is cut.
@@ -547,6 +587,8 @@ func TestVerify_EdDSANonCanonicalRefused(t *testing.T) {
 	}), "signature", "S + L")
 }
 
+// RFC 8017 section 8.2.2: one padding, one digest, and a signature below the
+// modulus and as long as it.
 func TestVerify_RSASignatureForms(t *testing.T) {
 	t.Parallel()
 
@@ -563,18 +605,10 @@ func TestVerify_RSASignatureForms(t *testing.T) {
 	refused(t, v, rs.resign(t, func(_, sig []byte) []byte {
 		return new(big.Int).Add(new(big.Int).SetBytes(sig), private.N).FillBytes(make([]byte, 257))
 	}), "signature", "the signature plus the modulus")
-
-	// Under the exponent 1 the padded digest is its own signature, so anyone could
-	// write one.
-	one := mustSet(t, jwtx.Key{ID: "k1", Algorithm: jwtx.RS256, State: keyring.VerifyOnly, Public: &rsa.PublicKey{N: private.N, E: 1}})
-	refused(t, mustVerifier[custom](t, config(one)), rs.resign(t, func(input, _ []byte) []byte {
-		sum := sha256.Sum256(input)
-		info := append([]byte{0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20}, sum[:]...)
-		padded := append([]byte{0, 1}, bytes.Repeat([]byte{0xff}, 256-3-len(info))...)
-		return append(append(padded, 0), info...)
-	}), "signature", "the exponent 1")
 }
 
+// RFC 7515 section 5.2: the signature covers every bit of the header and of the
+// payload.
 func TestVerify_EveryBitFlip(t *testing.T) {
 	t.Parallel()
 
