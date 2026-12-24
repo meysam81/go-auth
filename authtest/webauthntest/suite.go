@@ -39,6 +39,7 @@ var subtests = []struct {
 	{"DuplicateIDSameSubject_ErrDuplicate", duplicateIDSameSubjectErrDuplicate},
 	{"DuplicateIDOtherSubject_ErrDuplicate", duplicateIDOtherSubjectErrDuplicate},
 	{"ConcurrentInsert_OneWinner", concurrentInsertOneWinner},
+	{"CredentialIDsCompareAsBytes", credentialIDsCompareAsBytes},
 	{"ListFiltersByRPID", listFiltersByRPID},
 	{"ListOtherSubjectIsEmpty", listOtherSubjectIsEmpty},
 	{"RecordAssertion_Applies", recordAssertionApplies},
@@ -49,6 +50,7 @@ var subtests = []struct {
 	{"RecordAssertion_KeepsCloneMark", recordAssertionKeepsCloneMark},
 	{"MarkCloneSuspected_Visible", markCloneSuspectedVisible},
 	{"MarkCloneSuspected_ErrNotFoundOnlyWhenUnknown", markCloneSuspectedErrNotFoundOnlyWhenUnknown},
+	{"MarkCloneSuspectedAgain_StaysMarked", markCloneSuspectedAgainStaysMarked},
 	{"ConcurrentMarkCloneSuspected_KeepsAssertion", concurrentMarkCloneSuspectedKeepsAssertion},
 	{"ZeroInstantRefused", zeroInstantRefused},
 	{"InstantsAreThePassedOnes", instantsAreThePassedOnes},
@@ -270,11 +272,40 @@ func concurrentInsertOneWinner(t *testing.T, s probe) {
 	assertSame(t, s.byID(t, creds[won].Subject, creds[won].ID), creds[won], "the credential whose Insert answered nil")
 }
 
+// Credential IDs are bytes. Kept as text under a case-insensitive collation, raw
+// or base64-encoded, or matched on their first bytes, one names another: an
+// assertion or a mark lands on the wrong credential, and a registration is
+// refused as a duplicate (CWE-178).
+func credentialIDsCompareAsBytes(t *testing.T, s probe) {
+	subject := s.newSubject(t)
+	long := roundtrip.Bytes(t, 1023)
+	last := bytes.Clone(long)
+	last[len(last)-1] ^= 1
+	for _, p := range append(caseVariants(t), variantPair{"last byte", long, last}, variantPair{"length", long[:32], long[:16]}) {
+		c, twin := newCred(t, subject, rpID), newCred(t, subject, rpID)
+		c.ID, twin.ID = p.value, p.variant
+		s.insert(t, c)
+		u := update(c)
+		u.CredentialID = twin.ID
+		s.notRecorded(t, "an ID that differs in its "+p.form, u)
+		s.markUnknown(t, "an ID that differs in its "+p.form, subject, twin.ID)
+		assertSame(t, s.byID(t, subject, c.ID), c, "credential after calls that name an ID that differs in its "+p.form)
+
+		s.insert(t, twin)
+		s.record(t, "of two IDs that differ in their "+p.form, update(c))
+		assertSame(t, s.byID(t, subject, c.ID), after(c, update(c)), "the asserted credential")
+		assertSame(t, s.byID(t, subject, twin.ID), twin, "the credential whose ID differs in its "+p.form)
+	}
+}
+
 func listFiltersByRPID(t *testing.T, s probe) {
 	subject := s.newSubject(t)
-	here, there := newCred(t, subject, rpID), newCred(t, subject, "other.test")
+	here := newCred(t, subject, rpID)
 	s.insert(t, here)
-	s.insert(t, there)
+	// The asked RP ID is also the end of one and the start of another.
+	for _, there := range []string{"other.test", "sub." + rpID, rpID + ".other"} {
+		s.insert(t, newCred(t, subject, there))
+	}
 	if got := s.list(t, subject); len(got) != 1 {
 		t.Fatalf("List returned %d credentials for the asked RP ID, want 1", len(got))
 	}
@@ -308,6 +339,14 @@ func recordAssertionApplies(t *testing.T, s probe) {
 	s.record(t, "the second", u2)
 	assertSame(t, s.byID(t, subject, c.ID), after(want, u2), "credential after the second assertion")
 	assertSame(t, s.byID(t, subject, sib.ID), sib, "sibling credential after the second assertion")
+
+	// Third assertion: no longer backed up. The state follows the authenticator
+	// down as well as up.
+	backedUp := after(want, u2)
+	u3 := update(backedUp)
+	u3.BackupState = false
+	s.record(t, "the third", u3)
+	assertSame(t, s.byID(t, subject, c.ID), after(backedUp, u3), "credential after the third assertion")
 }
 
 func recordAssertionStaleCounterNotApplied(t *testing.T, s probe) {
@@ -322,6 +361,20 @@ func recordAssertionStaleCounterNotApplied(t *testing.T, s probe) {
 	s.notRecorded(t, "a stale counter", u)
 	assertSame(t, s.byID(t, subject, c.ID), c, "credential after a stale assertion")
 	assertSame(t, s.byID(t, subject, sib.ID), sib, "sibling credential after a stale assertion")
+
+	// The counter moved forward since it was read, from zero: a query builder
+	// that leaves out a zero-valued condition applies this replay.
+	moved := newCred(t, subject, rpID)
+	s.insert(t, moved)
+	u = update(moved)
+	u.PrevSignCount = 0
+	s.notRecorded(t, "a counter read as zero that has moved since", u)
+	assertSame(t, s.byID(t, subject, moved.ID), moved, "credential after a stale assertion from zero")
+
+	// Ids compare as bytes: a shorter id names no credential.
+	u = update(moved)
+	u.CredentialID = moved.ID[:len(moved.ID)-1]
+	s.notRecorded(t, "a prefix of a credential ID", u)
 }
 
 func recordAssertionWrongSubjectNotApplied(t *testing.T, s probe) {
@@ -391,9 +444,7 @@ func markCloneSuspectedErrNotFoundOnlyWhenUnknown(t *testing.T, s probe) {
 	subject := s.newSubject(t)
 	c := newCred(t, subject, rpID)
 	s.insert(t, c)
-	if err := s.creds.MarkCloneSuspected(s.ctx, subject, roundtrip.Bytes(t, 16), t1); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("MarkCloneSuspected of an unknown credential ID: error = %v, want store.ErrNotFound", err)
-	}
+	s.markUnknown(t, "an unknown credential ID", subject, roundtrip.Bytes(t, 16))
 	for _, attempt := range []string{"first", "identical second"} {
 		if err := s.creds.MarkCloneSuspected(s.ctx, subject, c.ID, t1); err != nil {
 			t.Fatalf("%s MarkCloneSuspected = %v, want nil: a matched row is marked whether or not a value changed", attempt, err)
@@ -407,10 +458,28 @@ func markCloneSuspectedErrNotFoundOnlyWhenUnknown(t *testing.T, s probe) {
 	// (CWE-639).
 	held := newCred(t, subject, rpID)
 	s.insert(t, held)
-	if err := s.creds.MarkCloneSuspected(s.ctx, s.newSubject(t), held.ID, t1); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("MarkCloneSuspected of a credential another subject holds: error = %v, want store.ErrNotFound", err)
-	}
+	s.markUnknown(t, "a credential another subject holds", s.newSubject(t), held.ID)
 	assertSame(t, s.byID(t, subject, held.ID), held, "the owner's credential after another subject's mark")
+}
+
+// A second regression, seen later, leaves the credential marked: one that clears
+// the mark lets a cloned key sign in again (CWE-693). Which of the two instants
+// stays is not asked.
+func markCloneSuspectedAgainStaysMarked(t *testing.T, s probe) {
+	subject := s.newSubject(t)
+	c := newCred(t, subject, rpID)
+	s.insert(t, c)
+	for _, at := range []time.Time{t1, t1.Add(time.Hour)} {
+		if err := s.creds.MarkCloneSuspected(s.ctx, subject, c.ID, at); err != nil {
+			t.Fatalf("MarkCloneSuspected at %v: %v", at, err)
+		}
+	}
+	got := s.byID(t, subject, c.ID)
+	if got.CloneSuspectedAt.IsZero() {
+		t.Fatal("a credential marked twice reads back as not marked")
+	}
+	c.CloneSuspectedAt = got.CloneSuspectedAt
+	assertSame(t, got, c, "credential after two marks at different instants")
 }
 
 // A mark that an assertion clears lets a cloned key sign in again (CWE-693).
@@ -451,6 +520,15 @@ func (s probe) notRecorded(t *testing.T, why string, u webauthn.AssertionUpdate)
 	t.Helper()
 	if err := s.apply(u); !errors.Is(err, errNotApplied) {
 		t.Fatalf("RecordAssertion, %s: error = %v, want applied = false and no error", why, err)
+	}
+}
+
+// markUnknown requires that a mark of the subject's credential id is answered
+// store.ErrNotFound.
+func (s probe) markUnknown(t *testing.T, why, subject string, id []byte) {
+	t.Helper()
+	if err := s.creds.MarkCloneSuspected(s.ctx, subject, id, t1); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("MarkCloneSuspected of %s: error = %v, want store.ErrNotFound", why, err)
 	}
 }
 
@@ -667,9 +745,27 @@ func ensureHandleOfAnotherSubjectRefused(t *testing.T, s probe) {
 
 // Handles are bytes. Kept as text under a case-insensitive collation,
 // raw or base64-encoded, a handle matches others that differ only in
-// the case of a letter. Both handles here are 64 bytes, the length the
+// the case of a letter. The handles here are 64 bytes, the length the
 // library creates.
 func subjectByHandleCaseVariantErrNotFound(t *testing.T, s probe) {
+	for _, p := range caseVariants(t) {
+		s.ensure(t, p.value)
+		if got, err := s.handles.Subject(s.ctx, p.variant); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("Subject of a handle that differs in its %s = (%q, %v), want store.ErrNotFound (compare bytes exactly)", p.form, got, err)
+		}
+	}
+}
+
+// variantPair is two different values, and what they differ in.
+type variantPair struct {
+	form           string
+	value, variant []byte
+}
+
+// caseVariants returns pairs of 64 bytes that a case-insensitive collation
+// merges: one when it holds the bytes, one when it holds them base64-encoded.
+func caseVariants(t *testing.T) []variantPair {
+	t.Helper()
 	raw := randLetters(t, 64)
 	// 64 bytes encode to 86 base64 characters and "==". The 86th carries
 	// the last byte's two low bits and four zero bits, so it is one of A,
@@ -684,17 +780,9 @@ func subjectByHandleCaseVariantErrNotFound(t *testing.T, s probe) {
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	for _, tc := range []struct {
-		form            string
-		handle, variant []byte
-	}{
-		{"raw", raw, swapCase(raw)},
-		{"base64-encoded", b64, b64Variant},
-	} {
-		s.ensure(t, tc.handle)
-		if got, err := s.handles.Subject(s.ctx, tc.variant); !errors.Is(err, store.ErrNotFound) {
-			t.Errorf("Subject of a handle whose %s form differs only in letter case = (%q, %v), want store.ErrNotFound (compare bytes exactly)", tc.form, got, err)
-		}
+	return []variantPair{
+		{"letter case", raw, swapCase(raw)},
+		{"letter case once base64-encoded", b64, b64Variant},
 	}
 }
 
@@ -711,6 +799,7 @@ func (s probe) roundTrip(t *testing.T, shape func(c *webauthn.Credential)) {
 	roundtrip.Fill(t, &want)
 	want.Subject, want.RPID = subject, rpID
 	want.ID = roundtrip.Bytes(t, 16)
+	want.Version = webauthn.CurrentVersion // the filler's number may be no version
 	shape(&want)
 	s.insert(t, want)
 	assertSame(t, s.byID(t, subject, want.ID), want, "round trip")

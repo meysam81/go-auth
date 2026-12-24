@@ -221,6 +221,13 @@ func insertAs(edit func(c *webauthn.Credential)) func(*brokenStore, webauthn.Cre
 	}
 }
 
+// insertUnique returns an Insert that takes two IDs for one by same.
+func insertUnique(same func(held, asked []byte) bool) func(*brokenStore, webauthn.Credential) error {
+	return func(s *brokenStore, c webauthn.Credential) error {
+		return s.add(c, func(held *webauthn.Credential) bool { return same(held.ID, c.ID) })
+	}
+}
+
 func insertReadThenWrite(s *brokenStore, c webauthn.Credential) error {
 	if len(s.where(sameID(c))) > 0 {
 		return store.ErrDuplicate
@@ -354,7 +361,12 @@ func subjectWhere(same func(held, asked []byte) bool) func(*brokenStore, []byte)
 	}
 }
 
-func inBase64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
+// sameBase64Folded is what a case-insensitive collation answers for two values
+// kept base64-encoded.
+func sameBase64Folded(held, asked []byte) bool {
+	encode := base64.StdEncoding.EncodeToString
+	return strings.EqualFold(encode(held), encode(asked))
+}
 
 func wallClock(at time.Time) time.Time {
 	return time.Date(at.Year(), at.Month(), at.Day(), at.Hour(), at.Minute(), at.Second(), at.Nanosecond(), time.UTC)
@@ -371,6 +383,12 @@ func brokenStores() []broken {
 		{name: "ListIgnoresRPID", fails: "ListFiltersByRPID", list: func(s *brokenStore, subject, _ string) []webauthn.Credential {
 			return s.where(func(c *webauthn.Credential) bool { return c.Subject == subject })
 		}},
+		{name: "ListMatchesRPIDSuffix", fails: "ListFiltersByRPID", list: func(s *brokenStore, subject, rp string) []webauthn.Credential {
+			return s.where(func(c *webauthn.Credential) bool { return c.Subject == subject && strings.HasSuffix(c.RPID, rp) })
+		}},
+		{name: "ListMatchesRPIDPrefix", fails: "ListFiltersByRPID", list: func(s *brokenStore, subject, rp string) []webauthn.Credential {
+			return s.where(func(c *webauthn.Credential) bool { return c.Subject == subject && strings.HasPrefix(c.RPID, rp) })
+		}},
 		{name: "ListIgnoresSubject", fails: "ListOtherSubjectIsEmpty", list: func(s *brokenStore, _, rp string) []webauthn.Credential {
 			return s.where(func(c *webauthn.Credential) bool { return c.RPID == rp })
 		}},
@@ -385,6 +403,14 @@ func brokenStores() []broken {
 		{name: "InsertUniquePerSubject", fails: "DuplicateIDOtherSubject_ErrDuplicate", insert: func(s *brokenStore, c webauthn.Credential) error {
 			return s.add(c, owned(c.Subject, c.ID))
 		}},
+		{name: "InsertUniquePerRPID", fails: "DuplicateIDOtherSubject_ErrDuplicate", insert: func(s *brokenStore, c webauthn.Credential) error {
+			return s.add(c, func(held *webauthn.Credential) bool { return held.RPID == c.RPID && bytes.Equal(held.ID, c.ID) })
+		}},
+		{name: "InsertUniqueFoldsCase", fails: "CredentialIDsCompareAsBytes", insert: insertUnique(bytes.EqualFold)},
+		{name: "InsertUniqueFoldsCaseOfBase64", fails: "CredentialIDsCompareAsBytes", insert: insertUnique(sameBase64Folded)},
+		{name: "InsertUniqueOnFirstBytes", fails: "CredentialIDsCompareAsBytes", insert: insertUnique(func(held, asked []byte) bool {
+			return bytes.Equal(held[:min(len(held), 255)], asked[:min(len(asked), 255)])
+		})},
 		{name: "InsertReadThenWrite", fails: "InterleavedInsert/OneWinner", insert: insertReadThenWrite, seam: "Insert"},
 		{name: "InsertRacesUndeclared", fails: "ConcurrentInsert_OneWinner", insert: insertReadThenWrite, undeclared: true},
 		{name: "InsertLoserGetsAnotherError", fails: "ConcurrentInsert_OneWinner", insert: func(s *brokenStore, c webauthn.Credential) error {
@@ -463,6 +489,20 @@ func brokenStores() []broken {
 		{name: "RecordAssertionIgnoresSubject", fails: "RecordAssertion_WrongSubject_NotApplied", record: recordWhere(func(c *webauthn.Credential, u webauthn.AssertionUpdate) bool {
 			return bytes.Equal(c.ID, u.CredentialID) && c.SignCount == u.PrevSignCount
 		})},
+		{name: "RecordAssertionFoldsCaseOfID", fails: "CredentialIDsCompareAsBytes", record: recordWhere(func(c *webauthn.Credential, u webauthn.AssertionUpdate) bool {
+			return c.Subject == u.Subject && c.SignCount == u.PrevSignCount && bytes.EqualFold(c.ID, u.CredentialID)
+		})},
+		{name: "RecordAssertionKeepsBackedUp", fails: "RecordAssertion_Applies", record: func(s *brokenStore, u webauthn.AssertionUpdate) (bool, error) {
+			held := s.where(owned(u.Subject, u.CredentialID))
+			u.BackupState = u.BackupState || len(held) > 0 && held[0].BackupState
+			return recordWhere(current)(s, u)
+		}},
+		{name: "RecordAssertionZeroAtIsDuplicate", fails: "ZeroInstantRefused", record: func(s *brokenStore, u webauthn.AssertionUpdate) (bool, error) {
+			if u.At.IsZero() {
+				return false, store.ErrDuplicate
+			}
+			return recordWhere(current)(s, u)
+		}},
 		{name: "RecordAssertionIgnoresCredentialID", fails: "RecordAssertion_Applies", record: recordWhere(func(c *webauthn.Credential, u webauthn.AssertionUpdate) bool {
 			return c.Subject == u.Subject && c.SignCount == u.PrevSignCount
 		})},
@@ -516,6 +556,26 @@ func brokenStores() []broken {
 		{name: "MarkIgnoresCredentialID", fails: "MarkCloneSuspected_Visible", mark: markWhere(func(subject string, _ []byte) match {
 			return func(c *webauthn.Credential) bool { return c.Subject == subject }
 		})},
+		{name: "MarkFoldsCaseOfID", fails: "CredentialIDsCompareAsBytes", mark: markWhere(func(subject string, id []byte) match {
+			return func(c *webauthn.Credential) bool { return c.Subject == subject && bytes.EqualFold(c.ID, id) }
+		})},
+		{name: "MarkMatchesIDPrefix", fails: "CredentialIDsCompareAsBytes", mark: markWhere(func(subject string, id []byte) match {
+			return func(c *webauthn.Credential) bool { return c.Subject == subject && bytes.HasPrefix(c.ID, id) }
+		})},
+		{name: "MarkAgainClears", fails: "MarkCloneSuspectedAgain_StaysMarked", mark: func(s *brokenStore, subject string, id []byte, at time.Time) error {
+			held := s.where(owned(subject, id))
+			err := markWhere(owned)(s, subject, id, at)
+			if err == nil && !held[0].CloneSuspectedAt.IsZero() && !held[0].CloneSuspectedAt.Equal(at) {
+				s.change(owned(subject, id), func(c *webauthn.Credential) { c.CloneSuspectedAt = time.Time{} })
+			}
+			return err
+		}},
+		{name: "MarkZeroAtIsNotFound", fails: "ZeroInstantRefused", mark: func(s *brokenStore, subject string, id []byte, at time.Time) error {
+			if at.IsZero() {
+				return store.ErrNotFound
+			}
+			return markWhere(owned)(s, subject, id, at)
+		}},
 		{name: "MarkIgnoresSubject", fails: "MarkCloneSuspected_ErrNotFoundOnlyWhenUnknown", mark: markWhere(func(_ string, id []byte) match {
 			return func(c *webauthn.Credential) bool { return bytes.Equal(c.ID, id) }
 		})},
@@ -586,6 +646,17 @@ func brokenStores() []broken {
 			return s.hold(subject, h), nil
 		}},
 
+		{name: "EnsureNilForHeldHandle", fails: "EnsureHandleOfAnotherSubject_Refused", ensure: func(s *brokenStore, subject string, h []byte) ([]byte, error) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if have, ok := s.handles[subject]; ok {
+				return bytes.Clone(have), nil
+			}
+			if s.byHandle[string(h)] != "" {
+				return bytes.Clone(h), nil // and stores nothing
+			}
+			return s.give(subject, h), nil
+		}},
 		{name: "EnsureHandleRacesUndeclared", fails: "ConcurrentEnsure_OneSubjectPerHandle", undeclared: true, ensure: func(s *brokenStore, subject string, h []byte) ([]byte, error) {
 			if have := s.handleOf(subject); have != nil {
 				return have, nil
@@ -601,15 +672,19 @@ func brokenStores() []broken {
 			}
 			return s.give(subject, h), nil
 		}},
+		{name: "RecordAssertionIgnoresZeroCounter", fails: "RecordAssertion_StaleCounter_NotApplied", record: recordWhere(func(c *webauthn.Credential, u webauthn.AssertionUpdate) bool {
+			return owned(u.Subject, u.CredentialID)(c) && (u.PrevSignCount == 0 || c.SignCount == u.PrevSignCount)
+		})},
+		{name: "RecordAssertionMatchesIDPrefix", fails: "RecordAssertion_StaleCounter_NotApplied", record: recordWhere(func(c *webauthn.Credential, u webauthn.AssertionUpdate) bool {
+			return c.Subject == u.Subject && bytes.HasPrefix(c.ID, u.CredentialID) && c.SignCount == u.PrevSignCount
+		})},
 
 		// Handles compare as bytes.
 		{name: "HandlesMatchByPrefix", fails: "SubjectByHandle", subject: subjectWhere(func(held, asked []byte) bool {
 			return bytes.HasPrefix(held, asked) || bytes.HasPrefix(asked, held)
 		})},
 		{name: "HandlesFoldCase", fails: "SubjectByHandle_CaseVariant_ErrNotFound", subject: subjectWhere(bytes.EqualFold)},
-		{name: "HandlesFoldCaseOfBase64", fails: "SubjectByHandle_CaseVariant_ErrNotFound", subject: subjectWhere(func(held, asked []byte) bool {
-			return strings.EqualFold(inBase64(held), inBase64(asked))
-		})},
+		{name: "HandlesFoldCaseOfBase64", fails: "SubjectByHandle_CaseVariant_ErrNotFound", subject: subjectWhere(sameBase64Folded)},
 		{name: "HandleUnknownAnswersEmpty", fails: "UnknownHandle_ErrNotFound", subject: func(s *brokenStore, h []byte) (string, error) {
 			return s.holderOf(h), nil
 		}},
