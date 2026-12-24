@@ -2,7 +2,7 @@
 // authenticator: the page's JavaScript, the browser's WebAuthn implementation
 // and the webauthn package meet exactly as they do for a visitor.
 //
-// The library's own tests build ceremonies from the authtest virtual
+// The library's own tests build ceremonies from the webauthntest virtual
 // authenticator, which encodes responses the way this module expects them.
 // Only a browser can show that what a browser sends — through
 // PublicKeyCredential.toJSON and the parse*OptionsFromJSON helpers — is what

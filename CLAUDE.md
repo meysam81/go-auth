@@ -2,8 +2,9 @@
 
 Public, open-source authentication primitives for Go: each package verifies one
 kind of credential and returns a verified fact. Design and decisions:
-`docs/design.md`; CI, branches and releases: `docs/ci.md`; each package's doc
-comment is its contract.
+`docs/design.md`; CI, branches and releases: `docs/ci.md`; the guide from v1 and
+between prereleases: `docs/migration.md`; each package's doc comment is its
+contract.
 
 ## Hard rules
 
@@ -23,7 +24,7 @@ comment is its contract.
 - Stores: each package declares the narrow typed interface it calls, beside the
   caller; stores are passed per call, never held. Every invariant that needs
   atomicity is one named store method whose doc states its SQL shape, and an
-  `authtest` suite races it. Ceremony state lives in `store.FlowStore`;
+  `authtest/<pkg>test` suite races it and ships a broken store that fails. Ceremony state lives in `store.FlowStore`;
   `challenge`, which needs compare-and-set, declares a typed store.
   New store methods take `now`, as an argument or as the times inside the record
   they write; a store never reads a clock.
@@ -52,8 +53,9 @@ comment is its contract.
 
 - Until `v2.0.0`, branch from `v2` and open pull requests against it; `main` is
   v1, security fixes only.
-- One canonical doc per topic: extend `docs/design.md`, `docs/ci.md` or a
-  package doc comment, never a sibling file. Specs and plans stay in untracked
+- One canonical doc per topic: extend `docs/design.md`, `docs/ci.md`,
+  `docs/migration.md` (the guide from v1 and between prereleases) or a package
+  doc comment, never a new sibling file. Specs and plans stay in untracked
   `.claude/plans/`; fold their decisions into the design before the pull request
   opens. Comments state the rule, never a doc section number.
 - Tracker: beads (`bd`, prefix `goauth-`), local only, never pushed. A bead

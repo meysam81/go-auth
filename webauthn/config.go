@@ -28,11 +28,12 @@ var (
 
 // Config configures the relying party.
 //
-// Now is the clock for what the package records: a credential's CreatedAt,
-// LastUsedAt and CloneSuspectedAt, and Verified.At. Flow expiry does not
-// follow it: go-webauthn sets a flow's expiry from the wall clock at Begin
-// and checks it against the wall clock at Finish, and the FlowStore enforces
-// it against its own clock.
+// Now is the package's clock: a credential's CreatedAt, LastUsedAt and
+// CloneSuspectedAt, Verified.At, and when a flow expires, which is Timeout
+// after Begin and which the FlowStore judges by the same clock. go-webauthn
+// also gives the session inside the flow an expiry of its own, set from the
+// wall clock at Begin and checked against the wall clock at Finish; Now cannot
+// move that one.
 type Config struct {
 	RPID       string           // registrable domain or the origin's host; fixed for the life of every credential
 	RPName     string           // shown by credential managers

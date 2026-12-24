@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/flowtest"
+	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/examples/sqlitestore"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
@@ -96,20 +98,49 @@ func newSubject(*testing.T) string { return fmt.Sprintf("subject-%d", subjectSeq
 
 func TestFlowStore_PassesSuite(t *testing.T) {
 	t.Parallel()
-	authtest.FlowStoreSuite(func(t *testing.T) store.FlowStore {
-		return newFlowStore(t, sqlitestore.Config{})
+	flowtest.Suite(flowtest.Harness{
+		New:    func(t *testing.T) store.FlowStore { return newFlowStore(t, sqlitestore.Config{}) },
+		Atomic: []string{"Put", "Take"}, // each is one statement
 	})(t)
 }
 
 func TestWebAuthnStore_PassesSuite(t *testing.T) {
 	t.Parallel()
-	authtest.WebAuthnStoreSuite(authtest.WebAuthnHarness{
-		NewStores: func(t *testing.T) (webauthn.CredentialStore, webauthn.HandleStore) {
+	webauthntest.Suite(webauthntest.Harness{
+		New: func(t *testing.T) (webauthn.CredentialStore, webauthn.HandleStore) {
 			s := newWebAuthnStore(t, nil)
 			return s, s
 		},
 		NewSubject: newSubject,
+		Atomic:     []string{"Insert", "RecordAssertion", "MarkCloneSuspected", "Ensure"}, // each is one statement
 	})(t)
+}
+
+// The refusal comes before the statement: on a closed database a zero instant
+// still answers its own error, and any other call the database's.
+func TestWebAuthnStore_ZeroInstantMakesNoStatement(t *testing.T) {
+	t.Parallel()
+	ctx, db := t.Context(), newDB(t)
+	s := newWebAuthnStore(t, db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	record := func(at time.Time) error {
+		_, err := s.RecordAssertion(ctx, webauthn.AssertionUpdate{Subject: "s", CredentialID: []byte{1}, At: at})
+		return err
+	}
+	mark := func(at time.Time) error { return s.MarkCloneSuspected(ctx, "s", []byte{1}, at) }
+	for _, tc := range []struct {
+		method string
+		call   func(at time.Time) error
+	}{{"RecordAssertion", record}, {"MarkCloneSuspected", mark}} {
+		if err := tc.call(time.Time{}); err == nil || !strings.Contains(err.Error(), "zero time") {
+			t.Errorf("%s at the zero time: error = %v, want its own refusal", tc.method, err)
+		}
+		if err := tc.call(time.Now()); err == nil || !strings.Contains(err.Error(), "database is closed") {
+			t.Errorf("%s at a real instant: error = %v, want the closed database's", tc.method, err)
+		}
+	}
 }
 
 // registered is a credential shaped as webauthn.FinishRegistration stores it:
@@ -162,11 +193,11 @@ func TestTimes_TruncatedToPrecisionAndReadInUTC(t *testing.T) {
 
 	t.Run("Flow", func(t *testing.T) {
 		t.Parallel()
-		s := newFlowStore(t, sqlitestore.Config{Now: func() time.Time { return at(1) }})
-		if err := s.Put(t.Context(), "flow", store.Flow{Kind: "k", Payload: []byte("p"), ExpiresAt: at(2)}); err != nil {
+		s := newFlowStore(t, sqlitestore.Config{})
+		if err := s.Put(t.Context(), "flow", store.Flow{Kind: "k", Payload: []byte("p"), ExpiresAt: at(2)}, at(1)); err != nil {
 			t.Fatalf("Put: %v", err)
 		}
-		got, err := s.Take(t.Context(), "flow")
+		got, err := s.Take(t.Context(), "flow", "k", at(1))
 		if err != nil {
 			t.Fatalf("Take: %v", err)
 		}
@@ -205,11 +236,11 @@ func TestTake_ExpiryAtStoredPrecision(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			s := newFlowStore(t, sqlitestore.Config{Now: func() time.Time { return tc.now }})
-			if err := s.Put(t.Context(), "flow", store.Flow{Kind: "k", ExpiresAt: expires}); err != nil {
+			s := newFlowStore(t, sqlitestore.Config{})
+			if err := s.Put(t.Context(), "flow", store.Flow{Kind: "k", ExpiresAt: expires}, expires.Add(-time.Hour)); err != nil {
 				t.Fatalf("Put: %v", err)
 			}
-			_, err := s.Take(t.Context(), "flow")
+			_, err := s.Take(t.Context(), "flow", "k", tc.now)
 			if found := err == nil; found != tc.found || (!found && !errors.Is(err, store.ErrNotFound)) {
 				t.Fatalf("Take at %v of a flow expiring %v: error = %v, want found = %v", tc.now, expires, err, tc.found)
 			}
@@ -221,12 +252,106 @@ func TestTake_ExpiryAtStoredPrecision(t *testing.T) {
 func TestFlow_EmptyPayloadRoundTrips(t *testing.T) {
 	t.Parallel()
 	s := newFlowStore(t, sqlitestore.Config{})
-	if err := s.Put(t.Context(), "flow", store.Flow{Kind: "k", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := s.Put(t.Context(), "flow", store.Flow{Kind: "k", ExpiresAt: now.Add(time.Hour)}, now); err != nil {
 		t.Fatalf("Put of a nil payload: %v", err)
 	}
-	got, err := s.Take(t.Context(), "flow")
+	got, err := s.Take(t.Context(), "flow", "k", now)
 	if err != nil || len(got.Payload) != 0 {
 		t.Fatalf("Take = (%d-byte payload, %v), want (0, nil)", len(got.Payload), err)
+	}
+}
+
+// The documented purge deletes expired rows and no other. Deleting a consumed
+// row before its flow expires would free its id, and a flow under an id the
+// application derives could be stored and taken a second time (replay,
+// CWE-294).
+func TestPurge_DeletesOnlyExpiredFlows(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := newDB(t)
+	s := newFlowStore(t, sqlitestore.Config{DB: db})
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	now := start.Add(time.Hour)
+	live := store.Flow{Kind: "k", ExpiresAt: now.Add(time.Minute)}
+	expired := store.Flow{Kind: "k", ExpiresAt: now.Add(-time.Minute)}
+	rows := []struct {
+		id    string
+		flow  store.Flow
+		taken bool
+	}{{"live", live, false}, {"live-taken", live, true}, {"expired", expired, false}, {"expired-taken", expired, true}}
+	for _, r := range rows {
+		if err := s.Put(ctx, r.id, r.flow, start); err != nil {
+			t.Fatalf("Put(%s): %v", r.id, err)
+		}
+		if r.taken {
+			if _, err := s.Take(ctx, r.id, "k", start); err != nil {
+				t.Fatalf("Take(%s): %v", r.id, err)
+			}
+		}
+	}
+	for _, r := range rows {
+		if err := s.Put(ctx, r.id, live, now); !errors.Is(err, store.ErrDuplicate) {
+			t.Fatalf("Put(%s) before the purge: error = %v, want store.ErrDuplicate", r.id, err)
+		}
+	}
+
+	if _, err := db.ExecContext(ctx, `DELETE FROM flows WHERE expires_at < ?`, now.UnixMicro()); err != nil {
+		t.Fatalf("purge: %v", err)
+	}
+	for _, id := range []string{"expired", "expired-taken"} {
+		if err := s.Put(ctx, id, live, now); err != nil {
+			t.Errorf("Put(%s) after the purge: %v", id, err)
+		}
+	}
+	if err := s.Put(ctx, "live-taken", live, now); !errors.Is(err, store.ErrDuplicate) {
+		t.Errorf("Put of a taken, unexpired id after the purge: error = %v, want store.ErrDuplicate", err)
+	}
+	if _, err := s.Take(ctx, "live", "k", now); err != nil {
+		t.Errorf("Take of the live flow after the purge: %v", err)
+	}
+}
+
+// A refusal of the arguments comes before the statement: on a closed database
+// it is still the refusal that answers.
+func TestFlowStore_RefusalsMakeNoStatement(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, err := sqlitestore.Open(ctx, filepath.Join(t.TempDir(), "closed.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	s := newFlowStore(t, sqlitestore.Config{DB: db})
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	put := func(id, kind string, at time.Time) error {
+		return s.Put(ctx, id, store.Flow{Kind: kind, ExpiresAt: now.Add(time.Hour)}, at)
+	}
+	take := func(at time.Time) error {
+		_, takeErr := s.Take(ctx, "id", "k", at)
+		return takeErr
+	}
+	const closed = "database is closed"
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"Put":               {put("id", "k", now), closed},
+		"Take":              {take(now), closed},
+		"Put, zero now":     {put("id", "k", time.Time{}), "zero now"},
+		"Take, zero now":    {take(time.Time{}), "zero now"},
+		"Put, empty id":     {put("", "k", now), "empty id"},
+		"Put, overlong id":  {put(strings.Repeat("a", 256), "k", now), "longer than 255 bytes"},
+		"Put, id not UTF-8": {put("a\xffb", "k", now), "not valid UTF-8"},
+		"Put, id with NUL":  {put("a\x00b", "k", now), "NUL byte"},
+		"Put, empty kind":   {put("id", "", now), "empty kind"},
+	} {
+		if tc.err == nil || !strings.Contains(tc.err.Error(), tc.want) ||
+			errors.Is(tc.err, store.ErrNotFound) || errors.Is(tc.err, store.ErrDuplicate) {
+			t.Errorf("%s: error = %v, want %q and no sentinel", name, tc.err, tc.want)
+		}
 	}
 }
 
@@ -268,7 +393,7 @@ func TestErrDuplicate_OnlyForTheKey(t *testing.T) {
 	unset.CreatedAt = time.Time{}
 	notDuplicate(t, "Insert with a zero CreatedAt (NOT NULL)", s.Insert(ctx, unset))
 
-	notDuplicate(t, "Put with a zero ExpiresAt (NOT NULL)", flows.Put(ctx, "flow", store.Flow{Kind: "k"}))
+	notDuplicate(t, "Put with a zero ExpiresAt (NOT NULL)", flows.Put(ctx, "flow", store.Flow{Kind: "k"}, time.Now()))
 
 	// The handle's own unique index, which Ensure's upsert on the subject does
 	// not cover, is a duplicate.

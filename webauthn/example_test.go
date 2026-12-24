@@ -4,7 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/flowtest"
+	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
@@ -19,8 +20,8 @@ const (
 type exampleEnv struct {
 	rp    *webauthn.RP
 	flows store.FlowStore
-	creds *authtest.MemoryWebAuthnStore
-	key   *authtest.Authenticator
+	creds *webauthntest.MemoryStore
+	key   *webauthntest.Authenticator
 }
 
 // newExampleEnv builds a relying party, in-memory stores and a virtual
@@ -35,7 +36,7 @@ func newExampleEnv(synced bool) (*exampleEnv, error) {
 	if err != nil {
 		return nil, err
 	}
-	key, err := authtest.NewAuthenticator(authtest.AuthenticatorConfig{
+	key, err := webauthntest.NewAuthenticator(webauthntest.AuthenticatorConfig{
 		UserVerified:   true,
 		Discoverable:   true,
 		BackupEligible: synced,
@@ -43,7 +44,7 @@ func newExampleEnv(synced bool) (*exampleEnv, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &exampleEnv{rp: rp, flows: authtest.NewMemoryFlowStore(nil), creds: authtest.NewMemoryWebAuthnStore(), key: key}, nil
+	return &exampleEnv{rp: rp, flows: flowtest.NewMemoryStore(), creds: webauthntest.NewMemoryStore(), key: key}, nil
 }
 
 // register enrolls the passkey for exampleSub, as the registration example does.

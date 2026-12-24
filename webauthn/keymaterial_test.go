@@ -8,8 +8,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
@@ -19,16 +20,16 @@ import (
 // response with a function that finishes that flow with any response.
 type finishPath struct {
 	name    string
-	cfg     authtest.AuthenticatorConfig
-	prepare func(t *testing.T, h *harness, a *authtest.Authenticator)
-	answer  func(t *testing.T, h *harness, a *authtest.Authenticator) ([]byte, func([]byte) error)
+	cfg     webauthntest.AuthenticatorConfig
+	prepare func(t *testing.T, h *harness, a *webauthntest.Authenticator)
+	answer  func(t *testing.T, h *harness, a *webauthntest.Authenticator) ([]byte, func([]byte) error)
 }
 
 var finishPaths = []finishPath{
 	{
 		name: "FinishRegistration",
-		cfg:  authtest.AuthenticatorConfig{UserVerified: true, Discoverable: true},
-		answer: func(t *testing.T, h *harness, a *authtest.Authenticator) ([]byte, func([]byte) error) {
+		cfg:  webauthntest.AuthenticatorConfig{UserVerified: true, Discoverable: true},
+		answer: func(t *testing.T, h *harness, a *webauthntest.Authenticator) ([]byte, func([]byte) error) {
 			b := h.begin(t, alice, passkey)
 			return respond(t, a, b), func(r []byte) error {
 				_, err := h.finish(t, expectFor(alice, b), r)
@@ -38,11 +39,11 @@ var finishPaths = []finishPath{
 	},
 	{
 		name: "FinishPasskey",
-		cfg:  authtest.AuthenticatorConfig{UserVerified: true, Discoverable: true},
-		prepare: func(t *testing.T, h *harness, a *authtest.Authenticator) {
+		cfg:  webauthntest.AuthenticatorConfig{UserVerified: true, Discoverable: true},
+		prepare: func(t *testing.T, h *harness, a *webauthntest.Authenticator) {
 			h.enrollWithoutKeyMaterial(t, a, passkey)
 		},
-		answer: func(t *testing.T, h *harness, a *authtest.Authenticator) ([]byte, func([]byte) error) {
+		answer: func(t *testing.T, h *harness, a *webauthntest.Authenticator) ([]byte, func([]byte) error) {
 			b := h.beginPasskey(t, signIn)
 			return assertion(t, a, b), func(r []byte) error {
 				_, err := h.finishPasskey(t, signInExpect(b), r)
@@ -52,11 +53,11 @@ var finishPaths = []finishPath{
 	},
 	{
 		name: "FinishSecondFactor",
-		cfg:  authtest.AuthenticatorConfig{UserVerified: true},
-		prepare: func(t *testing.T, h *harness, a *authtest.Authenticator) {
+		cfg:  webauthntest.AuthenticatorConfig{UserVerified: true},
+		prepare: func(t *testing.T, h *harness, a *webauthntest.Authenticator) {
 			h.enrollWithoutKeyMaterial(t, a, securityKey)
 		},
-		answer: func(t *testing.T, h *harness, a *authtest.Authenticator) ([]byte, func([]byte) error) {
+		answer: func(t *testing.T, h *harness, a *webauthntest.Authenticator) ([]byte, func([]byte) error) {
 			b := h.beginSecondFactor(t, alice, stepUp)
 			return assertion(t, a, b), func(r []byte) error {
 				_, err := h.finishSecondFactor(t, stepUpExpect(alice, b), r)
@@ -70,10 +71,10 @@ var finishPaths = []finishPath{
 // reports.
 var keyMaterialOutputs = []struct {
 	name string
-	set  func(*authtest.AuthenticatorConfig)
+	set  func(*webauthntest.AuthenticatorConfig)
 }{
-	{"prf results", func(c *authtest.AuthenticatorConfig) { c.PRFResults = true }},
-	{"hmac-secret output", func(c *authtest.AuthenticatorConfig) { c.HMACGetSecret = true }},
+	{"prf results", func(c *webauthntest.AuthenticatorConfig) { c.PRFResults = true }},
+	{"hmac-secret output", func(c *webauthntest.AuthenticatorConfig) { c.HMACGetSecret = true }},
 }
 
 // editOutputs decodes resp's clientExtensionResults, lets edit change its
@@ -108,7 +109,7 @@ func withoutKeyMaterial(t *testing.T, resp []byte) []byte {
 
 // enrollWithoutKeyMaterial registers a's credential for alice with opts,
 // removing from the response the key material a reports.
-func (h *harness) enrollWithoutKeyMaterial(t *testing.T, a *authtest.Authenticator, opts webauthn.RegistrationOptions) {
+func (h *harness) enrollWithoutKeyMaterial(t *testing.T, a *webauthntest.Authenticator, opts webauthn.RegistrationOptions) {
 	t.Helper()
 	b := h.begin(t, alice, opts)
 	if _, err := h.finish(t, expectFor(alice, b), withoutKeyMaterial(t, respond(t, a, b))); err != nil {
@@ -123,7 +124,7 @@ func (h *harness) enrollWithoutKeyMaterial(t *testing.T, a *authtest.Authenticat
 // key material is refused too. A response without key material succeeds.
 func runKeyMaterialPaths(t *testing.T, configure func(*webauthn.RP)) {
 	t.Helper()
-	setup := func(t *testing.T, p finishPath, cfg authtest.AuthenticatorConfig) (*harness, *authtest.Authenticator) {
+	setup := func(t *testing.T, p finishPath, cfg webauthntest.AuthenticatorConfig) (*harness, *webauthntest.Authenticator) {
 		t.Helper()
 		h := newHarness(t, nil)
 		if configure != nil {
@@ -337,7 +338,7 @@ func TestFinishRegistration_HMACCreateSecretMustBeDeleted(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, nil)
-			a := newAuthenticator(t, authtest.AuthenticatorConfig{UserVerified: true, Discoverable: true, PRFResults: true, HMACGetSecret: true})
+			a := newAuthenticator(t, webauthntest.AuthenticatorConfig{UserVerified: true, Discoverable: true, PRFResults: true, HMACGetSecret: true})
 			b := h.begin(t, alice, passkey)
 			_, err := h.finish(t, expectFor(alice, b), c.post(t, respond(t, a, b)))
 			if c.want == nil {
@@ -356,8 +357,8 @@ func TestFinishRegistration_HMACCreateSecretMustBeDeleted(t *testing.T) {
 // write would.
 type requestingFlows struct{ store.FlowStore }
 
-func (s requestingFlows) Take(ctx context.Context, id string) (store.Flow, error) {
-	f, err := s.FlowStore.Take(ctx, id)
+func (s requestingFlows) Take(ctx context.Context, id, kind string, now time.Time) (store.Flow, error) {
+	f, err := s.FlowStore.Take(ctx, id, kind, now)
 	if err != nil {
 		return f, err
 	}

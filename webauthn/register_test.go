@@ -3,7 +3,6 @@ package webauthn_test
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +15,8 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 
-	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/flowtest"
+	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
@@ -35,9 +35,8 @@ var (
 	securityKey = webauthn.RegistrationOptions{Kind: webauthn.SecurityKey, Purpose: purpose}
 )
 
-// clock is a settable time source the relying party and the flow store share.
-// It starts at the wall clock because go-webauthn checks a session's expiry
-// against time.Now.
+// clock is a settable time source for the relying party, which passes it on to
+// the flow store.
 type clock struct {
 	t  time.Time
 	mu sync.Mutex
@@ -57,37 +56,49 @@ func (c *clock) Advance(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
-// flowRecorder is a store.FlowStore that records every Put and counts Takes.
+func (c *clock) Set(t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = t
+}
+
+// flowRecorder is a store.FlowStore that records every Put and Take.
 type flowRecorder struct {
 	store.FlowStore
 	puts  []putCall
-	takes int
+	takes []takeCall
 	mu    sync.Mutex
 }
 
 type putCall struct {
 	id   string
 	flow store.Flow
+	now  time.Time
 }
 
-func (r *flowRecorder) Put(ctx context.Context, id string, f store.Flow) error {
+type takeCall struct {
+	id, kind string
+	now      time.Time
+}
+
+func (r *flowRecorder) Put(ctx context.Context, id string, f store.Flow, now time.Time) error {
 	r.mu.Lock()
-	r.puts = append(r.puts, putCall{id: id, flow: f})
+	r.puts = append(r.puts, putCall{id: id, flow: f, now: now})
 	r.mu.Unlock()
-	return r.FlowStore.Put(ctx, id, f)
+	return r.FlowStore.Put(ctx, id, f, now)
 }
 
-func (r *flowRecorder) Take(ctx context.Context, id string) (store.Flow, error) {
+func (r *flowRecorder) Take(ctx context.Context, id, kind string, now time.Time) (store.Flow, error) {
 	r.mu.Lock()
-	r.takes++
+	r.takes = append(r.takes, takeCall{id: id, kind: kind, now: now})
 	r.mu.Unlock()
-	return r.FlowStore.Take(ctx, id)
+	return r.FlowStore.Take(ctx, id, kind, now)
 }
 
-func (r *flowRecorder) recorded() ([]putCall, int) {
+func (r *flowRecorder) recorded() ([]putCall, []takeCall) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.puts), r.takes
+	return slices.Clone(r.puts), slices.Clone(r.takes)
 }
 
 // listOverride is a CredentialStore whose List answers from a function.
@@ -115,7 +126,9 @@ type takeOutage struct {
 	err error
 }
 
-func (s takeOutage) Take(context.Context, string) (store.Flow, error) { return store.Flow{}, s.err }
+func (s takeOutage) Take(context.Context, string, string, time.Time) (store.Flow, error) {
+	return store.Flow{}, s.err
+}
 
 // ensureOverride is a HandleStore whose Ensure answers handle and err.
 type ensureOverride struct {
@@ -132,7 +145,7 @@ type harness struct {
 	rp    *webauthn.RP
 	clock *clock
 	flows *flowRecorder
-	creds *authtest.MemoryWebAuthnStore
+	creds *webauthntest.MemoryStore
 }
 
 // newHarness returns a relying party for example.test with memory stores;
@@ -151,8 +164,8 @@ func newHarness(t *testing.T, edit func(*webauthn.Config)) *harness {
 	return &harness{
 		rp:    rp,
 		clock: clk,
-		flows: &flowRecorder{FlowStore: authtest.NewMemoryFlowStore(clk.Now)},
-		creds: authtest.NewMemoryWebAuthnStore(),
+		flows: &flowRecorder{FlowStore: flowtest.NewMemoryStore()},
+		creds: webauthntest.NewMemoryStore(),
 	}
 }
 
@@ -176,7 +189,7 @@ func (h *harness) finish(t *testing.T, e webauthn.Expect, response []byte) (weba
 
 // attempt runs one registration: Begin, a answers the options with tampers,
 // edit (when non-nil) changes the Expect, and Finish.
-func (h *harness) attempt(t *testing.T, a *authtest.Authenticator, sub webauthn.Subject, opts webauthn.RegistrationOptions, edit func(*webauthn.Expect), tampers ...authtest.Tamper) (webauthn.Credential, error) {
+func (h *harness) attempt(t *testing.T, a *webauthntest.Authenticator, sub webauthn.Subject, opts webauthn.RegistrationOptions, edit func(*webauthn.Expect), tampers ...webauthntest.Tamper) (webauthn.Credential, error) {
 	t.Helper()
 	b := h.begin(t, sub, opts)
 	e := expectFor(sub, b)
@@ -207,7 +220,7 @@ func (h *harness) requireRefused(t *testing.T, err error, sub webauthn.Subject) 
 	}
 }
 
-func respond(t *testing.T, a *authtest.Authenticator, b webauthn.Begun, tampers ...authtest.Tamper) []byte {
+func respond(t *testing.T, a *webauthntest.Authenticator, b webauthn.Begun, tampers ...webauthntest.Tamper) []byte {
 	t.Helper()
 	resp, err := a.Register(b.Options, origin, tampers...)
 	if err != nil {
@@ -216,9 +229,9 @@ func respond(t *testing.T, a *authtest.Authenticator, b webauthn.Begun, tampers 
 	return resp
 }
 
-func newAuthenticator(t *testing.T, cfg authtest.AuthenticatorConfig) *authtest.Authenticator {
+func newAuthenticator(t *testing.T, cfg webauthntest.AuthenticatorConfig) *webauthntest.Authenticator {
 	t.Helper()
-	a, err := authtest.NewAuthenticator(cfg)
+	a, err := webauthntest.NewAuthenticator(cfg)
 	if err != nil {
 		t.Fatalf("NewAuthenticator: %v", err)
 	}
@@ -226,9 +239,9 @@ func newAuthenticator(t *testing.T, cfg authtest.AuthenticatorConfig) *authtest.
 }
 
 // passkeyAuthenticator verifies the user and keeps a discoverable credential.
-func passkeyAuthenticator(t *testing.T) *authtest.Authenticator {
+func passkeyAuthenticator(t *testing.T) *webauthntest.Authenticator {
 	t.Helper()
-	return newAuthenticator(t, authtest.AuthenticatorConfig{UserVerified: true, Discoverable: true})
+	return newAuthenticator(t, webauthntest.AuthenticatorConfig{UserVerified: true, Discoverable: true})
 }
 
 func isSentinel(err error) bool {
@@ -280,13 +293,13 @@ func decodeOptions(t *testing.T, b webauthn.Begun) creationOptions {
 	return o
 }
 
-func clearUserPresence(c *authtest.Ceremony) { c.Flags &^= byte(protocol.FlagUserPresent) }
+func clearUserPresence(c *webauthntest.Ceremony) { c.Flags &^= byte(protocol.FlagUserPresent) }
 
 func TestRegister_Passkey_StoresCredential(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
 	aaguid := [16]byte{0xa1, 0xb2, 0xc3, 0xd4, 15: 0x01}
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{
 		UserVerified: true, Discoverable: true, BackupEligible: true, BackupState: true, AAGUID: aaguid,
 	})
 
@@ -351,8 +364,8 @@ func TestRegister_AlgorithmFromAttestedKey(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, nil)
-			a := newAuthenticator(t, authtest.AuthenticatorConfig{Algorithm: tc.key, UserVerified: true, Discoverable: true})
-			c, err := h.attempt(t, a, alice, passkey, nil, func(c *authtest.Ceremony) { c.ReportedAlgorithm = tc.claimed })
+			a := newAuthenticator(t, webauthntest.AuthenticatorConfig{Algorithm: tc.key, UserVerified: true, Discoverable: true})
+			c, err := h.attempt(t, a, alice, passkey, nil, func(c *webauthntest.Ceremony) { c.ReportedAlgorithm = tc.claimed })
 			if err != nil {
 				t.Fatalf("FinishRegistration: %v", err)
 			}
@@ -421,7 +434,7 @@ func TestRegister_SecurityKey_Options(t *testing.T) {
 func TestRegister_SecurityKey_WithoutUserVerification(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{})
 	c, err := h.attempt(t, a, alice, securityKey, nil)
 	if err != nil {
 		t.Fatalf("FinishRegistration: %v", err)
@@ -484,7 +497,7 @@ func TestRegister_Conditional(t *testing.T) {
 		t.Errorf("userVerification = %q, want preferred", uv)
 	}
 
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{Discoverable: true}) // UV=0
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{Discoverable: true}) // UV=0
 	c, err := h.finish(t, expectFor(alice, b), respond(t, a, b, clearUserPresence))
 	if err != nil {
 		t.Fatalf("FinishRegistration (UP=0, UV=0, conditional): %v", err)
@@ -498,7 +511,7 @@ func TestRegister_WrongOrigin(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
 	_, err := h.attempt(t, passkeyAuthenticator(t), alice, passkey, nil,
-		func(c *authtest.Ceremony) { c.Origin = "https://evil.example.test" })
+		func(c *webauthntest.Ceremony) { c.Origin = "https://evil.example.test" })
 	h.requireRefused(t, err, alice)
 }
 
@@ -506,7 +519,7 @@ func TestRegister_WrongOrigin(t *testing.T) {
 func TestRegister_TopOrigin(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	_, err := h.attempt(t, passkeyAuthenticator(t), alice, passkey, nil, func(c *authtest.Ceremony) {
+	_, err := h.attempt(t, passkeyAuthenticator(t), alice, passkey, nil, func(c *webauthntest.Ceremony) {
 		c.CrossOrigin = true
 		c.TopOrigin = "https://evil.example"
 	})
@@ -517,7 +530,7 @@ func TestRegister_TopOriginOnly(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
 	_, err := h.attempt(t, passkeyAuthenticator(t), alice, passkey, nil,
-		func(c *authtest.Ceremony) { c.TopOrigin = "https://evil.example" })
+		func(c *webauthntest.Ceremony) { c.TopOrigin = "https://evil.example" })
 	h.requireRefused(t, err, alice)
 }
 
@@ -583,15 +596,22 @@ func TestRegister_FlowOfAnotherKind(t *testing.T) {
 	puts, _ := h.flows.recorded()
 	foreign := puts[0].flow
 	foreign.Kind = "webauthn.passkey"
-	const foreignID = "foreign-flow-id"
-	if err := h.flows.Put(t.Context(), foreignID, foreign); err != nil {
+	foreignID, err := store.NewFlowID()
+	if err != nil {
+		t.Fatalf("NewFlowID: %v", err)
+	}
+	if err = h.flows.Put(t.Context(), foreignID, foreign, h.clock.Now()); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 
 	e := expectFor(alice, b)
 	e.FlowID = foreignID
-	_, err := h.finish(t, e, respond(t, passkeyAuthenticator(t), b))
+	before := h.flows.takeCount()
+	_, err = h.finish(t, e, respond(t, passkeyAuthenticator(t), b))
 	h.requireRefused(t, err, alice)
+	if got := h.flows.takeCount(); got != before+1 {
+		t.Fatalf("the store saw %d Takes, want 1: the refusal must be the kind, not the shape of the id", got-before)
+	}
 }
 
 // Two relying parties share one flow store and accept the same origin: a
@@ -623,15 +643,15 @@ func TestRegister_EmptyFlowID(t *testing.T) {
 	h := newHarness(t, nil)
 	_, err := h.attempt(t, passkeyAuthenticator(t), alice, passkey, func(e *webauthn.Expect) { e.FlowID = "" })
 	h.requireRefused(t, err, alice)
-	if _, takes := h.flows.recorded(); takes != 0 {
-		t.Fatalf("an empty flow ID reached the store (%d Take calls)", takes)
+	if _, takes := h.flows.recorded(); len(takes) != 0 {
+		t.Fatalf("an empty flow ID reached the store (%d Take calls)", len(takes))
 	}
 }
 
 func TestRegister_DisallowedAlgorithm(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, func(c *webauthn.Config) { c.Algorithms = []int{-7} })
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{Algorithm: -8, UserVerified: true, Discoverable: true})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{Algorithm: -8, UserVerified: true, Discoverable: true})
 	_, err := h.attempt(t, a, alice, passkey, nil)
 	h.requireRefused(t, err, alice)
 }
@@ -640,15 +660,15 @@ func TestRegister_DisallowedAlgorithm(t *testing.T) {
 func TestRegister_DisallowedAlgorithm_ForgedClaim(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, func(c *webauthn.Config) { c.Algorithms = []int{-7} })
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{Algorithm: -8, UserVerified: true, Discoverable: true})
-	_, err := h.attempt(t, a, alice, passkey, nil, func(c *authtest.Ceremony) { c.ReportedAlgorithm = -7 })
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{Algorithm: -8, UserVerified: true, Discoverable: true})
+	_, err := h.attempt(t, a, alice, passkey, nil, func(c *webauthntest.Ceremony) { c.ReportedAlgorithm = -7 })
 	h.requireRefused(t, err, alice)
 }
 
 func TestRegister_BackupStateWithoutEligibility(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{UserVerified: true, Discoverable: true, BackupState: true})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{UserVerified: true, Discoverable: true, BackupState: true})
 	_, err := h.attempt(t, a, alice, passkey, nil)
 	h.requireRefused(t, err, alice)
 }
@@ -663,7 +683,7 @@ func TestRegister_WithoutUserPresence(t *testing.T) {
 func TestRegister_Passkey_WithoutUserVerification(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{Discoverable: true}) // UV=0
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{Discoverable: true}) // UV=0
 	_, err := h.attempt(t, a, alice, passkey, nil)
 	h.requireRefused(t, err, alice)
 }
@@ -703,8 +723,8 @@ func TestRegister_OversizedResponse(t *testing.T) {
 			_, err := h.finish(t, expectFor(alice, b), resp)
 			if tc.refuse {
 				h.requireRefused(t, err, alice)
-				if _, takes := h.flows.recorded(); takes != 0 {
-					t.Fatalf("an oversized response reached the flow store (%d Take calls)", takes)
+				if _, takes := h.flows.recorded(); len(takes) != 0 {
+					t.Fatalf("an oversized response reached the flow store (%d Take calls)", len(takes))
 				}
 				return
 			}
@@ -738,9 +758,7 @@ func TestRegister_SameAuthenticatorOtherSubject_ErrDuplicate(t *testing.T) {
 func TestBeginRegistration_FlowRecord(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	start := time.Now()
 	b := h.begin(t, alice, passkey)
-	end := time.Now()
 
 	puts, _ := h.flows.recorded()
 	if len(puts) != 1 {
@@ -750,13 +768,11 @@ func TestBeginRegistration_FlowRecord(t *testing.T) {
 	if p.id != b.FlowID || p.flow.Kind != "webauthn.register" {
 		t.Errorf("flow %q of kind %q, want %q of kind webauthn.register", p.id, p.flow.Kind, b.FlowID)
 	}
-	if raw, err := base64.RawURLEncoding.DecodeString(b.FlowID); err != nil || len(raw) != 32 {
-		t.Errorf("FlowID %q is not 32 bytes of base64url (%d bytes, %v)", b.FlowID, len(raw), err)
+	if !store.ValidFlowID(b.FlowID) {
+		t.Errorf("FlowID %q is not a library flow id", b.FlowID)
 	}
-	// go-webauthn sets the session's expiry from the wall clock; the flow
-	// expires with it.
-	if p.flow.ExpiresAt.Before(start.Add(5*time.Minute)) || p.flow.ExpiresAt.After(end.Add(5*time.Minute)) {
-		t.Errorf("ExpiresAt = %v, want Begin's wall clock plus 5m (%v to %v)", p.flow.ExpiresAt, start, end)
+	if want := h.clock.Now().Add(5 * time.Minute); !p.flow.ExpiresAt.Equal(want) || !p.now.Equal(h.clock.Now()) {
+		t.Errorf("Put at %v of a flow expiring %v, want at %v expiring %v", p.now, p.flow.ExpiresAt, h.clock.Now(), want)
 	}
 }
 

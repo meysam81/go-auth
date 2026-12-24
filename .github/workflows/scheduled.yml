@@ -196,10 +196,10 @@ jobs:
         run: pipx run "zizmor==${ZIZMOR_VERSION}" --format=github .github/workflows/
 
   # Coverage says a line ran; mutation testing says a test would notice if it
-  # were wrong. gremlins flips one condition or operator at a time in amr and
-  # webauthn and reruns the tests; a mutant that survives is a behaviour no
-  # test pins. Report-only for now: the summary lists the efficacy and every
-  # surviving mutant, and the job fails only if gremlins itself cannot run.
+  # were wrong. The gate holds each package to its line in .mutation-floor;
+  # this run reports on all of them in one place, with the full logs kept, and
+  # fails only if gremlins itself cannot run. A mutant that survives is a
+  # behaviour no test pins.
   mutation:
     if: (github.event_name == 'schedule' && github.event.schedule == '41 4 * * 1') || inputs.run == 'mutation'
     permissions:
@@ -215,28 +215,32 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
+      # GOTOOLCHAIN for the reason given in ci.yml's mutation job.
       - name: Install gremlins
         env:
           # renovate: go=github.com/go-gremlins/gremlins
-          GREMLINS_VERSION: v0.6.0
+          GREMLINS_VERSION: v0.8.0
+          GOTOOLCHAIN: auto
         run: go install "github.com/go-gremlins/gremlins/cmd/gremlins@${GREMLINS_VERSION}"
-      - name: Mutate amr and webauthn
+      - name: Mutate every package with a floor
         run: |
           set -euo pipefail
           mkdir -p mutation
           echo "## Mutation testing" >> "$GITHUB_STEP_SUMMARY"
-          for pkg in amr webauthn; do
-            gremlins unleash --workers=4 "./$pkg" | tee "mutation/$pkg.log"
+          packages=$(.github/mutation-floor.sh list)
+          for pkg in $packages; do
+            log="mutation/${pkg//\//_}.log"
+            gremlins unleash --workers=4 --timeout-min=60s --exclude-files=/ "./$pkg" | tee "$log"
             {
               echo
               echo "### $pkg"
               echo
-              grep -E '^(Killed|Test efficacy|Mutator coverage):' "mutation/$pkg.log" | sed 's/^/- /'
-              if grep -q ' LIVED ' "mutation/$pkg.log"; then
+              grep -E '^(Killed|Test efficacy|Mutator coverage):' "$log" | sed 's/^/- /'
+              if grep -q ' LIVED ' "$log"; then
                 echo
                 echo "Surviving mutants:"
                 echo
-                grep ' LIVED ' "mutation/$pkg.log" | sed 's/^ */- /'
+                grep ' LIVED ' "$log" | sed 's/^ */- /'
               fi
             } >> "$GITHUB_STEP_SUMMARY"
           done

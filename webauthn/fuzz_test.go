@@ -5,7 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/flowtest"
+	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
@@ -16,22 +17,22 @@ import (
 type fuzzRig struct {
 	rp    *webauthn.RP
 	flows store.FlowStore
-	store *authtest.MemoryWebAuthnStore
-	auth  *authtest.Authenticator
+	store *webauthntest.MemoryStore
+	auth  *webauthntest.Authenticator
 }
 
-func newFuzzRig(tb testing.TB, a *authtest.Authenticator) *fuzzRig {
+func newFuzzRig(tb testing.TB, a *webauthntest.Authenticator) *fuzzRig {
 	tb.Helper()
 	rp, err := webauthn.New(webauthn.Config{RPID: rpID, RPName: "Example", Origins: []string{origin}})
 	if err != nil {
 		tb.Fatalf("New: %v", err)
 	}
-	return &fuzzRig{rp: rp, flows: authtest.NewMemoryFlowStore(nil), store: authtest.NewMemoryWebAuthnStore(), auth: a}
+	return &fuzzRig{rp: rp, flows: flowtest.NewMemoryStore(), store: webauthntest.NewMemoryStore(), auth: a}
 }
 
-func fuzzAuthenticator(tb testing.TB) *authtest.Authenticator {
+func fuzzAuthenticator(tb testing.TB) *webauthntest.Authenticator {
 	tb.Helper()
-	a, err := authtest.NewAuthenticator(authtest.AuthenticatorConfig{UserVerified: true, Discoverable: true})
+	a, err := webauthntest.NewAuthenticator(webauthntest.AuthenticatorConfig{UserVerified: true, Discoverable: true})
 	if err != nil {
 		tb.Fatalf("NewAuthenticator: %v", err)
 	}

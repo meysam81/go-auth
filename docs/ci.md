@@ -29,14 +29,30 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   this module's own imports, so a dependency upgrade that starts pulling in a
   new package is invisible to it; here it is an added line in the diff.
   Regenerate with `.github/dependency-footprint.sh > .dependency-footprint`.
-  `amr` and `store` also have a depguard rule of their own: standard library
-  only; so do `oauthrs`, `hydra` and `internal/outbound`, which may also
-  import `internal/outbound`.
+  Every package also has a depguard rule of its own that names each package of
+  this module it may import (`docs/design.md` section 2).
 - **The Go floor.** `test` runs on the Go version go.mod declares as well as on
   the newest release, so code that needs a newer standard library fails before
   a consumer on the declared version finds out. For Go module updates, Renovate
   proposes only versions that build on that version (`constraintsFiltering` in
   `renovate.json` on `main`); tool pins in the workflows are not filtered.
+- **The parsers.** `packages` lists every package with a fuzz target, and
+  `fuzz` runs one job for each: 30 seconds per target, with
+  `-fuzzminimizetime=1x`, because by default Go may spend a minute shrinking a
+  single input. Finding no target at all fails.
+- **How hard the tests bite.** `mutation` runs one job for each package with a
+  floor in `.mutation-floor`: gremlins changes one condition or operator at a
+  time, and the share of those mutants the package's tests kill may not fall
+  below the floor. Every package runs on every pull request, because its result
+  also depends on the packages it imports. A mutant that ends without a verdict
+  (it timed out, or its run broke) counts against the floor; one no test
+  reaches is listed and left to `.coverage-floor`. A new package needs a line:
+  a percentage, or `none` for test helpers and examples. Locally, with the
+  gremlins version `ci.yml` pins on `PATH`:
+  `.github/mutation-floor.sh check webauthn`. `packages` first runs
+  `.github/mutation-floor-test.sh`, which feeds the script the input it must
+  refuse. The floor shows that a check is tested, not that it is the right
+  check.
 - **The release.** Squash merges take the pull request's title and leave the
   body out (the settings below), so the commit release-please reads is exactly
   the title `pr-title` checked.
@@ -63,7 +79,7 @@ jobs run `go vet`, `go mod tidy -diff` and the tests. A change to the root
   unless `CI` is true).
 - `examples/sqlitestore` (modernc.org/sqlite) is a reference implementation of
   `store.FlowStore`, `webauthn.CredentialStore` and `webauthn.HandleStore`,
-  proven by `authtest.FlowStoreSuite` and `authtest.WebAuthnStoreSuite` plus
+  proven by the `flowtest` and `webauthntest` suites plus
   the SQL-specific cases the suites cannot see. It is an example to copy, not a
   supported package.
 
@@ -77,9 +93,9 @@ all targets) from a corpus carried
 between nights, and zizmor's online audits (an action pinned to a commit outside
 its repository, an action version with an advisory), which the gate leaves out
 so it cannot go red on a network failure. Every Monday the same file runs
-mutation testing (gremlins) on `amr` and `webauthn` and writes the test
-efficacy and every surviving mutant into the run summary; it is a report, not a
-gate. A failure, a timeout included, opens one issue per run and branch,
+mutation testing (gremlins) on every package with a floor and writes the test
+efficacy and every surviving mutant into one run summary; the floors are
+enforced by the gate, not here. A failure, a timeout included, opens one issue per run and branch,
 `nightly: failing on <branch>` or `mutation: failing on <branch>`, and later
 failures comment on it; close it once the cause is fixed.
 

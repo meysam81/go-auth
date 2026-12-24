@@ -17,7 +17,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 
 	"github.com/meysam81/go-auth/v2/amr"
-	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
@@ -91,13 +91,13 @@ func (h *harness) finishPasskey(t *testing.T, e webauthn.Expect, response []byte
 
 // signIn runs one passkey sign-in: Begin, a answers the options with tampers,
 // and Finish.
-func (h *harness) signIn(t *testing.T, a *authtest.Authenticator, tampers ...authtest.Tamper) (webauthn.Verified, error) {
+func (h *harness) signIn(t *testing.T, a *webauthntest.Authenticator, tampers ...webauthntest.Tamper) (webauthn.Verified, error) {
 	t.Helper()
 	b := h.beginPasskey(t, signIn)
 	return h.finishPasskey(t, signInExpect(b), assertion(t, a, b, tampers...))
 }
 
-func assertion(t *testing.T, a *authtest.Authenticator, b webauthn.Begun, tampers ...authtest.Tamper) []byte {
+func assertion(t *testing.T, a *webauthntest.Authenticator, b webauthn.Begun, tampers ...webauthntest.Tamper) []byte {
 	t.Helper()
 	resp, err := a.Assert(b.Options, origin, tampers...)
 	if err != nil {
@@ -107,7 +107,7 @@ func assertion(t *testing.T, a *authtest.Authenticator, b webauthn.Begun, tamper
 }
 
 // enroll registers a's passkey for sub and returns the stored credential.
-func (h *harness) enroll(t *testing.T, a *authtest.Authenticator, sub webauthn.Subject) webauthn.Credential {
+func (h *harness) enroll(t *testing.T, a *webauthntest.Authenticator, sub webauthn.Subject) webauthn.Credential {
 	t.Helper()
 	c, err := h.attempt(t, a, sub, passkey, nil)
 	if err != nil {
@@ -193,12 +193,12 @@ func (h *harness) requireSignInRefused(t *testing.T, err, sentinel error, sub we
 	}
 }
 
-func setFlag(f protocol.AuthenticatorFlags) authtest.Tamper {
-	return func(c *authtest.Ceremony) { c.Flags |= byte(f) }
+func setFlag(f protocol.AuthenticatorFlags) webauthntest.Tamper {
+	return func(c *webauthntest.Ceremony) { c.Flags |= byte(f) }
 }
 
-func clearFlag(f protocol.AuthenticatorFlags) authtest.Tamper {
-	return func(c *authtest.Ceremony) { c.Flags &^= byte(f) }
+func clearFlag(f protocol.AuthenticatorFlags) webauthntest.Tamper {
+	return func(c *webauthntest.Ceremony) { c.Flags &^= byte(f) }
 }
 
 // editJSON decodes resp's top-level members, lets edit change them, and
@@ -259,7 +259,7 @@ func TestPasskey_SyncedPasskey(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
 	aaguid := [16]byte{0xa1, 15: 0x07}
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{
 		UserVerified: true, Discoverable: true, BackupEligible: true, BackupState: true, AAGUID: aaguid,
 	})
 	h.enroll(t, a, alice)
@@ -306,7 +306,7 @@ func TestPasskey_ConditionalMediation(t *testing.T) {
 func TestPasskey_DeviceBound(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{UserVerified: true, Discoverable: true, CounterStep: 1})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{UserVerified: true, Discoverable: true, CounterStep: 1})
 	h.enroll(t, a, alice)
 
 	for want := uint32(1); want <= 2; want++ {
@@ -433,7 +433,7 @@ func TestPasskey_MalformedUserHandle(t *testing.T) {
 				return h.creds.Subject(t.Context(), handle)
 			}}
 			b := h.beginPasskey(t, signIn)
-			resp := assertion(t, a, b, func(c *authtest.Ceremony) { c.UserHandle = tc.handle })
+			resp := assertion(t, a, b, func(c *webauthntest.Ceremony) { c.UserHandle = tc.handle })
 			_, err := h.rp.FinishPasskey(t.Context(), h.flows, h.creds, handles, signInExpect(b), resp)
 			h.requireSignInRefused(t, err, webauthn.ErrInvalidCredentials, alice)
 			if lookups != 0 {
@@ -463,7 +463,7 @@ func TestPasskey_TopOrigin(t *testing.T) {
 	h := newHarness(t, nil)
 	a := passkeyAuthenticator(t)
 	h.enroll(t, a, alice)
-	_, err := h.signIn(t, a, func(c *authtest.Ceremony) {
+	_, err := h.signIn(t, a, func(c *webauthntest.Ceremony) {
 		c.CrossOrigin = true
 		c.TopOrigin = "https://evil.example"
 	})
@@ -476,7 +476,7 @@ func TestPasskey_TopOriginOnly(t *testing.T) {
 	h := newHarness(t, nil)
 	a := passkeyAuthenticator(t)
 	h.enroll(t, a, alice)
-	_, err := h.signIn(t, a, func(c *authtest.Ceremony) { c.TopOrigin = "https://evil.example" })
+	_, err := h.signIn(t, a, func(c *webauthntest.Ceremony) { c.TopOrigin = "https://evil.example" })
 	h.requireSignInRefused(t, err, webauthn.ErrInvalidCredentials, alice)
 }
 
@@ -485,7 +485,7 @@ func TestPasskey_WrongOrigin(t *testing.T) {
 	h := newHarness(t, nil)
 	a := passkeyAuthenticator(t)
 	h.enroll(t, a, alice)
-	_, err := h.signIn(t, a, func(c *authtest.Ceremony) { c.Origin = "https://evil.example.test" })
+	_, err := h.signIn(t, a, func(c *webauthntest.Ceremony) { c.Origin = "https://evil.example.test" })
 	h.requireSignInRefused(t, err, webauthn.ErrInvalidCredentials, alice)
 }
 
@@ -494,7 +494,7 @@ func TestPasskey_CorruptSignature(t *testing.T) {
 	h := newHarness(t, nil)
 	a := passkeyAuthenticator(t)
 	h.enroll(t, a, alice)
-	_, err := h.signIn(t, a, func(c *authtest.Ceremony) { c.CorruptSignature = true })
+	_, err := h.signIn(t, a, func(c *webauthntest.Ceremony) { c.CorruptSignature = true })
 	h.requireSignInRefused(t, err, webauthn.ErrInvalidCredentials, alice)
 }
 
@@ -504,10 +504,10 @@ func TestPasskey_NonDERSignature(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name    string
-		tampers []authtest.Tamper
+		tampers []webauthntest.Tamper
 		edit    func(*testing.T, []byte) []byte
 	}{
-		{"raw r||s", []authtest.Tamper{func(c *authtest.Ceremony) { c.RawECDSA = true }}, nil},
+		{"raw r||s", []webauthntest.Tamper{func(c *webauthntest.Ceremony) { c.RawECDSA = true }}, nil},
 		{"BER integer", nil, berSignature},
 	}
 	for _, tc := range tests {
@@ -579,7 +579,7 @@ func TestPasskey_Version1Credential_AdoptsFlags(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, nil)
-			a := newAuthenticator(t, authtest.AuthenticatorConfig{
+			a := newAuthenticator(t, webauthntest.AuthenticatorConfig{
 				UserVerified: true, Discoverable: true, BackupEligible: true, BackupState: true,
 			})
 			h.enroll(t, a, alice)
@@ -743,8 +743,8 @@ func TestPasskey_OversizedResponse(t *testing.T) {
 				return
 			}
 			h.requireSignInRefused(t, err, webauthn.ErrInvalidCredentials, alice)
-			if _, takes := h.flows.recorded(); takes != takesBefore {
-				t.Fatalf("an oversized response reached the flow store (%d Take calls)", takes-takesBefore)
+			if _, takes := h.flows.recorded(); len(takes) != len(takesBefore) {
+				t.Fatalf("an oversized response reached the flow store (%d Take calls)", len(takes)-len(takesBefore))
 			}
 		})
 	}
@@ -756,7 +756,7 @@ func TestPasskey_UnknownHandle(t *testing.T) {
 	h := newHarness(t, nil)
 	a := passkeyAuthenticator(t)
 	h.enroll(t, a, alice)
-	_, err := h.signIn(t, a, func(c *authtest.Ceremony) { c.UserHandle = bytes.Repeat([]byte{0x5a}, 64) })
+	_, err := h.signIn(t, a, func(c *webauthntest.Ceremony) { c.UserHandle = bytes.Repeat([]byte{0x5a}, 64) })
 	h.requireSignInRefused(t, err, webauthn.ErrUnknownCredential, alice)
 }
 
@@ -806,18 +806,18 @@ func TestPasskey_UnkeyedChecksPrecedeLookup(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name   string
-		tamper authtest.Tamper
+		tamper webauthntest.Tamper
 	}{
-		{"ceremony type", func(c *authtest.Ceremony) { c.Type = "webauthn.create" }},
-		{"challenge", func(c *authtest.Ceremony) { c.Challenge = base64.RawURLEncoding.EncodeToString(make([]byte, 32)) }},
-		{"origin", func(c *authtest.Ceremony) { c.Origin = "https://evil.example.test" }},
-		{"cross origin", func(c *authtest.Ceremony) { c.CrossOrigin, c.TopOrigin = true, "https://evil.example" }},
-		{"top origin", func(c *authtest.Ceremony) { c.TopOrigin = "https://evil.example" }},
-		{"RP ID", func(c *authtest.Ceremony) { c.RPID = "evil.example.test" }},
+		{"ceremony type", func(c *webauthntest.Ceremony) { c.Type = "webauthn.create" }},
+		{"challenge", func(c *webauthntest.Ceremony) { c.Challenge = base64.RawURLEncoding.EncodeToString(make([]byte, 32)) }},
+		{"origin", func(c *webauthntest.Ceremony) { c.Origin = "https://evil.example.test" }},
+		{"cross origin", func(c *webauthntest.Ceremony) { c.CrossOrigin, c.TopOrigin = true, "https://evil.example" }},
+		{"top origin", func(c *webauthntest.Ceremony) { c.TopOrigin = "https://evil.example" }},
+		{"RP ID", func(c *webauthntest.Ceremony) { c.RPID = "evil.example.test" }},
 		{"user presence", clearUserPresence},
 		{"user verification", clearFlag(protocol.FlagUserVerified)},
 	}
-	unknown := func(c *authtest.Ceremony) { c.UserHandle = bytes.Repeat([]byte{0x5a}, 64) }
+	unknown := func(c *webauthntest.Ceremony) { c.UserHandle = bytes.Repeat([]byte{0x5a}, 64) }
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -856,7 +856,7 @@ func TestPasskey_CredentialNotHeldByHandleOwner(t *testing.T) {
 		h.enroll(t, mallory, bob)
 		aliceHandle := h.handleOf(t, alice)
 
-		_, err := h.signIn(t, mallory, func(c *authtest.Ceremony) { c.UserHandle = aliceHandle })
+		_, err := h.signIn(t, mallory, func(c *webauthntest.Ceremony) { c.UserHandle = aliceHandle })
 		h.requireSignInRefused(t, err, webauthn.ErrUnknownCredential, alice)
 		h.requireSignInRefused(t, err, webauthn.ErrUnknownCredential, bob)
 	})
@@ -929,7 +929,7 @@ func TestPasskey_CredentialOfOtherRPID(t *testing.T) {
 func TestPasskey_CounterRegression_DeviceBound(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{UserVerified: true, Discoverable: true, SignCount: 10, CounterStep: 1})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{UserVerified: true, Discoverable: true, SignCount: 10, CounterStep: 1})
 	cred := h.enroll(t, a, alice)
 	a.SetSignCount(4) // the next assertion signs 5
 	h.clock.Advance(time.Minute)
@@ -950,7 +950,7 @@ func TestPasskey_CounterRegression_DeviceBound(t *testing.T) {
 func TestPasskey_CloneSuspectedCredential_Refused(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{UserVerified: true, Discoverable: true, SignCount: 10, CounterStep: 1})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{UserVerified: true, Discoverable: true, SignCount: 10, CounterStep: 1})
 	cred := h.enroll(t, a, alice)
 	a.SetSignCount(4) // the next assertion signs 5: a regression
 	h.clock.Advance(time.Minute)
@@ -993,7 +993,7 @@ func requireNotCloneError(t *testing.T, err error) {
 func TestPasskey_CloneSuspectedCredential_ForgedSignature(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{UserVerified: true, Discoverable: true, SignCount: 10, CounterStep: 1})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{UserVerified: true, Discoverable: true, SignCount: 10, CounterStep: 1})
 	cred := h.enroll(t, a, alice)
 	marked := h.clock.Now()
 	if err := h.creds.MarkCloneSuspected(t.Context(), alice.ID, cred.ID, marked); err != nil {
@@ -1004,7 +1004,7 @@ func TestPasskey_CloneSuspectedCredential_ForgedSignature(t *testing.T) {
 	creds := &recordOverride{CredentialStore: h.creds}
 	b := h.beginPasskey(t, signIn)
 	_, err := h.rp.FinishPasskey(t.Context(), h.flows, creds, h.creds, signInExpect(b),
-		assertion(t, a, b, func(c *authtest.Ceremony) { c.CorruptSignature = true }))
+		assertion(t, a, b, func(c *webauthntest.Ceremony) { c.CorruptSignature = true }))
 	requireNotCloneError(t, err)
 	if got := creds.recorded(); len(got) != 0 {
 		t.Fatalf("a forged assertion called RecordAssertion %d times", len(got))
@@ -1021,10 +1021,10 @@ func TestPasskey_CloneSuspectedCredential_ForgedSignature(t *testing.T) {
 func TestPasskey_ForgedCounterRegression_DoesNotMark(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	a := newAuthenticator(t, authtest.AuthenticatorConfig{UserVerified: true, Discoverable: true, SignCount: 10})
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{UserVerified: true, Discoverable: true, SignCount: 10})
 	h.enroll(t, a, alice)
 	a.SetSignCount(5)
-	_, err := h.signIn(t, a, func(c *authtest.Ceremony) { c.CorruptSignature = true })
+	_, err := h.signIn(t, a, func(c *webauthntest.Ceremony) { c.CorruptSignature = true })
 	h.requireSignInRefused(t, err, webauthn.ErrInvalidCredentials, alice)
 	if c := h.only(t, alice); c.SignCount != 10 {
 		t.Fatalf("SignCount = %d after a forged assertion, want 10", c.SignCount)
@@ -1050,7 +1050,7 @@ func TestPasskey_CounterBoundaries(t *testing.T) {
 		t.Run(fmt.Sprintf("stored %d received %d", tc.stored, tc.received), func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, nil)
-			a := newAuthenticator(t, authtest.AuthenticatorConfig{UserVerified: true, Discoverable: true, SignCount: tc.stored})
+			a := newAuthenticator(t, webauthntest.AuthenticatorConfig{UserVerified: true, Discoverable: true, SignCount: tc.stored})
 			cred := h.enroll(t, a, alice)
 			a.SetSignCount(tc.received) // CounterStep 0: the assertion signs received
 			h.clock.Advance(time.Minute)
@@ -1156,15 +1156,22 @@ func TestPasskey_FlowOfAnotherKind(t *testing.T) {
 	puts, _ := h.flows.recorded()
 	foreign := puts[len(puts)-1].flow
 	foreign.Kind = "webauthn.second_factor"
-	const foreignID = "foreign-flow-id"
-	if err := h.flows.Put(t.Context(), foreignID, foreign); err != nil {
+	foreignID, err := store.NewFlowID()
+	if err != nil {
+		t.Fatalf("NewFlowID: %v", err)
+	}
+	if err = h.flows.Put(t.Context(), foreignID, foreign, h.clock.Now()); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 
 	e := signInExpect(b)
 	e.FlowID = foreignID
-	_, err := h.finishPasskey(t, e, assertion(t, a, b))
+	before := h.flows.takeCount()
+	_, err = h.finishPasskey(t, e, assertion(t, a, b))
 	h.requireSignInRefused(t, err, webauthn.ErrInvalidCredentials, alice)
+	if got := h.flows.takeCount(); got != before+1 {
+		t.Fatalf("the store saw %d Takes, want 1: the refusal must be the kind, not the shape of the id", got-before)
+	}
 }
 
 // A failing store is an infrastructure error, never a verification result
@@ -1264,7 +1271,7 @@ func TestPasskey_MarkCloneSuspectedFails(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, nil)
-			a := newAuthenticator(t, authtest.AuthenticatorConfig{UserVerified: true, Discoverable: true, SignCount: 10})
+			a := newAuthenticator(t, webauthntest.AuthenticatorConfig{UserVerified: true, Discoverable: true, SignCount: 10})
 			h.enroll(t, a, alice)
 			a.SetSignCount(5)
 			creds := &recordOverride{CredentialStore: markOverride{CredentialStore: h.creds, err: tc.err}}

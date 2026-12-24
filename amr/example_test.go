@@ -31,6 +31,74 @@ func ExamplePolicy_Satisfies() {
 	// unknown method: false
 }
 
+func ExamplePolicy_Backed() {
+	policy := amr.Standard()
+
+	// What a session recorded when its subject signed in with a password.
+	methods := []amr.Method{amr.PWD}
+	proofs := []amr.Proof{{Kind: amr.PasswordInput, ID: amr.PasswordVersion(1)}}
+
+	// What the application answers for the subject now.
+	state := amr.CredentialState{
+		Epoch:     1,
+		Password:  amr.Held(amr.PasswordVersion(1)),
+		Passkeys:  amr.NoneHeld(),
+		TOTP:      amr.NoneHeld(),
+		Recovery:  amr.NotOffered(),
+		Federated: amr.NotOffered(),
+		Other:     amr.NotOffered(),
+	}
+	fmt.Println("password unchanged:", policy.Backed(methods, proofs, state))
+
+	state.Epoch = 2
+	state.Password = amr.Held(amr.PasswordVersion(2))
+	fmt.Println("password changed:", policy.Backed(methods, proofs, state))
+
+	state.TOTP = amr.Inputs{} // a reader that forgot a kind
+	fmt.Println("state incomplete:", policy.Backed(methods, proofs, state))
+	// Output:
+	// password unchanged: true
+	// password changed: false
+	// state incomplete: false
+}
+
+func ExampleInputs_Suspend() {
+	key := []byte("credential-1")
+	passkeys := amr.Held(key).Suspend(key) // marked as a possible clone
+
+	fmt.Println("held:", passkeys.Any())
+	fmt.Println("may prove:", passkeys.Contains(key))
+	// Output:
+	// held: true
+	// may prove: false
+}
+
+func ExampleCredentialState_Floor() {
+	policy := amr.Standard()
+	state := amr.CredentialState{
+		Epoch:     7,
+		Password:  amr.Held(amr.PasswordVersion(3)),
+		Passkeys:  amr.NoneHeld(),
+		TOTP:      amr.Held([]byte("totp-1")),
+		Recovery:  amr.NoneHeld(),
+		Federated: amr.NotOffered(),
+		Other:     amr.NotOffered(),
+	}
+
+	// A subject with a second factor must use it.
+	floor := state.Floor()
+	fmt.Println("password:", policy.Satisfies([]amr.Method{amr.PWD}, floor))
+	fmt.Println("password + otp:", policy.Satisfies([]amr.Method{amr.PWD, amr.OTP}, floor))
+
+	// A state with an unanswered part admits nobody.
+	state.Epoch = 0
+	fmt.Println("no epoch:", policy.Satisfies([]amr.Method{amr.PWD, amr.OTP}, state.Floor()))
+	// Output:
+	// password: false
+	// password + otp: true
+	// no epoch: false
+}
+
 func ExampleFresh() {
 	now := time.Date(2026, time.January, 2, 12, 0, 0, 0, time.UTC)
 	within := 5 * time.Minute
