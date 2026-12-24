@@ -2,6 +2,8 @@ package audit
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"reflect"
@@ -54,4 +56,18 @@ func Record(ctx context.Context, l Logger, e Event) error {
 		return fmt.Errorf("%w: %s", ErrNotRecorded, err.Error())
 	}
 	return nil
+}
+
+// credentialRefBytes is how much of the digest a reference keeps: enough that
+// two credentials do not meet by chance, short enough to read in a log line.
+const credentialRefBytes = 16
+
+// CredentialRef is how an event names a WebAuthn credential: the unpadded
+// base64url of the first 16 bytes of the SHA-256 of its id.
+//
+// It keeps the id out of the log. It is no secret: whoever holds the ids can
+// compute their references.
+func CredentialRef(credentialID []byte) string {
+	sum := sha256.Sum256(credentialID)
+	return base64.RawURLEncoding.EncodeToString(sum[:credentialRefBytes])
 }

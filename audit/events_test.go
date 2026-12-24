@@ -299,7 +299,7 @@ var fieldNames = []string{
 // constant cannot be left out of the tables above unnoticed.
 type declared struct {
 	events []string          // types with a sealed method
-	consts map[string]string // every constant and its value
+	consts map[string]string // every exported constant and its value
 }
 
 func parseDeclared(t *testing.T) declared {
@@ -345,6 +345,9 @@ func (d *declared) add(t *testing.T, decl ast.Decl) {
 			value, ok := spec.(*ast.ValueSpec)
 			if !ok || len(value.Names) != 1 || len(value.Values) != 1 {
 				t.Fatalf("constant at offset %d: one name and one value per line", spec.Pos())
+			}
+			if !value.Names[0].IsExported() {
+				continue
 			}
 			lit, ok := value.Values[0].(*ast.BasicLit)
 			if !ok {

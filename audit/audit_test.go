@@ -1,9 +1,13 @@
 package audit_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -205,5 +209,69 @@ func TestRecord_JoinedToARefusalKeepsItsSentinel(t *testing.T) {
 	}
 	if errors.Is(err, errOther) {
 		t.Errorf("%v matches a second sentinel", err)
+	}
+}
+
+// A raw credential id in a log links the line to one person's authenticator
+// (OWASP ASVS 16.2.5).
+func TestCredentialRef_IsNotTheID(t *testing.T) {
+	t.Parallel()
+	refFormat := regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
+	seen := map[string]int{}
+	for _, size := range []int{0, 1, 16, 32, 1023} {
+		id := bytes.Repeat([]byte{0xa7}, size)
+		before := bytes.Clone(id)
+		ref := audit.CredentialRef(id)
+		if !refFormat.MatchString(ref) {
+			t.Errorf("%d bytes: %q is not 22 characters of unpadded base64url", size, ref)
+		}
+		if again := audit.CredentialRef(id); again != ref {
+			t.Errorf("%d bytes: %q, then %q", size, ref, again)
+		}
+		if !bytes.Equal(id, before) {
+			t.Errorf("%d bytes: the id was modified", size)
+		}
+		if other, dup := seen[ref]; dup {
+			t.Errorf("ids of %d and %d bytes share the reference %q", size, other, ref)
+		}
+		seen[ref] = size
+		if size == 0 {
+			continue
+		}
+		for _, form := range []string{
+			base64.RawURLEncoding.EncodeToString(id), base64.RawStdEncoding.EncodeToString(id),
+			hex.EncodeToString(id), string(id),
+		} {
+			// One byte encodes to two characters, which any reference may
+			// contain by chance; the comparison is still exact.
+			if ref == form || (size >= 16 && (strings.Contains(ref, form) || strings.Contains(form, ref))) {
+				t.Errorf("%d bytes: the reference %q shows the id %q", size, ref, form)
+			}
+		}
+		for _, at := range []int{0, size - 1} {
+			flipped := bytes.Clone(id)
+			flipped[at] ^= 1
+			if audit.CredentialRef(flipped) == ref {
+				t.Errorf("%d bytes: flipping a bit of byte %d leaves the reference unchanged", size, at)
+			}
+		}
+	}
+}
+
+// The answers were computed with `openssl dgst -sha256`, first 16 bytes.
+func TestCredentialRef_KnownAnswers(t *testing.T) {
+	t.Parallel()
+	for id, want := range map[string]string{ //nolint:gosec // G101: digests of the made-up ids beside them
+		"":                 "47DEQpj8HBSa-_TImW-5JA",
+		"credential":       "4mW29WRgGh_o3EJ4XNGKhg",
+		"cred-1":           "2bkHQhRtwoYmt6xOqIo-Lg",
+		"\x00\x01\x02\x03": "BU7ewdAhH2JP7Qy8qdT5QA",
+	} {
+		if got := audit.CredentialRef([]byte(id)); got != want {
+			t.Errorf("CredentialRef(%q) = %q, want %q", id, got, want)
+		}
+	}
+	if audit.CredentialRef(nil) != audit.CredentialRef([]byte{}) {
+		t.Error("a nil and an empty id differ")
 	}
 }
