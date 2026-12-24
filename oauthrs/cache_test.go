@@ -3,9 +3,7 @@ package oauthrs_test
 import (
 	"context"
 	"errors"
-	"io"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -89,28 +87,14 @@ type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// blocked is an endpoint that answers only once release is closed.
-func blocked(hits *atomic.Int32, release <-chan struct{}) *http.Client {
-	return &http.Client{Timeout: time.Minute, Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
-		hits.Add(1)
-		select {
-		case <-release:
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(answer(nil))), Request: r}, nil
-		case <-r.Context().Done():
-			return nil, r.Context().Err()
-		}
-	})}
-}
-
 // Concurrent requests with one token share one introspection, and a waiter
 // that hangs up neither fails the others nor cancels the call.
 func TestIntrospector_ConcurrentVerifiesShareOneCall(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		var hits atomic.Int32
-		release := make(chan struct{})
+		entered, release := make(chan struct{}, 8), make(chan struct{})
 		in := introspector(t, "http://hydra.test/admin/oauth2/introspect", func(c *oauthrs.IntrospectorConfig) {
-			c.HTTPClient, c.CacheTTL = blocked(&hits, release), 30*time.Second
+			c.HTTPClient, c.CacheTTL = stalled(entered, release, answer(nil)), 30*time.Second
 		})
 		leader, hangUp := context.WithCancel(t.Context())
 		leaderErr := make(chan error, 1)
@@ -130,8 +114,8 @@ func TestIntrospector_ConcurrentVerifiesShareOneCall(t *testing.T) {
 		}
 		synctest.Wait()
 		hangUp()
-		if err := <-leaderErr; hits.Load() != 1 || !errors.Is(err, context.Canceled) {
-			t.Fatalf("hits %d, leader err %v; want 1 and context.Canceled", hits.Load(), err)
+		if err := <-leaderErr; len(entered) != 1 || !errors.Is(err, context.Canceled) {
+			t.Fatalf("hits %d, leader err %v; want 1 and context.Canceled", len(entered), err)
 		}
 		close(release)
 		wg.Wait()
@@ -141,8 +125,8 @@ func TestIntrospector_ConcurrentVerifiesShareOneCall(t *testing.T) {
 				t.Fatalf("follower: %v", err)
 			}
 		}
-		if hits.Load() != 1 {
-			t.Fatalf("%d endpoint hits, want 1", hits.Load())
+		if len(entered) != 1 {
+			t.Fatalf("%d endpoint hits, want 1", len(entered))
 		}
 	})
 }

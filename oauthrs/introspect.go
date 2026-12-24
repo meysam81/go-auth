@@ -71,16 +71,16 @@ func (in *Introspector) Verify(ctx context.Context, token string) (Token, error)
 			return t, nil
 		}
 	}
-	return in.flight.do(ctx, k, func(ctx context.Context) (Token, error) {
+	return in.flight.do(ctx, k, func(ctx context.Context) verdict {
 		ir, err := in.fetch(ctx, token)
 		if err != nil {
-			return Token{}, err
+			return verdict{err: err}
 		}
 		v := in.judge(ir, in.now())
 		if v.err == nil && in.cache != nil {
 			in.cache.put(k, v.tok, in.now())
 		}
-		return v.tok, v.err
+		return v
 	})
 }
 

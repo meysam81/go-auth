@@ -208,6 +208,7 @@ func NewIntrospector(cfg IntrospectorConfig) (*Introspector, error) {
 	in := &Introspector{
 		endpoint: cfg.Endpoint, issuer: cfg.Issuer, client: client, audience: cfg.Audience, auth: cfg.Auth,
 		tokenUse: cfg.TokenUse, clientTokens: cfg.ClientTokens, leeway: max(cfg.Leeway, 0), now: cfg.Now,
+		flight: flight{max: cfg.MaxConcurrent, calls: make(map[key]*call)},
 	}
 	if in.now == nil {
 		in.now = time.Now

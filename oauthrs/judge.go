@@ -47,13 +47,6 @@ func (a *audience) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// verdict is what one answer says of a token: the token, or why it is not
-// accepted.
-type verdict struct {
-	tok Token
-	err error
-}
-
 // judge applies the rules to an answer, in the order the package documents; the
 // first one broken is the reason. It reads no clock and does no I/O.
 //

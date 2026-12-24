@@ -2,6 +2,7 @@ package oauthrs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -64,44 +65,77 @@ func (t Token) clone() Token {
 	return t
 }
 
-// flight runs one introspection per token at a time. The call runs on a
-// context that keeps the first caller's values but not its cancellation (the
-// client's Timeout bounds it), and every waiter stops at its own context.
+// verdict is what one answer says of a token: the token, or why it is not
+// accepted.
+type verdict struct {
+	tok Token
+	err error
+}
+
+// flight runs one introspection per token at a time and at most max at once.
+// An entry of calls is a slot: it is taken before the goroutine starts and
+// freed when the request ends, so a flood of distinct tokens grows neither
+// requests nor goroutines, and a caller that hangs up frees nothing. The call
+// runs on a context that keeps the first caller's values but not its
+// cancellation (the client's Timeout bounds it), and every waiter stops at its
+// own context.
 type flight struct {
 	mu    sync.Mutex
+	max   int
 	calls map[key]*call
 }
 
 type call struct {
 	done chan struct{}
-	tok  Token
-	err  error
+	v    verdict
 }
 
-func (f *flight) do(ctx context.Context, k key, fn func(context.Context) (Token, error)) (Token, error) {
-	f.mu.Lock()
-	c, ok := f.calls[k]
-	if !ok {
-		if f.calls == nil {
-			f.calls = make(map[key]*call)
-		}
-		c = &call{done: make(chan struct{})}
-		f.calls[k] = c
-		go f.run(context.WithoutCancel(ctx), k, c, fn)
+var errNoAnswer = errors.New("oauthrs: introspection: the request ended without an answer")
+
+func (f *flight) do(ctx context.Context, k key, fn func(context.Context) verdict) (Token, error) {
+	c, err := f.join(ctx, k, fn)
+	if err != nil {
+		return Token{}, err
 	}
-	f.mu.Unlock()
 	select {
 	case <-c.done:
-		return c.tok.clone(), c.err
+		return c.v.tok.clone(), c.v.err
 	case <-ctx.Done():
 		return Token{}, fmt.Errorf("oauthrs: introspection: %w", context.Cause(ctx))
 	}
 }
 
-func (f *flight) run(ctx context.Context, k key, c *call, fn func(context.Context) (Token, error)) {
-	c.tok, c.err = fn(ctx)
+// join returns the call in flight for k, or starts one if a slot is free.
+func (f *flight) join(ctx context.Context, k key, fn func(context.Context) verdict) (*call, error) {
 	f.mu.Lock()
-	delete(f.calls, k)
-	f.mu.Unlock()
-	close(c.done)
+	defer f.mu.Unlock()
+	if c, ok := f.calls[k]; ok {
+		return c, nil
+	}
+	if len(f.calls) >= f.max {
+		return nil, fmt.Errorf("oauthrs: introspection: all %d requests are in use", f.max)
+	}
+	c := &call{done: make(chan struct{})}
+	f.calls[k] = c
+	go f.run(context.WithoutCancel(ctx), k, c, fn)
+	return c, nil
+}
+
+// run frees the slot however fn ends. A transport belongs to the application:
+// one that panics must not end the process, and one that ends the goroutine
+// (runtime.Goexit, which recover does not see) must not leave a zero verdict,
+// which would be a pass. The value of a panic may hold the request, and so the
+// token: only its type is named.
+func (f *flight) run(ctx context.Context, k key, c *call, fn func(context.Context) verdict) {
+	c.v = verdict{err: errNoAnswer}
+	defer func() {
+		if p := recover(); p != nil {
+			c.v = verdict{err: fmt.Errorf("oauthrs: introspection: the HTTP client panicked with a %T", p)}
+		}
+		f.mu.Lock()
+		delete(f.calls, k)
+		f.mu.Unlock()
+		close(c.done)
+	}()
+	c.v = fn(ctx)
 }
