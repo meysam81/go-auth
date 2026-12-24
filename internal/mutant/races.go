@@ -82,11 +82,21 @@ func (r Races) Interleave(t *testing.T, method string, scenarios ...Scenario) {
 				})
 			})
 		}
-		switch {
-		case atomic && inside > 0:
-			t.Errorf("Atomic names %s, but the seam ran inside it: it touches the data more than once", method)
-		case !atomic && inside == 0 && started == len(scenarios): // a -run pattern may have left some out
-			t.Errorf("the seam never ran inside %s: call between after its first data access and before its second, or name it in Atomic", method)
+		// A -run pattern may have left scenarios out.
+		if problem := judgeSeam(atomic, inside, started == len(scenarios)); problem != "" {
+			t.Errorf("%s: %s", method, problem)
 		}
 	})
+}
+
+// judgeSeam returns what is wrong when the seam ran inside of a method in as
+// many scenarios as inside says, or "".
+func judgeSeam(atomic bool, inside int, all bool) string {
+	switch {
+	case atomic && inside > 0:
+		return "Atomic names it, but the seam ran inside it: it touches the data more than once"
+	case !atomic && inside == 0 && all:
+		return "the seam never ran inside it: call between after its first data access and before its second, or name it in Atomic"
+	}
+	return ""
 }

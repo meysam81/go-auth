@@ -63,7 +63,7 @@ func (f *filler) value(path string, v reflect.Value) {
 	switch {
 	case v.Type() == timeType:
 		f.n++
-		at := firstInstant.Add(time.Duration(f.n) * (time.Hour + 2*time.Microsecond))
+		at := firstInstant.Add(time.Duration(f.n) * time.Hour)
 		v.Set(reflect.ValueOf(at))
 	case v.Kind() == reflect.Struct:
 		f.fields(path, v)

@@ -31,11 +31,12 @@ func TestRaces_Problems(t *testing.T) {
 }
 
 // interleave returns the suite of a method M in which the seam runs in the
-// scenarios reached names, of A and B.
-func interleave(r Races, reached ...string) func(*testing.T) {
+// scenarios reached names, of A and B, and counts the scenarios in ran.
+func interleave(r Races, ran *int, reached ...string) func(*testing.T) {
 	r.Methods = []string{"M"}
 	scenario := func(name string) Scenario {
 		return Scenario{Name: name, Run: func(t *testing.T, between func(), race func(first, second func())) {
+			*ran++
 			calls := 0
 			race(func() {
 				calls++
@@ -54,25 +55,54 @@ func interleave(r Races, reached ...string) func(*testing.T) {
 func TestRaces_InterleaveAcceptsWhatIsDeclared(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		why string
-		run func(*testing.T)
+		why     string
+		r       Races
+		reached []string
+		ran     int // scenarios
 	}{
-		{"AtomicNeverReached", interleave(Races{Atomic: []string{"M"}, Seam: true})},
-		{"ReachedInOneScenario", interleave(Races{Seam: true}, "B")},
-		{"AtomicWithoutASeamHasNoSubtest", interleave(Races{Atomic: []string{"M"}}, "A", "B")},
+		{"AtomicNeverReached", Races{Atomic: []string{"M"}, Seam: true}, nil, 2},
+		{"ReachedInOneScenario", Races{Seam: true}, []string{"B"}, 2},
+		{"AtomicWithoutASeamHasNoSubtest", Races{Atomic: []string{"M"}}, []string{"A", "B"}, 0},
 	} {
 		t.Run(tc.why, func(t *testing.T) {
 			t.Parallel()
-			tc.run(t)
+			ran := 0
+			interleave(tc.r, &ran, tc.reached...)(t)
+			if ran != tc.ran {
+				t.Fatalf("%d scenarios ran, want %d", ran, tc.ran)
+			}
 		})
+	}
+}
+
+func TestJudgeSeam(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		atomic bool
+		inside int
+		all    bool
+		want   string // the start of the problem
+	}{
+		{true, 0, true, ""},
+		{true, 1, true, "Atomic names it"},
+		{true, 1, false, "Atomic names it"},
+		{false, 0, true, "the seam never ran"},
+		{false, 0, false, ""}, // a -run pattern left out the scenario that reaches it
+		{false, 1, true, ""},
+		{false, 2, false, ""},
+	} {
+		got := judgeSeam(tc.atomic, tc.inside, tc.all)
+		if (got == "") != (tc.want == "") || !strings.HasPrefix(got, tc.want) {
+			t.Errorf("judgeSeam(%v, %d, %v) = %q, want %q", tc.atomic, tc.inside, tc.all, got, tc.want)
+		}
 	}
 }
 
 func TestRaces_InterleaveRefusesTheRest(t *testing.T) {
 	t.Parallel()
 	Run(t,
-		Mutant{Name: "SeamNeverRan", Fails: "InterleavedM", Suite: interleave(Races{Seam: true})},
-		Mutant{Name: "SeamInsideAtomic", Fails: "InterleavedM", Suite: interleave(Races{Atomic: []string{"M"}, Seam: true}, "A")},
+		Mutant{Name: "SeamNeverRan", Fails: "InterleavedM", Suite: interleave(Races{Seam: true}, new(int))},
+		Mutant{Name: "SeamInsideAtomic", Fails: "InterleavedM", Suite: interleave(Races{Atomic: []string{"M"}, Seam: true}, new(int), "A")},
 	)
 }
 

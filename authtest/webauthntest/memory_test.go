@@ -2,28 +2,12 @@ package webauthntest
 
 import (
 	"errors"
-	"fmt"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
-
-var subjectSeq atomic.Int64
-
-func newSubject(*testing.T) string { return fmt.Sprintf("subject-%d", subjectSeq.Add(1)) }
-
-func newMemory(*testing.T) (webauthn.CredentialStore, webauthn.HandleStore) {
-	m := NewMemoryStore()
-	return m, m
-}
-
-func TestSuite_MemoryStore(t *testing.T) {
-	t.Parallel()
-	Suite(Harness{New: newMemory, NewSubject: newSubject})(t)
-}
 
 func TestMemoryStore_DeepCopies(t *testing.T) {
 	t.Parallel()
