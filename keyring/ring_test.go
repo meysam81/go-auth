@@ -222,5 +222,10 @@ func TestRing_NilAndZeroRefuse(t *testing.T) {
 		if r.Verify("session.token", msg, d) || r.VerifyTag("session.token", "k1", msg, d.Tag()) {
 			t.Errorf("%s ring: verifies", name)
 		}
+		if got, err := r.Seal("totp.secret", []byte("owner"), msg); got != nil || err == nil {
+			t.Errorf("%s ring: Seal = %x, %v", name, got, err)
+		}
+		got, err := r.Open("totp.secret", []byte("owner"), unhex(t, sealedVector))
+		wantRefused(t, name+" ring: Open", got, err)
 	}
 }

@@ -81,13 +81,6 @@ func libraryPurposes() []keyring.Purpose {
 	}
 }
 
-func invalidPurposes() []keyring.Purpose {
-	return []keyring.Purpose{
-		"", keyring.Purpose(strings.Repeat("a", 65)), "A", "Session.token", "aB", "1a", ".a", "-a", "_a", "a/b", "a b", "a\n",
-		"a\x00", "a\x80", "\u00e9", "a:", "a`", "a{", "a,", "a@", "a[",
-	}
-}
-
 // malformedHeaders returns values whose header a parser must refuse whatever
 // body follows it.
 func malformedHeaders(body []byte) map[string][]byte {
@@ -375,7 +368,7 @@ func TestPurpose_InvalidRefused(t *testing.T) {
 
 	r := mustRing(t, key("k1", 0, keyring.Active))
 	msg := []byte("abc")
-	for _, p := range invalidPurposes() {
+	for _, p := range keyring.InvalidPurposes() {
 		if d, err := r.Digest(p, msg); d != nil || err == nil {
 			t.Errorf("Digest(%q) = %x, %v", p, d, err)
 		}
@@ -390,6 +383,11 @@ func TestPurpose_InvalidRefused(t *testing.T) {
 		if r.VerifyTag(p, "k1", msg, tag) {
 			t.Errorf("VerifyTag(%q) accepts", p)
 		}
+		if v, err := r.Seal(p, []byte("owner"), msg); v != nil || err == nil {
+			t.Errorf("Seal(%q) = %x, %v", p, v, err)
+		}
+		got, err := r.Open(p, []byte("owner"), unhex(t, sealedVector))
+		wantRefused(t, fmt.Sprintf("Open(%q)", p), got, err)
 	}
 }
 
