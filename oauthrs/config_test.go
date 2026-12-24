@@ -2,7 +2,13 @@ package oauthrs_test
 
 import (
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -140,6 +146,118 @@ func TestNewIntrospector_CredentialInClear(t *testing.T) {
 		}
 		if _, err := build(func(c *oauthrs.IntrospectorConfig) { c.Endpoint = endpoint }); err != nil {
 			t.Errorf("no credential to %s: %v, want accepted", endpoint, err)
+		}
+	}
+}
+
+// sent verifies one token with auth and returns the request's Authorization
+// header values and its body.
+func sent(t *testing.T, auth oauthrs.IntrospectionAuth) (authorization []string, body string) {
+	t.Helper()
+	endpoint, _ := hydra(t, func(w http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read: %v", err)
+		}
+		authorization, body = r.Header.Values("Authorization"), string(b)
+		respond(http.StatusOK, answer(nil))(w, r)
+	})
+	in := introspector(t, endpoint, func(c *oauthrs.IntrospectorConfig) { c.Auth = auth })
+	if _, err := in.Verify(t.Context(), "tok"); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	return authorization, body
+}
+
+// RFC 6749 section 2.3.1: the id and the secret are form-encoded before
+// base64, or a colon in the id moves the boundary between the two.
+func TestIntrospectionAuth_BasicFormEncoded(t *testing.T) {
+	t.Parallel()
+	secret := rand.Text()
+	got, body := sent(t, oauthrs.BasicIntrospectionAuth("client:1", "p:a%"+secret+" s"))
+	if want := "Basic " + base64.StdEncoding.EncodeToString([]byte("client%3A1:p%3Aa%25"+secret+"+s")); len(got) != 1 || got[0] != want || body != "token=tok" {
+		t.Fatalf("Authorization %q, body %q; want %q and only the token", got, body, want)
+	}
+}
+
+func TestIntrospectionAuth_BearerAndNone(t *testing.T) {
+	t.Parallel()
+	secret := rand.Text()
+	if got, body := sent(t, oauthrs.BearerIntrospectionAuth(secret)); len(got) != 1 || got[0] != "Bearer "+secret || body != "token=tok" {
+		t.Errorf("bearer: Authorization %q, body %q", got, body)
+	}
+	if got, body := sent(t, oauthrs.NoIntrospectionAuth()); len(got) != 0 || body != "token=tok" {
+		t.Errorf("none: Authorization %q, body %q; want no header", got, body)
+	}
+}
+
+// An empty credential authenticates as nobody, and CR or LF in one splits a
+// header (CWE-93). The refusal never quotes what it refused (CWE-532).
+func TestNewIntrospector_CredentialRefused(t *testing.T) {
+	t.Parallel()
+	secret := rand.Text()
+	tests := map[string]oauthrs.IntrospectionAuth{
+		"empty id":     oauthrs.BasicIntrospectionAuth("", secret),
+		"empty secret": oauthrs.BasicIntrospectionAuth(secret, ""),
+		"empty bearer": oauthrs.BearerIntrospectionAuth(""),
+	}
+	for name, br := range map[string]string{"CR": "\r", "LF": "\n", "CRLF": "\r\n"} {
+		tests[name+" in the id"] = oauthrs.BasicIntrospectionAuth(secret+br+"x", "s")
+		tests[name+" in the secret"] = oauthrs.BasicIntrospectionAuth("id", secret+br)
+		tests[name+" in the bearer"] = oauthrs.BearerIntrospectionAuth(br + secret)
+	}
+	for name, auth := range tests {
+		in, err := build(func(c *oauthrs.IntrospectorConfig) { c.Endpoint, c.Auth = "https://hydra.test/x", auth })
+		if in != nil || err == nil || strings.Contains(err.Error(), secret) {
+			t.Errorf("%s: NewIntrospector = %v, %v; want a refusal that does not quote the credential", name, in, err)
+		}
+	}
+}
+
+// CWE-532: no way of printing the credential, the config or the introspector
+// shows it. fmt does not call String under a numeric verb, nor for an
+// unexported field under any verb, so a string the struct held would print.
+func TestIntrospectionAuth_Redacted(t *testing.T) {
+	t.Parallel()
+	id, secret, bearer := rand.Text(), rand.Text(), rand.Text()
+	hidden := make([]string, 0, 10)
+	hidden = append(hidden, base64.StdEncoding.EncodeToString([]byte(id+":"+secret)))
+	for _, s := range []string{id, secret, bearer} {
+		hidden = append(hidden, s, hex.EncodeToString([]byte(s)), base64.StdEncoding.EncodeToString([]byte(s)))
+	}
+	for name, auth := range map[string]oauthrs.IntrospectionAuth{
+		"basic": oauthrs.BasicIntrospectionAuth(id, secret), "bearer": oauthrs.BearerIntrospectionAuth(bearer),
+	} {
+		cfg := validConfig("https://hydra.test/x")
+		cfg.Auth = auth
+		in, err := oauthrs.NewIntrospector(cfg)
+		if err != nil {
+			t.Fatalf("NewIntrospector: %v", err)
+		}
+		out := map[string]string{"String": auth.String(), "GoString": auth.GoString()}
+		for _, verb := range []string{"v", "+v", "#v", "s", "q", "x", "X", "d", "t", "o"} {
+			for kind, v := range map[string]any{"value": auth, "pointer": &auth, "config": cfg, "config pointer": &cfg, "introspector": in} {
+				out["%"+verb+" of the "+kind] = fmt.Sprintf("%"+verb, v)
+			}
+		}
+		js, err := json.Marshal(auth) //nolint:staticcheck // SA9005: that nothing is encoded is the point
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		out["JSON"] = string(js)
+		var log strings.Builder
+		slog.New(slog.NewTextHandler(&log, nil)).Info("x", "auth", auth, "config", cfg, "in", in)
+		slog.New(slog.NewJSONHandler(&log, nil)).Info("x", "auth", auth, "config", cfg, "in", in)
+		out["slog"] = log.String()
+		for how, s := range out {
+			for _, h := range hidden {
+				if strings.Contains(strings.ToLower(s), strings.ToLower(h)) {
+					t.Errorf("%s, %s shows %q: %s", name, how, h, s)
+				}
+			}
+		}
+		if out["%v of the value"] != "IntrospectionAuth(redacted)" || out["%#v of the value"] != "oauthrs.IntrospectionAuth(redacted)" {
+			t.Errorf("%s prints as %q and %q", name, out["%v of the value"], out["%#v of the value"])
 		}
 	}
 }

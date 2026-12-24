@@ -120,6 +120,9 @@ func (in *Introspector) introspect(ctx context.Context, token string) (Token, er
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
+	if h := in.auth.header(); h != "" {
+		req.Header.Set("Authorization", h)
+	}
 	resp, err := outbound.Do(in.client, req, maxIntrospectionBytes)
 	if err != nil {
 		return Token{}, fmt.Errorf("oauthrs: introspection: %w", err)

@@ -1,10 +1,12 @@
 package oauthrs
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/meysam81/go-auth/v2/internal/outbound"
@@ -75,7 +77,11 @@ type credential struct {
 }
 
 // IntrospectionAuth is how the package authenticates to the introspection
-// endpoint. The zero value is refused.
+// endpoint. The zero value is refused, and so are an empty id, secret or token
+// and one holding CR or LF.
+//
+// The credential is held in a function: fmt, encoding/json and log/slog reach
+// a code address and never the credential, under any verb.
 type IntrospectionAuth struct{ c func() credential }
 
 // NoIntrospectionAuth sends no credential. It declares that the endpoint is
@@ -99,11 +105,39 @@ func BearerIntrospectionAuth(token string) IntrospectionAuth {
 	return IntrospectionAuth{c: func() credential { return credential{scheme: authBearer, secret: token} }}
 }
 
+// String is redacted.
+func (a IntrospectionAuth) String() string { return "IntrospectionAuth(redacted)" }
+
+// GoString is redacted.
+func (a IntrospectionAuth) GoString() string { return "oauthrs." + a.String() }
+
+// check names what is wrong and never quotes a credential.
 func (a IntrospectionAuth) check() error {
 	if a.c == nil {
 		return errors.New("oauthrs: Auth is required: NoIntrospectionAuth, BasicIntrospectionAuth or BearerIntrospectionAuth")
 	}
+	c := a.c()
+	if (c.scheme == authBasic && c.id == "") || (c.scheme != authNone && c.secret == "") {
+		return errors.New("oauthrs: Auth: a credential is empty")
+	}
+	if strings.ContainsAny(c.id+c.secret, "\r\n") {
+		return errors.New("oauthrs: Auth: a credential holds CR or LF")
+	}
 	return nil
+}
+
+// header is the Authorization value, "" for none. It is computed for each
+// request and never stored, so it cannot be printed either.
+func (a IntrospectionAuth) header() string {
+	c := a.c()
+	switch c.scheme {
+	case authBasic:
+		return "Basic " + base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(c.id)+":"+url.QueryEscape(c.secret)))
+	case authBearer:
+		return "Bearer " + c.secret
+	default:
+		return ""
+	}
 }
 
 // TokenUseRule says what the token_use member of an answer must be. RFC 7662
