@@ -2,7 +2,9 @@ package amr_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"testing"
@@ -380,4 +382,239 @@ func TestInputs_ConcurrentReaders(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// kinds are the defined credential kinds.
+var kinds = []amr.InputKind{
+	amr.PasswordInput, amr.PasskeyInput, amr.TOTPInput,
+	amr.RecoveryInput, amr.FederatedInput, amr.OtherInput,
+}
+
+// noneHeld is a complete state of a subject without a credential.
+func noneHeld() amr.CredentialState {
+	return amr.CredentialState{
+		Epoch:     1,
+		Password:  amr.NoneHeld(),
+		Passkeys:  amr.NoneHeld(),
+		TOTP:      amr.NoneHeld(),
+		Recovery:  amr.NotOffered(),
+		Federated: amr.NotOffered(),
+		Other:     amr.NotOffered(),
+	}
+}
+
+// field is the field of s that answers kind k.
+func field(s *amr.CredentialState, k amr.InputKind) *amr.Inputs {
+	switch k {
+	case amr.PasswordInput:
+		return &s.Password
+	case amr.PasskeyInput:
+		return &s.Passkeys
+	case amr.TOTPInput:
+		return &s.TOTP
+	case amr.RecoveryInput:
+		return &s.Recovery
+	case amr.FederatedInput:
+		return &s.Federated
+	case amr.OtherInput:
+		return &s.Other
+	default:
+		panic(fmt.Sprintf("no field for kind %d", k))
+	}
+}
+
+// with returns s with the answer for kind k replaced.
+func with(s amr.CredentialState, k amr.InputKind, in amr.Inputs) amr.CredentialState {
+	*field(&s, k) = in
+	return s
+}
+
+// idOf is the id the full state holds under kind k.
+func idOf(k amr.InputKind) []byte { return fmt.Appendf(nil, "id-%d", k) }
+
+// allHeld is a complete state that holds idOf(k) under every kind k.
+func allHeld() amr.CredentialState {
+	s := noneHeld()
+	for _, k := range kinds {
+		s = with(s, k, amr.Held(idOf(k)))
+	}
+	return s
+}
+
+// A read that failed and left the zero value must not read as a subject with
+// no second factor (CWE-636, CWE-308).
+func TestCredentialState_ZeroValueRefuses(t *testing.T) {
+	t.Parallel()
+	var s amr.CredentialState
+	if s.Complete() {
+		t.Error("the zero state is complete")
+	}
+	if got := s.Floor(); got != amr.Unmeetable {
+		t.Errorf("Floor = %d, want Unmeetable", got)
+	}
+	for _, k := range kinds {
+		wantUnanswered(t, fmt.Sprintf("Of(%d)", k), s.Of(k))
+	}
+}
+
+// A reader that forgot one kind is refused, whatever else it answered
+// (CWE-636).
+func TestCredentialState_EachKindRequired(t *testing.T) {
+	t.Parallel()
+	for name, full := range map[string]amr.CredentialState{"none held": noneHeld(), "all held": allHeld()} {
+		if !full.Complete() {
+			t.Fatalf("%s: a fully answered state is not complete", name)
+		}
+		for _, k := range kinds {
+			for fault, in := range map[string]amr.Inputs{"zero value": {}, "empty id": amr.Held(nil)} {
+				s := with(full, k, in)
+				if s.Complete() {
+					t.Errorf("%s, kind %d %s: complete", name, k, fault)
+				}
+				if got := s.Floor(); got != amr.Unmeetable {
+					t.Errorf("%s, kind %d %s: Floor = %d, want Unmeetable", name, k, fault, got)
+				}
+			}
+		}
+	}
+}
+
+// An epoch nobody read is an unanswered question, not the first one (CWE-636).
+func TestCredentialState_ZeroEpochIsIncomplete(t *testing.T) {
+	t.Parallel()
+	for name, s := range map[string]amr.CredentialState{"none held": noneHeld(), "all held": allHeld()} {
+		s.Epoch = 0
+		if s.Complete() {
+			t.Errorf("%s: complete with an epoch of zero", name)
+		}
+		if got := s.Floor(); got != amr.Unmeetable {
+			t.Errorf("%s: Floor = %d, want Unmeetable", name, got)
+		}
+		for _, epoch := range []uint64{1, math.MaxUint64} {
+			s.Epoch = epoch
+			if !s.Complete() || s.Floor() == amr.Unmeetable {
+				t.Errorf("%s: epoch %d is refused", name, epoch)
+			}
+		}
+	}
+}
+
+func TestCredentialState_OfMapsEachKind(t *testing.T) {
+	t.Parallel()
+	s := allHeld()
+	for _, k := range kinds {
+		for _, other := range kinds {
+			if got := s.Of(k).Contains(idOf(other)); got != (k == other) {
+				t.Errorf("Of(%d) contains the id of kind %d: %v", k, other, got)
+			}
+		}
+	}
+	wantUnanswered(t, "Of(NoInput)", s.Of(amr.NoInput))
+	for k := 7; k <= math.MaxUint8; k++ {
+		wantUnanswered(t, fmt.Sprintf("Of(%d)", k), s.Of(amr.InputKind(k)))
+	}
+}
+
+// Every combination of held kinds: a TOTP secret or a passkey demands a second
+// factor (CWE-308), and nothing else does.
+func TestFloor(t *testing.T) {
+	t.Parallel()
+	for mask := range 1 << len(kinds) {
+		s := noneHeld()
+		want := amr.AnyFactor
+		var holds []amr.InputKind
+		for i, k := range kinds {
+			if mask&(1<<i) == 0 {
+				continue
+			}
+			s = with(s, k, amr.Held(idOf(k)))
+			holds = append(holds, k)
+			if k == amr.TOTPInput || k == amr.PasskeyInput {
+				want = amr.MultiFactor
+			}
+		}
+		if got := s.Floor(); got != want {
+			t.Errorf("holding %v: Floor = %d, want %d", holds, got, want)
+		}
+	}
+}
+
+// A clone mark must not reduce sign-in to a password (CWE-308).
+func TestFloor_SuspendedFactorStillRaises(t *testing.T) {
+	t.Parallel()
+	for _, k := range []amr.InputKind{amr.PasskeyInput, amr.TOTPInput} {
+		s := with(noneHeld(), k, amr.NoneHeld().Suspend(idOf(k)))
+		if got := s.Floor(); got != amr.MultiFactor {
+			t.Errorf("kind %d suspended: Floor = %d, want MultiFactor", k, got)
+		}
+		s.Password = amr.Held(amr.PasswordVersion(1))
+		if got := s.Floor(); got != amr.MultiFactor {
+			t.Errorf("kind %d suspended beside a password: Floor = %d, want MultiFactor", k, got)
+		}
+		if amr.Standard().Satisfies([]amr.Method{amr.PWD}, s.Floor()) {
+			t.Errorf("kind %d suspended: a password alone meets the floor", k)
+		}
+	}
+}
+
+// Taking the higher of the floor and another requirement keeps the refusal of
+// an incomplete state (CWE-636).
+func TestFloor_IncompleteStateNotAbsorbedByMax(t *testing.T) {
+	t.Parallel()
+	incomplete := map[string]amr.CredentialState{}
+	for _, k := range kinds {
+		incomplete[fmt.Sprintf("kind %d unanswered", k)] = with(allHeld(), k, amr.Inputs{})
+	}
+	noEpoch := allHeld()
+	noEpoch.Epoch = 0
+	incomplete["epoch zero"] = noEpoch
+
+	reqs := []amr.Requirement{
+		amr.NoRequirement, amr.AnyFactor, amr.MultiFactor, amr.PhishingResistant, amr.Unmeetable,
+	}
+	all := []amr.Method{"pwd", "otp", "hwk", "swk", "fed", "mfa", "rc", "xyz"}
+	for name, s := range incomplete {
+		for _, r := range reqs {
+			demanded := max(s.Floor(), r)
+			subsets(all, func(set []amr.Method, _ map[amr.Method]bool) {
+				if app.Satisfies(set, demanded) {
+					t.Errorf("%s: %v meets max(floor, %d)", name, set, r)
+				}
+			})
+		}
+	}
+}
+
+// The encoding is persisted in fingerprints and proofs.
+func TestPasswordVersion_Golden(t *testing.T) {
+	t.Parallel()
+	for v, want := range map[uint64][]byte{
+		0:                  {0, 0, 0, 0, 0, 0, 0, 0},
+		1:                  {0, 0, 0, 0, 0, 0, 0, 1},
+		0x0102030405060708: {1, 2, 3, 4, 5, 6, 7, 8},
+		math.MaxUint64:     {255, 255, 255, 255, 255, 255, 255, 255},
+	} {
+		if got := amr.PasswordVersion(v); !bytes.Equal(got, want) {
+			t.Errorf("PasswordVersion(%d) = %v, want %v", v, got, want)
+		}
+	}
+}
+
+func TestPasswordVersion_RoundTripAndOrder(t *testing.T) {
+	t.Parallel()
+	values := []uint64{0, 1, math.MaxUint64 - 1, math.MaxUint64}
+	for bit := 1; bit < 64; bit++ {
+		values = append(values, 1<<bit-1, 1<<bit, 1<<bit+1)
+	}
+	slices.Sort(values)
+	values = slices.Compact(values)
+	for i, v := range values {
+		b := amr.PasswordVersion(v)
+		if len(b) != 8 || binary.BigEndian.Uint64(b) != v {
+			t.Errorf("PasswordVersion(%d) = %v does not decode to it", v, b)
+		}
+		if i > 0 && bytes.Compare(amr.PasswordVersion(values[i-1]), b) >= 0 {
+			t.Errorf("PasswordVersion(%d) does not sort after PasswordVersion(%d)", v, values[i-1])
+		}
+	}
 }

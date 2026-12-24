@@ -2,6 +2,7 @@ package amr
 
 import (
 	"bytes"
+	"encoding/binary"
 	"slices"
 )
 
@@ -105,3 +106,80 @@ func (in Inputs) IDs() [][]byte {
 	}
 	return ids
 }
+
+// CredentialState is everything that can sign a subject in, at one instant. The
+// application answers it; the package comment states the contract. The zero
+// value is incomplete and refuses.
+type CredentialState struct {
+	// Epoch is required. It rises by one with every credential change and never
+	// falls. Zero is unanswered.
+	Epoch     uint64
+	Password  Inputs
+	Passkeys  Inputs
+	TOTP      Inputs
+	Recovery  Inputs
+	Federated Inputs
+	Other     Inputs
+}
+
+// Complete reports whether every kind is answered and Epoch is not zero.
+func (s CredentialState) Complete() bool {
+	return s.Epoch != 0 &&
+		s.Password.Answered() &&
+		s.Passkeys.Answered() &&
+		s.TOTP.Answered() &&
+		s.Recovery.Answered() &&
+		s.Federated.Answered() &&
+		s.Other.Answered()
+}
+
+// Of returns the answer for kind k. NoInput and undefined kinds are unanswered.
+func (s CredentialState) Of(k InputKind) Inputs {
+	switch k {
+	case PasswordInput:
+		return s.Password
+	case PasskeyInput:
+		return s.Passkeys
+	case TOTPInput:
+		return s.TOTP
+	case RecoveryInput:
+		return s.Recovery
+	case FederatedInput:
+		return s.Federated
+	case OtherInput:
+		return s.Other
+	default:
+		return Inputs{}
+	}
+}
+
+// Floor is the least a sign-in of this subject must reach: Unmeetable while the
+// state is incomplete, MultiFactor when a TOTP secret or a passkey is held,
+// suspended or not, and AnyFactor otherwise. Recovery codes, a federated link
+// and an OtherInput credential do not raise it; an application that treats its
+// own credential as a second factor raises the requirement itself.
+func (s CredentialState) Floor() Requirement {
+	switch {
+	case !s.Complete():
+		return Unmeetable
+	case s.TOTP.Any() || s.Passkeys.Any():
+		return MultiFactor
+	default:
+		return AnyFactor
+	}
+}
+
+// PasswordVersion is the proof and input id of a password: its version v as 8
+// big-endian bytes. The encoding is persisted and never changes. The version
+// rises on every set, change, reset, invalidation and removal of the password,
+// never on a rehash, and never restarts.
+func PasswordVersion(v uint64) []byte {
+	return binary.BigEndian.AppendUint64(nil, v)
+}
+
+// Fingerprint is a keyed digest of a subject and its credential state. It is
+// opaque outside the session package, which computes and verifies it. The empty
+// value matches nothing. Never compare two with ==: a fingerprint names its
+// key, so two of the same state differ after a key change, and two empty ones
+// would be equal.
+type Fingerprint string
