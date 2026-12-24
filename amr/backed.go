@@ -43,8 +43,9 @@ func (p Policy) Backed(methods []Method, proofs []Proof, state CredentialState) 
 			mfa = true
 			continue
 		}
-		f, ok := p.Factors[m]
-		if !ok || !proved[f.Input] {
+		// A method the policy does not know has the zero Factor, whose Input is
+		// NoInput: no proof names that kind.
+		if !proved[p.Factors[m].Input] {
 			return false
 		}
 		method = true
