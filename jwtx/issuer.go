@@ -29,8 +29,8 @@ type Issuer[T any] struct{ settings settings }
 //
 // It returns an error for a missing or out-of-bounds field, for ring keys made
 // for another family, and for a T that is not a struct, has a field named like a
-// reserved claim in any letter case, or has one with the json option "embed" and
-// no name, which versions of Go write differently.
+// reserved claim in any letter case, or has a json tag that versions of Go could
+// read differently.
 func NewIssuer[T any](cfg Config) (*Issuer[T], error) {
 	s, err := newSettings(cfg, reflect.TypeFor[T]())
 	if err != nil {

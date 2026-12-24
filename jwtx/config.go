@@ -1,14 +1,15 @@
 package jwtx
 
 import (
+	"cmp"
+	"encoding"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -87,20 +88,27 @@ func reserved(name string) bool {
 }
 
 // checkCustom refuses a type that is not a struct, has a field encoding/json
-// would read from, or write to, a reserved claim, or has one that versions of Go
-// write in different places.
+// would read from, or write to, a reserved claim, or has a json tag that
+// versions of Go read differently.
 func checkCustom(t reflect.Type) error {
 	if t.Kind() != reflect.Struct {
 		return fmt.Errorf("jwtx: the custom claims are a struct, not %v", t)
 	}
-	return checkFields(t, map[reflect.Type]bool{})
+	return checkFields(t, true, map[visit]bool{})
 }
 
-func checkFields(t reflect.Type, seen map[reflect.Type]bool) error {
-	if seen[t] {
+// visit is a type that was looked at, as the claims or as the type of a value
+// in one. Only the names of claims can be reserved.
+type visit struct {
+	reflect.Type
+	claims bool
+}
+
+func checkFields(t reflect.Type, claims bool, seen map[visit]bool) error {
+	if seen[visit{t, claims}] {
 		return nil
 	}
-	seen[t] = true
+	seen[visit{t, claims}] = true
 	for i := range t.NumField() {
 		f := t.Field(i)
 		tag := f.Tag.Get("json")
@@ -109,25 +117,55 @@ func checkFields(t reflect.Type, seen map[reflect.Type]bool) error {
 			continue
 		}
 		name, options, _ := strings.Cut(tag, ",")
-		if inner == nil && !validName(name) && embeds(options) {
-			return fmt.Errorf("jwtx: the field %s of %v has the option \"embed\" and no name, which versions of Go write differently", f.Name, t)
+		if !plainName(name) || !plainOptions(options) {
+			return fmt.Errorf("jwtx: the json tag %q of the field %s of %v is not a name of letters, digits, '_', '-' and '.' with the options omitempty, omitzero and string", tag, f.Name, t)
 		}
-		if inner != nil && !validName(name) {
-			if err := checkFields(inner, seen); err != nil {
+		if inner != nil && name == "" {
+			if err := checkFields(inner, claims, seen); err != nil {
 				return err
 			}
-			// A name that some version of Go cuts from a malformed tag is
-			// checked below.
-			if name == "" {
-				continue
-			}
+			continue
 		}
 		// An embedded struct with a name is written under it, exported or not.
-		if slices.ContainsFunc(names(&f, name), reserved) {
+		if claims && reserved(cmp.Or(name, f.Name)) {
 			return fmt.Errorf("jwtx: the field %s of %v is named like a reserved claim", f.Name, t)
+		}
+		if err := checkValue(f.Type, seen); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// checkValue checks the tags of every struct in the value of a claim. What an
+// interface holds is not known here.
+func checkValue(t reflect.Type, seen map[visit]bool) error {
+	if ownJSON(t) {
+		return nil
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		return checkFields(t, false, seen)
+	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+		if seen[visit{t, false}] {
+			return nil
+		}
+		seen[visit{t, false}] = true
+		return checkValue(t.Elem(), seen)
+	default:
+		return nil
+	}
+}
+
+// ownJSON reports whether t both writes and reads its own JSON, so that
+// encoding/json never reads a tag in it.
+func ownJSON(t reflect.Type) bool {
+	p := reflect.PointerTo(t)
+	writes := t.Implements(reflect.TypeFor[json.Marshaler]()) || t.Implements(reflect.TypeFor[encoding.TextMarshaler]())
+	reads := slices.ContainsFunc([]reflect.Type{t, p}, func(r reflect.Type) bool {
+		return r.Implements(reflect.TypeFor[json.Unmarshaler]()) || r.Implements(reflect.TypeFor[encoding.TextUnmarshaler]())
+	})
+	return writes && reads
 }
 
 // embedded returns the struct that Go embeds in the field, nil for any other
@@ -143,72 +181,26 @@ func embedded(f *reflect.StructField) reflect.Type {
 	return t
 }
 
-// embeds reports whether the options of a json tag hold "embed" as encoding/json
-// of Go 1.27 reads them: an option ends at the first character that no
-// identifier holds, not at a comma, and what is left up to the next comma is
-// skipped. Only the quoted value of "format" may hold a comma, and an option may
-// follow it without one. Earlier versions of Go do not know the option, and
-// write such a field under its own name.
-func embeds(options string) bool {
-	for options != "" {
-		rest := strings.TrimLeftFunc(options, inIdentifier)
-		option := options[:len(options)-len(rest)]
-		if option == "embed" {
-			return true
-		}
-		if option == "format" {
-			if after, ok := skipQuoted(rest); ok {
-				options = after
-				continue
-			}
-		}
-		_, options, _ = strings.Cut(rest, ",")
-	}
-	return false
-}
-
-// requote turns the inside of a single-quoted string into that of a Go one.
-var requote = strings.NewReplacer(`\\`, `\\`, `\'`, `'`, `\"`, `\"`, `"`, `\"`)
-
-// skipQuoted returns what follows the value :'...', and false when s does not
-// start with one that is closed, not empty and a valid Go string.
-func skipQuoted(s string) (string, bool) {
-	s, ok := strings.CutPrefix(s, ":'")
-	if !ok {
-		return "", false
-	}
-	escaped := false
-	for i, r := range s {
-		switch {
-		case escaped:
-			escaped = false
-		case r == '\\':
-			escaped = true
-		case r == '\'':
-			value, err := strconv.Unquote(`"` + requote.Replace(s[:i]) + `"`)
-			return s[i+1:], err == nil && value != ""
-		}
-	}
-	return "", false
-}
-
-func inIdentifier(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r) }
-
-// names is every name encoding/json may give a field whose tag says name. What
-// it does with a malformed one depends on the version of Go: it takes the name
-// of the field, or the letters, digits and underscores the tag starts with.
-func names(f *reflect.StructField, name string) []string {
-	if validName(name) {
-		return []string{name}
-	}
-	rest := strings.TrimLeftFunc(name, inIdentifier)
-	return []string{f.Name, name[:len(name)-len(rest)]}
-}
-
-// validName reports whether every version of encoding/json takes the name in a
-// struct tag as it is.
-func validName(name string) bool {
-	return name != "" && !strings.ContainsFunc(name, func(r rune) bool {
-		return !strings.ContainsRune("!#$%&()*+-./:;<=>?@[]^_{|}~ ", r) && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+// plainName reports whether every version of encoding/json takes the name in a
+// json tag as it is. An empty one is the name of the field.
+func plainName(name string) bool {
+	return !strings.ContainsFunc(name, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' && r != '-' && r != '.'
 	})
+}
+
+// plainOptions reports whether every version of encoding/json reads the options
+// of a json tag alike. Go 1.27 knows more of them, "embed" among them, which
+// writes the members of a field into the payload, and ends one at the first
+// character that no identifier holds, where earlier versions end it at a comma.
+func plainOptions(options string) bool {
+	if options == "" {
+		return true
+	}
+	for option := range strings.SplitSeq(options, ",") {
+		if option != "omitempty" && option != "omitzero" && option != "string" {
+			return false
+		}
+	}
+	return true
 }

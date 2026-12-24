@@ -1086,12 +1086,14 @@ var ErrInvalidToken = errors.New("jwtx: invalid token") // every refusal alike
 
 Constructors refuse a missing field or bound, a `RingKeys` set of another
 family, a `T` that is not a struct or names a reserved claim in any letter case
-(`iss aud sub jti sid iat exp nbf auth_time amr gav`), a field of `T` with the
-`json` option `embed` and no name (Go 1.27 writes its members into the payload,
-Go 1.26 writes it under the field's name), and key sets that are empty, repeat an
-id, hold two active keys or a wrong key type, RSA under 2048 bits or with a
-modulus or exponent `crypto/rsa` verifies nothing under, a non-P-256 or off-curve
-ECDSA key, an Ed25519 key that is short or of small order (anyone can sign under
+(`iss aud sub jti sid iat exp nbf auth_time amr gav`), a `json` tag
+anywhere in `T` that versions of Go could read differently (a name is ASCII
+letters, digits, `_`, `-` and `.`, or none; the options are `omitempty`,
+`omitzero` and `string`; so `embed`, with which Go 1.27 writes the members of a
+field into the payload and Go 1.26 does not, is refused), and key sets that are
+empty, repeat an id, hold two active keys or a wrong key type, RSA under 2048 bits
+or with a modulus or exponent `crypto/rsa` verifies nothing under, a non-P-256 or
+off-curve ECDSA key, an Ed25519 key that is short or of small order (anyone can sign under
 one, and zeroed bytes are one) or a mismatched signer, and a nil or zero issuer or
 verifier errors. An Ed25519 key that is no point of the curve is accepted, and
 nothing verifies under it. `Issue` mints an empty `ID`, sets `IssuedAt`, defaults

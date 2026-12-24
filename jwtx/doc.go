@@ -31,10 +31,13 @@
 // whole payload. Issue also reads T back and refuses one that encoding/json
 // writes and cannot read, such as an embedded pointer to an unexported struct.
 //
-// A field whose json tag has the option "embed" and no name is refused, whatever
-// its type: Go 1.27 writes its members into the payload, and earlier versions
-// write the field under its own name. Embed the struct in Go instead, which every
-// version writes alike.
+// Every json tag in T, also in the types its fields hold, has a plain name (ASCII
+// letters, digits, '_', '-' and '.', or none) and only the options omitempty,
+// omitzero and string. Any other is refused, because versions of Go read it
+// differently: with "embed", Go 1.27 writes the members of a field into the
+// payload, and earlier versions write the field under its own name. Embed the
+// struct in Go instead, which every version writes alike. A type that writes and
+// reads its own JSON may have any tag, since nothing reads it.
 //
 // # Format
 //

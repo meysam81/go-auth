@@ -265,9 +265,7 @@ func TestCustom_ReservedFieldRefused(t *testing.T) {
 	constructs[struct {
 		X string `json:"Auth_Time"`
 	}](t, "Auth_Time", cfg, want)
-	constructs[struct {
-		X string "json:\"i\u017fs\""
-	}](t, "long s, folded", cfg, want)
+	constructs[struct{ Iſs string }](t, "long s, folded", cfg, want)
 	constructs[struct {
 		X string `json:"sub,omitempty"`
 	}](t, "with an option", cfg, want)
@@ -277,9 +275,6 @@ func TestCustom_ReservedFieldRefused(t *testing.T) {
 	constructs[struct {
 		Jti string `json:",omitempty"`
 	}](t, "field Jti, no name", cfg, want)
-	constructs[struct {
-		Sub string "json:\"\u20ac\""
-	}](t, "field Sub, a name encoding/json ignores", cfg, want)
 	constructs[struct{ First, Sub string }](t, "a later field", cfg, want)
 
 	constructs[struct{ Named }](t, "embedded", cfg, want)
@@ -290,31 +285,6 @@ func TestCustom_ReservedFieldRefused(t *testing.T) {
 	constructs[struct {
 		Named `json:"sub"`
 	}](t, "embedded under a name", cfg, want)
-	constructs[struct {
-		Named "json:\"\u20ac\""
-	}](t, "embedded under a name encoding/json ignores", cfg, want)
-	constructs[struct {
-		X string `json:"sub'x"` //nolint:staticcheck // SA5008: malformed on purpose
-	}](t, "sub before a quote", cfg, want)
-	constructs[struct {
-		X string `json:"sub\\x"` //nolint:staticcheck // SA5008: malformed on purpose
-	}](t, "sub before a backslash", cfg, want)
-	constructs[struct {
-		Sub string `json:"a\\b"` //nolint:staticcheck // SA5008: malformed on purpose
-	}](t, "field Sub, a name with a backslash", cfg, want)
-	// From Go 1.27 the name of a malformed tag is what it starts with.
-	constructs[struct {
-		X string `json:"sub.x'"` //nolint:staticcheck // SA5008: malformed on purpose
-	}](t, "sub before a dot", cfg, want)
-	constructs[struct {
-		X string "json:\"iss x`\"" //nolint:staticcheck // SA5008: malformed on purpose
-	}](t, "iss before a space", cfg, want)
-	constructs[struct {
-		X string `json:"jti-\\"` //nolint:staticcheck // SA5008: malformed on purpose
-	}](t, "jti before a hyphen", cfg, want)
-	constructs[struct {
-		X string `json:"auth_time/'"` //nolint:staticcheck // SA5008: malformed on purpose
-	}](t, "auth_time before a slash", cfg, want)
 }
 
 // An embedded struct with a tag name is written under that name, also when its
@@ -334,12 +304,6 @@ func TestCustom_ReservedEmbeddedTagRefused(t *testing.T) {
 	constructs[struct {
 		*tagged `json:"sub"`
 	}](t, "unexported pointer", cfg, want)
-	constructs[struct {
-		Harmless `json:"sub'x"` //nolint:staticcheck // SA5008: malformed on purpose
-	}](t, "exported, sub before a quote", cfg, want)
-	constructs[struct {
-		tagged `json:"sub\\"` //nolint:staticcheck // SA5008: malformed on purpose
-	}](t, "unexported, sub before a backslash", cfg, want)
 }
 
 func TestCustom_HarmlessFieldAccepted(t *testing.T) {
@@ -356,12 +320,6 @@ func TestCustom_HarmlessFieldAccepted(t *testing.T) {
 		X string `json:"-,"` //nolint:staticcheck // SA5008: the name "-" is meant
 	}](t, "named -", cfg, "")
 	constructs[struct {
-		X string `json:"x\\sub"` //nolint:staticcheck // SA5008: malformed on purpose
-	}](t, "sub after a backslash", cfg, "")
-	constructs[struct {
-		X string `json:"subs.x'"` //nolint:staticcheck // SA5008: malformed on purpose
-	}](t, "subs before a dot", cfg, "")
-	constructs[struct {
 		tagged `json:"who"`
 	}](t, "embedded unexported under a name", cfg, "")
 	constructs[struct {
@@ -375,7 +333,7 @@ func TestCustom_HarmlessFieldAccepted(t *testing.T) {
 	constructs[struct{ Subject, Subs, Authtime, ID, Session string }](t, "near names", cfg, "")
 	constructs[struct {
 		X string `json:"subs"`
-		Y string `json:"iss!"`
+		Y string `json:"iss.x-y_1"`
 	}](t, "longer names", cfg, "")
 	constructs[struct{ tagged }](t, "embedded, harmless", cfg, "")
 	// An embedded struct with no tag name is not written under its type's name.
