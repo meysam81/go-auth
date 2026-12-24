@@ -54,6 +54,7 @@ func brokenConsumes() []broken {
 		{name: "ConsumeWritesStaleSubjectUndeclared", fails: "ConcurrentConsumeAndReplace", undeclared: true, other: "Replace", consume: consumeInSteps(true, letInFor("Replace"), writeStale)},
 
 		// Which records match.
+		{name: "ConsumeOtherPurposeMarksAndHides", fails: "OtherPurposeLeavesTokenUsable", consume: marksRefused(func(r *token.Record, now time.Time) bool { return r.ExpiresAt.After(now) })},
 		{name: "ConsumeIgnoresPurpose", fails: "OtherPurposeLeavesTokenUsable", consume: consumeWhere(func(r *token.Record, _ token.Purpose, now time.Time) bool { return isLive(r, r.Purpose, now) })},
 		{name: "ConsumeMatchesPurposePrefix", fails: "OtherPurposeLeavesTokenUsable", consume: consumeWhere(func(r *token.Record, p token.Purpose, now time.Time) bool {
 			return overlaps(string(r.Purpose), string(p)) && isLive(r, r.Purpose, now)
@@ -145,6 +146,19 @@ func marksRefused(why func(r *token.Record, now time.Time) bool) readFunc {
 // What a record keeps, and how digests and instants compare.
 func brokenRecords() []broken {
 	dropBinding := onRecord(func(r token.Record, _ time.Time) token.Record { r.Binding = nil; return r })
+	zoneBehind := onNow(func(now time.Time) time.Time {
+		if _, offset := now.Zone(); offset < 0 {
+			return wallClock(now)
+		}
+		return now
+	})
+	zoneAhead := onNow(func(now time.Time) time.Time {
+		if _, offset := now.Zone(); offset > 0 {
+			return wallClock(now)
+		}
+		return now
+	})
+	const instants = "InstantsDecideNotTheWallClock"
 	usedAt := onNow(func(now time.Time) time.Time { return now })
 	usedAt.consume = consumeThen(func(_ *brokenStore, _ []keyring.Digest, _ time.Time, r token.Record, err error) (token.Record, error) {
 		r.UsedAt = time.Now()
@@ -155,6 +169,8 @@ func brokenRecords() []broken {
 		named("BindingDropped", "RoundTripsEveryField", dropBinding),
 		{name: "ReplaceDropsBinding", fails: "RoundTripsEveryField", replace: dropBinding.replace},
 		{name: "ImportDropsBinding", fails: "RoundTripsEveryField", imports: dropBinding.imports},
+		{name: "ConsumeDropsBinding", fails: "RoundTripsEveryField", consume: dropBindingOf((*brokenStore).rightConsume)},
+		{name: "FindDropsBinding", fails: "RoundTripsEveryField", find: dropBindingOf((*brokenStore).rightFind)},
 		named("InstantsDropZone", "RoundTripsEveryField", onRecord(func(r token.Record, _ time.Time) token.Record {
 			r.IssuedAt, r.ExpiresAt = wallClock(r.IssuedAt), wallClock(r.ExpiresAt)
 			return r
@@ -188,20 +204,16 @@ func brokenRecords() []broken {
 			return whole
 		})),
 
-		named("StoreClock", "InstantsDecideNotTheWallClock", onNow(func(time.Time) time.Time { return time.Now() })),
-		named("UsedAtByStoreClock", "InstantsDecideNotTheWallClock", usedAt),
-		named("NowDropsZoneBehindUTC", "InstantsDecideNotTheWallClock", onNow(func(now time.Time) time.Time {
-			if _, offset := now.Zone(); offset < 0 {
-				return wallClock(now)
-			}
-			return now
-		})),
-		named("NowDropsZoneAheadOfUTC", "InstantsDecideNotTheWallClock", onNow(func(now time.Time) time.Time {
-			if _, offset := now.Zone(); offset > 0 {
-				return wallClock(now)
-			}
-			return now
-		})),
+		named("StoreClock", instants, onNow(func(time.Time) time.Time { return time.Now() })),
+		named("UsedAtByStoreClock", instants, usedAt),
+		named("NowDropsZoneBehindUTC", instants, zoneBehind),
+		named("NowDropsZoneAheadOfUTC", instants, zoneAhead),
+		{name: "ConsumeDropsZoneBehindUTC", fails: instants, consume: zoneBehind.consume},
+		{name: "ConsumeDropsZoneAheadOfUTC", fails: instants, consume: zoneAhead.consume},
+		{name: "FindDropsZoneBehindUTC", fails: instants, find: zoneBehind.find},
+		{name: "FindDropsZoneAheadOfUTC", fails: instants, find: zoneAhead.find},
+		{name: "InvalidateDropsZoneBehindUTC", fails: instants, invalidate: zoneBehind.invalidate},
+		{name: "InvalidateDropsZoneAheadOfUTC", fails: instants, invalidate: zoneAhead.invalidate},
 	}
 }
 
@@ -212,6 +224,8 @@ func brokenInserts() []broken {
 		{name: "InsertUniquePerSubject", fails: "InsertHeldDigest_ErrDuplicate", insert: insertUnless(func(held, r *token.Record) bool { return held.Subject == r.Subject })},
 		{name: "InsertUniquePerPurpose", fails: "InsertHeldDigest_ErrDuplicate", insert: insertUnless(func(held, r *token.Record) bool { return held.Purpose == r.Purpose })},
 		{name: "InsertUniqueAmongUnused", fails: "InsertHeldDigest_ErrDuplicate", insert: insertUnless(func(held, _ *token.Record) bool { return held.UsedAt.IsZero() })},
+		{name: "InsertRefusedOverwrites", fails: "InsertHeldDigest_ErrDuplicate", insert: thenOnDuplicate((*brokenStore).rightInsert, func(s *brokenStore, r token.Record) { s.records[string(r.Digest)] = clone(r) })},
+		{name: "InsertRefusedClearsMark", fails: "InsertHeldDigest_ErrDuplicate", insert: thenOnDuplicate((*brokenStore).rightInsert, clearMark)},
 		{name: "InsertReadThenWrite", fails: "InterleavedInsert/OneWinner", seam: "Insert", insert: insertInSteps},
 		{name: "InsertRacesUndeclared", fails: "ConcurrentInsert_OneWinner", undeclared: true, insert: insertInSteps},
 	}
@@ -229,6 +243,31 @@ func brokenReplaces() []broken {
 				s.do(func() { s.spend(r.Purpose, r.Subject, now) })
 			}
 			return err
+		}},
+		{name: "ReplaceRefusedClearsMark", fails: "ReplaceHeldDigest_ChangesNothing", replace: thenOnDuplicate((*brokenStore).rightReplace, clearMark)},
+		{name: "ReplaceEndsTheNewToo", fails: "ReplaceLeavesOnlyTheNew", replace: func(s *brokenStore, r token.Record, now time.Time) error {
+			err := s.rightReplace(r, now)
+			if err == nil {
+				s.do(func() { s.spend(r.Purpose, r.Subject, now) })
+			}
+			return err
+		}},
+		{name: "ReplaceEndsOneOlder", fails: "ReplaceLeavesOnlyTheNew", replace: func(s *brokenStore, r token.Record, now time.Time) error {
+			if err := refuse("replace", r.Subject, now); err != nil {
+				return err
+			}
+			return s.doErr(func() error {
+				if s.held(r.Digest) {
+					return store.ErrDuplicate
+				}
+				marked := false
+				s.spendWhere(now, func(held *token.Record) bool {
+					first := !marked && of(r.Purpose, r.Subject)(held)
+					marked = marked || first
+					return first
+				}, never)
+				return s.add(r)
+			})
 		}},
 		{name: "ReplaceReadsThenWrites", fails: "InterleavedReplace/OneLeft", seam: "Replace", replace: replaceReadsThenWrites},
 		{name: "ReplaceSameDigestTwice", fails: "InterleavedReplace/SameDigest", seam: "Replace", replace: replaceSameDigestTwice},
@@ -258,6 +297,12 @@ func brokenInvalidates() []broken {
 			return ofSubject(r, p, subject, now) && r.UsedAt.IsZero() && !r.ExpiresAt.Before(now)
 		})},
 		{name: "InvalidateLeavesExpired", fails: "InvalidateCountsLiveOnly", invalidate: invalidateWhere(liveOf, liveOf)},
+		{name: "InvalidateLeavesExpiringNow", fails: "InvalidateCountsLiveOnly", invalidate: invalidateWhere(func(r *token.Record, p token.Purpose, subject string, now time.Time) bool {
+			return ofSubject(r, p, subject, now) && !r.ExpiresAt.Equal(now)
+		}, liveOf)},
+		{name: "InvalidateLeavesLongExpired", fails: "InvalidateCountsLiveOnly", invalidate: invalidateWhere(func(r *token.Record, p token.Purpose, subject string, now time.Time) bool {
+			return ofSubject(r, p, subject, now) && !r.ExpiresAt.Before(now)
+		}, liveOf)},
 		{name: "InvalidateIgnoresSubject", fails: "InvalidateKeepsOthers", invalidate: invalidateWhere(func(r *token.Record, p token.Purpose, _ string, _ time.Time) bool { return r.Purpose == p }, liveOf)},
 		{name: "InvalidateIgnoresPurpose", fails: "InvalidateKeepsOthers", invalidate: invalidateWhere(func(r *token.Record, _ token.Purpose, subject string, _ time.Time) bool { return r.Subject == subject }, liveOf)},
 		{name: "InvalidateMarksEverything", fails: "InvalidateKeepsOthers", invalidate: invalidateWhere(anything, liveOf)},
@@ -313,6 +358,30 @@ func brokenRefusals() []broken {
 			return err
 		}},
 
+		{name: "ReplaceRefusedAtZeroNowRevokes", fails: zeroNow, replace: func(s *brokenStore, r token.Record, now time.Time) error {
+			err := s.rightReplace(r, now)
+			if now.IsZero() {
+				s.do(func() { s.spend(r.Purpose, r.Subject, r.IssuedAt) })
+			}
+			return err
+		}},
+		{name: "ConsumeRefusedAtZeroNowSpends", fails: zeroNow, consume: func(s *brokenStore, p token.Purpose, digests []keyring.Digest, now time.Time) (token.Record, error) {
+			r, err := s.rightConsume(p, digests, now)
+			s.do(func() {
+				if now.IsZero() {
+					s.mark(string(digests[0]), time.Now())
+				}
+			})
+			return r, err
+		}},
+		{name: "InvalidateRefusedAtZeroNowSpends", fails: zeroNow, invalidate: func(s *brokenStore, p token.Purpose, subject string, now time.Time) (int, error) {
+			n, err := s.rightInvalidate(p, subject, now)
+			if now.IsZero() {
+				s.do(func() { s.spend(p, subject, time.Now()) })
+			}
+			return n, err
+		}},
+
 		{name: "InsertAcceptsEmptySubject", fails: badSubject, insert: empty.insert},
 		{name: "ReplaceAcceptsEmptySubject", fails: badSubject, replace: empty.replace},
 		{name: "ImportAcceptsEmptySubject", fails: badSubject, imports: empty.imports},
@@ -346,6 +415,9 @@ func brokenFinds() []broken {
 		{name: "FindSpends", fails: "FindNeverSpends", find: (*brokenStore).rightConsume},
 		{name: "FindFirstDigestOnly", fails: "FindMatchesAnyDigest", find: onLookup((*brokenStore).rightFind, func(_ *brokenStore, digests []keyring.Digest) []keyring.Digest { return digests[:1] })},
 		{name: "FindLastDigestOnly", fails: "FindMatchesAnyDigest", find: onLookup((*brokenStore).rightFind, func(_ *brokenStore, digests []keyring.Digest) []keyring.Digest { return digests[len(digests)-1:] })},
+		{name: "FindEndDigestsOnly", fails: "FindMatchesAnyDigest", find: onLookup((*brokenStore).rightFind, func(_ *brokenStore, digests []keyring.Digest) []keyring.Digest {
+			return []keyring.Digest{digests[0], digests[len(digests)-1]}
+		})},
 		{name: "FindReturnsUsed", fails: "FindRefusals", find: findWhere(func(r *token.Record, p token.Purpose, now time.Time) bool {
 			return r.Purpose == p && r.ExpiresAt.After(now)
 		})},
@@ -368,6 +440,17 @@ func brokenFinds() []broken {
 	}
 }
 
+// importThenOnDuplicate is a right Import that runs damage when it refused.
+func importThenOnDuplicate(damage func(s *brokenStore, r token.Record, digests []keyring.Digest)) importFunc {
+	return func(s *brokenStore, r token.Record, digests []keyring.Digest, now time.Time) error {
+		err := s.rightImport(r, digests, now)
+		if errors.Is(err, store.ErrDuplicate) {
+			s.do(func() { damage(s, r, digests) })
+		}
+		return err
+	}
+}
+
 func brokenImports() []broken {
 	const held = "ImportHeldDigest_ErrDuplicate"
 	return []broken{
@@ -379,6 +462,16 @@ func brokenImports() []broken {
 		}},
 		{name: "ImportLooksOnlyAtUnused", fails: held, imports: importUnless(func(r *token.Record, _ time.Time) bool { return r.UsedAt.IsZero() })},
 		{name: "ImportLooksOnlyAtUnexpired", fails: held, imports: importUnless(func(r *token.Record, now time.Time) bool { return r.ExpiresAt.After(now) })},
+		{name: "ImportRefusedClearsMark", fails: held, imports: importThenOnDuplicate(func(s *brokenStore, _ token.Record, digests []keyring.Digest) {
+			for _, d := range digests {
+				clearMark(s, token.Record{Digest: d})
+			}
+		})},
+		{name: "ImportRefusedWrites", fails: held, imports: importThenOnDuplicate(func(s *brokenStore, r token.Record, _ []keyring.Digest) {
+			if !s.held(r.Digest) {
+				s.records[string(r.Digest)] = clone(r)
+			}
+		})},
 		{name: "ImportReadsThenWrites", fails: "InterleavedImport/OneWinner", seam: "Import", imports: importInSteps(overwrite)},
 		{name: "ImportUniqueIndexOnly", fails: "InterleavedImport/TwoKeys", seam: "Import", imports: importInSteps(func(s *brokenStore, r token.Record) error { return s.add(r) })},
 		{name: "ImportRacesUndeclared", fails: "ConcurrentImport_OneWinner", undeclared: true, imports: importInSteps(overwrite)},
@@ -389,13 +482,17 @@ func brokenImports() []broken {
 // The lock of the subject comes first, is one per subject, and lasts to the end
 // of the unit.
 func brokenLocks() []broken {
-	rows := make([]broken, 0, len(allMethods)+4)
+	rows := make([]broken, 0, len(allMethods)+8)
 	for _, method := range allMethods {
 		rows = append(rows, broken{name: method + "WithoutLock", fails: "UnitHoldsTheSubjectLock/" + method, locks: &lockFaults{without: method}})
 	}
 	return append(rows,
 		broken{name: "LockPerPurpose", fails: "UnitHoldsTheSubjectLock/Replace", locks: &lockFaults{perPurpose: true}},
 		broken{name: "LockEndsWithTheMethod", fails: "UnitConsumeThenInvalidate_ReplaceWaits", locks: &lockFaults{endsEarly: true}},
+		broken{name: "WaitEndsInAnError", fails: "UnitHoldsTheSubjectLock/Insert", locks: &lockFaults{failsAfterWait: true}},
+		broken{name: "ConsumeCommitsAlone", fails: "UnitRollsBack", locks: &lockFaults{commitsAlone: "Consume"}},
+		broken{name: "InsertCommitsAlone", fails: "UnitRollsBack", locks: &lockFaults{commitsAlone: "Insert"}},
+		broken{name: "InvalidateCommitsAlone", fails: "UnitRollsBack", locks: &lockFaults{commitsAlone: "Invalidate"}},
 		broken{name: "UnitDoesNotSeeItsOwnWrites", fails: "UnitConsumeThenInvalidate_ReplaceWaits", locks: &lockFaults{blind: true}},
 		broken{name: "ReplaceRefusedKeepsItsWrites", fails: "UnitRefusedReplaceLeavesNothing", locks: &lockFaults{keepsRefused: true}},
 	)

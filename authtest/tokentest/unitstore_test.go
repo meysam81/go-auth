@@ -20,7 +20,10 @@ type lockFaults struct {
 	perPurpose   bool   // the lock is of a subject and a purpose
 	endsEarly    bool   // the lock ends with the method and not with the unit
 	blind        bool   // a unit does not see what it wrote
-	keepsRefused bool   // a refused Replace in a unit leaves its marks
+	commitsAlone string // the method whose writes a unit cannot roll back
+
+	failsAfterWait bool // a call that had to wait fails, as at a stricter isolation level
+	keepsRefused   bool // a refused Replace in a unit leaves its marks
 }
 
 // unitDB is the committed data of a unitStore and its locks.
@@ -87,6 +90,11 @@ func (db *unitDB) acquire(ctx context.Context, u *unit, keys ...string) error {
 			continue
 		}
 		lock := db.lock(key)
+		if db.faults.failsAfterWait && len(lock) > 0 {
+			lock <- struct{}{} // until the other transaction ends
+			<-lock
+			return errors.New("could not serialize access")
+		}
 		select {
 		case lock <- struct{}{}:
 			u.held[key] = lock
@@ -161,9 +169,20 @@ func (s *unitStore) write(ctx context.Context, method string, subjects []string,
 		r := after.records[d]
 		if old, ok := before.records[d]; !ok || !old.UsedAt.Equal(r.UsedAt) {
 			u.own[d] = r
+			s.escape(method, d, r)
 		}
 	}
 	return err
+}
+
+// escape commits what method wrote, whatever becomes of its unit, when that is
+// the fault of this store.
+func (s *unitStore) escape(method, d string, r token.Record) {
+	if s.db.faults.commitsAlone == method {
+		s.db.mu.Lock()
+		defer s.db.mu.Unlock()
+		s.db.records[d] = r
+	}
 }
 
 func (s *unitStore) Insert(ctx context.Context, r token.Record, now time.Time) error {

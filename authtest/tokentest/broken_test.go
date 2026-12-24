@@ -794,4 +794,32 @@ func lowerASCII(d keyring.Digest) keyring.Digest {
 	return out
 }
 
+// thenOnDuplicate runs damage under the lock when write was refused for a held
+// digest: a refusal that is no refusal of the write.
+func thenOnDuplicate(write writeFunc, damage func(s *brokenStore, r token.Record)) writeFunc {
+	return func(s *brokenStore, r token.Record, now time.Time) error {
+		err := write(s, r, now)
+		if errors.Is(err, store.ErrDuplicate) {
+			s.do(func() { damage(s, r) })
+		}
+		return err
+	}
+}
+
+// clearMark makes a held record unused again.
+func clearMark(s *brokenStore, r token.Record) {
+	if held, ok := s.records[string(r.Digest)]; ok {
+		held.UsedAt = time.Time{}
+		s.records[string(r.Digest)] = held
+	}
+}
+
+func dropBindingOf(read readFunc) readFunc {
+	return func(s *brokenStore, p token.Purpose, digests []keyring.Digest, now time.Time) (token.Record, error) {
+		r, err := read(s, p, digests, now)
+		r.Binding = nil
+		return r, err
+	}
+}
+
 var errConflict = errors.New("conflict")
