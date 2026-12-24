@@ -24,7 +24,8 @@ before its second. Give each store a pool that already holds 32 open connections
 In your credential store: refuse a zero `u.At` in `RecordAssertion` and a zero `at` in
 `MarkCloneSuspected`, with an error that matches no sentinel and without a write. The suite now checks
 both, that an assertion never clears a clone mark, that a mark never rolls back an assertion, and that
-one subject cannot mark another's credential.
+one subject cannot mark another's credential. Credential IDs, like flow ids and kinds, compare as bytes:
+the suites store pairs that differ only in letter case, in their last byte or in length.
 
 ### `store`: the flow store takes the clock and the kind
 
