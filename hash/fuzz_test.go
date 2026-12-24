@@ -1,8 +1,12 @@
 package hash
 
 import (
+	"bytes"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // FuzzStoredString holds the parser to its form: what it accepts is within every
@@ -48,6 +52,61 @@ func FuzzStoredString(f *testing.F) {
 		}
 		if again := s.encode(); again != encoded {
 			t.Fatalf("%q re-encodes to %q", encoded, again)
+		}
+	})
+}
+
+// FuzzCheck compares Check with the rules written out in another way.
+func FuzzCheck(f *testing.F) {
+	for _, password := range []string{
+		"", "password", "a\x00b", strings.Repeat("\U0001F511", 8), strings.Repeat("a", 256), strings.Repeat("a", 257), "\xff\xfe", "12345678",
+	} {
+		for _, minRunes := range []int{8, 15, 7, 256, 257, -1} {
+			f.Add([]byte(password), minRunes)
+		}
+	}
+	p, err := NewCheap(CheapConfig())
+	if err != nil {
+		f.Fatal(err)
+	}
+	// A password that every reason but the last can be made from.
+	other := map[Rejection][]byte{TooLong: bytes.Repeat([]byte{'z'}, 300), ContainsNUL: {0}, TooShort: []byte("z")}
+	f.Fuzz(func(t *testing.T, password []byte, minRunes int) {
+		err := p.Check(t.Context(), NewPassword{Password: password, MinRunes: minRunes})
+		if minRunes < 8 || minRunes > 256 {
+			if err == nil || errors.Is(err, ErrRejected) {
+				t.Fatalf("MinRunes %d: error = %v, want a plain one", minRunes, err)
+			}
+			return
+		}
+		want := RejectionUnset
+		runes := 0
+		for rest := password; len(rest) > 0; runes++ {
+			_, size := utf8.DecodeRune(rest)
+			rest = rest[size:]
+		}
+		switch {
+		case len(password) >= 257:
+			want = TooLong
+		case slices.Contains(password, 0):
+			want = ContainsNUL
+		case runes < minRunes:
+			want = TooShort
+		}
+		if want == RejectionUnset {
+			if err != nil {
+				t.Fatalf("Check of %d bytes and %d characters: %v", len(password), runes, err)
+			}
+			return
+		}
+		got, ok := errors.AsType[*RejectedError](err)
+		if !ok || *got != (RejectedError{Reason: want, MinRunes: minRunes, MaxBytes: 256}) {
+			t.Fatalf("Check = %v, want reason %d", err, want)
+		}
+		// The text cannot depend on the password.
+		same := p.Check(t.Context(), NewPassword{Password: other[want], MinRunes: minRunes})
+		if same == nil || same.Error() != err.Error() {
+			t.Fatalf("text %q, and %q for another password", err, same)
 		}
 	})
 }
