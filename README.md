@@ -1319,7 +1319,7 @@ implementation, and anything else expands the attack surface of every consumer.
 **"cannot find module" error**
 
 ```bash
-# Ensure you're using the Go version go.mod declares (1.26.0) or newer, and modules are enabled
+# Ensure you're using the Go version go.mod declares (1.26.12) or newer, and modules are enabled
 go version
 go env GO111MODULE
 # Should be "on" or empty (auto)
