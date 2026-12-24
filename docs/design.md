@@ -1040,7 +1040,7 @@ type Older uint8
 
 const (
 	OlderUnset  Older = iota // refused
-	RevokeOlder              // at most one live token per subject
+	RevokeOlder              // each Issue leaves one live token per subject
 	KeepOlder                // tokens live beside each other
 )
 
@@ -1127,7 +1127,11 @@ both instants: issued before expiry, expiry after now and at most 30 days after 
    to carry one of them, this purpose, a non-empty subject, a non-zero `IssuedAt` and an
    unexpired `ExpiresAt` (`Check` also an unused record). A record that fails is a store
    fault, never a pass. Unknown, used and expired are one answer, because the difference
-   tells a stranger that a link existed.
+   tells a stranger that a link existed. **A secret with more than one live record is
+   refused the same way**: a faulty move can leave two, for two subjects, and picking one
+   would let the holder into an account that may not be theirs (a confused deputy, CWE-441).
+   A refused `Consume` spends them all, so none is granted later, when the others are gone;
+   in a caller's transaction that lasts only if the caller commits.
 7. **Events go through `audit.Record`**, which detaches the context. A grant whose event
    cannot be recorded is not handed out: the error matches `audit.ErrNotRecorded` and no
    sentinel of this package. On a store that commits on its own, a consumed token stays
@@ -1140,7 +1144,12 @@ both instants: issued before expiry, expiry after now and at most 30 days after 
    the digests to the store, which refuses if any is held, spent or not. A digest names its
    key, so a second run after a rotation would otherwise revive a spent secret. It logs
    nothing. **No ring key is removed while a moved secret's plaintext source can still be
-   read again.**
+   read again.** **One secret is moved in for exactly one subject**, a duty of the caller:
+   the lock is per subject, so two moves of one secret at once, for two subjects and under
+   two active keys, do not see each other (measured on PostgreSQL 17.12, READ COMMITTED: two
+   live records). Neither is granted while both are live and the ring holds both keys; once
+   only one is left to see, it is. After an `Import` a subject can have two live tokens, also
+   under `RevokeOlder`, until the next `Issue`.
 9. **`Check` is for an action that grants nothing and may be repeated**: showing a form,
    picking the password rule before the KDF, or setting a flag that may stay set (mail
    scanners open links first). A sign-in, session, password, address or credential change
@@ -1158,14 +1167,14 @@ Records are keyed by digest under a unique index. Times are kept to the microsec
 token is live while `used_at` is zero and `expires_at > now`. A nil and an empty `Binding`
 are one value.
 
-| Method       | Guarantee                                                                                                                                                          |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Insert`     | adds one record; `store.ErrDuplicate` on a held digest                                                                                                             |
-| `Replace`    | afterwards `r` is the only unused record of (purpose, subject); a duplicate changes nothing                                                                        |
-| `Consume`    | one winner among concurrent callers; marks every live match, returns the first in digest order; missing, used, expired and another purpose are `store.ErrNotFound` |
-| `Invalidate` | every record unused when it runs is used afterwards; returns how many had not expired                                                                              |
-| `Import`     | adds `r` only if none of the digests is held, used or not, else `store.ErrDuplicate`                                                                               |
-| `Find`       | returns the one live record; writes nothing                                                                                                                        |
+| Method       | Guarantee                                                                                                                                                                                                          |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Insert`     | adds one record; `store.ErrDuplicate` on a held digest                                                                                                                                                             |
+| `Replace`    | afterwards `r` is the only unused record of (purpose, subject); a duplicate changes nothing                                                                                                                        |
+| `Consume`    | one winner among concurrent callers; marks every live match and returns the only one; missing, used, expired, another purpose and more than one match are `store.ErrNotFound`, and in the last case the marks stay |
+| `Invalidate` | every record unused when it runs is used afterwards; returns how many had not expired                                                                                                                              |
+| `Import`     | adds `r` only if none of the digests is held, used or not, else `store.ErrDuplicate`                                                                                                                               |
+| `Find`       | returns the only live match, else `store.ErrNotFound`, also for more than one; writes nothing                                                                                                                      |
 
 Every writing method is one transaction, or a savepoint inside the caller's, that **first
 writes one lock row for the record's subject** and holds it to the end:
@@ -1175,7 +1184,10 @@ writes one lock row for the record's subject** and holds it to the end:
   transaction keeps its old snapshot after waiting, and a row write fails it instead;
 - `Consume`, which knows digests and not the subject, takes the lock by digest before it
   touches the token row, or a reset that spends and then invalidates deadlocks against
-  `Replace`;
+  `Replace`. A record that an `Import` commits between that lock and the update is spent
+  without the lock of its subject, and a transaction that then writes for the subject can
+  still deadlock (measured on PostgreSQL 17.12): the database ends one, an infrastructure
+  error that grants nothing, and the caller may repeat it;
 - it is per subject, not per purpose, so invalidating several purposes takes one lock. A
   transaction that handles several subjects can still deadlock with another; the database
   ends one and it is repeated.
@@ -1246,8 +1258,9 @@ is trusted as the credential store is.
 **Proof.** `authtest/tokentest` races every writing method, checks isolation, exact expiry
 and field round-trips, and with a caller's transaction proves the lock is held to its end.
 Broken stores must fail it (a select-then-update `Consume`, a writer without the subject
-lock, a purpose- or subject-blind method and others). PostgreSQL tests cover deadlock and
-strict isolation, package tests the refusals and audit failures, examples the application's
+lock, a purpose- or subject-blind method, one that picks one of two live records of a secret
+and others). PostgreSQL tests cover deadlock, strict isolation and two moves of one secret at
+once, package tests the refusals and audit failures, examples the application's
 order, and a fuzz target the presented string.
 
 Built today: the package and `tokentest`. The PostgreSQL tests and `DeleteSubject` arrive with

@@ -27,6 +27,16 @@ type ImportRequest struct {
 // while the plaintext source can still be read again, or a spent secret comes
 // back to life. Import logs nothing: it moves a grant that exists and makes
 // none.
+//
+// Move one secret in for exactly one subject: the store locks the subject and not
+// the secret, so two moves of one secret at once, for two subjects and by
+// instances with different active keys, do not see each other. Measured on
+// PostgreSQL 17.12 at READ COMMITTED: both succeed, and the secret has two live
+// records. Consume and Check refuse such a secret while both records are live and
+// the ring holds both keys. When one expires or is invalidated, or its key leaves
+// the ring, before a Consume has spent both, they grant the other one.
+//
+// Import ends no other token of the subject, whatever Config.Older says.
 func (m *Manager) Import(ctx context.Context, st Importer, req ImportRequest, now time.Time) error {
 	const op = "import"
 	if err := m.ready(op, st != nil, now); err != nil {

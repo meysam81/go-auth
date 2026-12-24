@@ -42,8 +42,13 @@
 // of the store: an infrastructure failure, never a pass.
 //
 // Every refused token matches ErrInvalidToken. Unknown, used and expired are one
-// answer, because the difference tells a stranger that a link existed. An
-// infrastructure failure wraps the error of the store and never matches
+// answer, because the difference tells a stranger that a link existed. A secret
+// with more than one live record is refused the same way: nothing says whose it is,
+// and picking one would let its holder into an account that may not be theirs (a
+// confused deputy, CWE-441). The refused Consume spends them all; in a caller's
+// transaction that lasts only if the caller commits.
+//
+// An infrastructure failure wraps the error of the store and never matches
 // ErrInvalidToken.
 //
 // # Events
@@ -97,6 +102,11 @@
 // The check sees only the keys in the ring, so remove no key while the plaintext
 // source of a moved secret can still be read again. A digest in another format
 // cannot be moved; its links expire on their own.
+//
+// Move one secret in for exactly one subject. The store locks the subject and not
+// the secret, so two moves of one secret at once, for two subjects, can both
+// succeed; see [Manager.Import]. An Import ends no other token, so a subject can
+// have two live ones until the next Issue, also under RevokeOlder.
 //
 // # The store
 //

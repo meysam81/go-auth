@@ -42,7 +42,9 @@ type Older uint8
 const (
 	// OlderUnset is the zero value; New refuses it.
 	OlderUnset Older = iota
-	// RevokeOlder leaves at most one live token per subject.
+	// RevokeOlder ends the older tokens, so each Issue leaves one live token per
+	// subject. An Import ends none: after one, two can be live until the next
+	// Issue.
 	RevokeOlder
 	// KeepOlder lets tokens live beside each other.
 	KeepOlder
