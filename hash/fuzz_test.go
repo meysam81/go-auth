@@ -39,8 +39,8 @@ func FuzzStoredString(f *testing.F) {
 			if saltErr != nil || tagErr != nil || len(salt) != 16 || len(tag) != 23 {
 				t.Fatalf("accepted %q: salt %v, tag %v", encoded, saltErr, tagErr)
 			}
-			// The text of the salt and the tag may hold unused bits.
-			if again := BcryptString(encoded[1:3], s.bcryptCost, salt, tag); again[:7] != encoded[:7] {
+			// Only the last character of the salt may hold unused bits.
+			if again := BcryptString(encoded[1:3], s.bcryptCost, salt, tag); again[:28] != encoded[:28] || again[29:] != encoded[29:] {
 				t.Fatalf("%q re-encodes to %q", encoded, again)
 			}
 			return

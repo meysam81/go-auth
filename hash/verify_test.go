@@ -202,6 +202,7 @@ func TestRefusalsAreOneSentinel(t *testing.T) {
 		"over-long password":    {strings.Repeat("a", 257), hash.GoldenCurrent},
 		"unreadable string":     {"password", "unreadable"},
 		"no string":             {"password", ""},
+		"repeated, bcrypt":      {"password\x00password", hash.GoldenBcrypt4},
 		"over 72 bytes, bcrypt": {hash.LongPassword[:73], hash.GoldenBcrypt72},
 	} {
 		requireMismatch(t, name, p, tc.password, tc.encoded)
@@ -245,19 +246,27 @@ func TestOverLongInputNeverMatchesBcrypt(t *testing.T) {
 }
 
 // Attack: bcrypt repeats its key with a NUL between, so the password, a NUL and
-// the password again matches too. A rehash from those bytes would replace the
-// password by one its holder chose, without any proof but the old one.
+// the password again gives the same key. A rehash from those bytes would replace
+// the password by one its holder chose, without any proof but the old one. The
+// repeated form is refused, and a password that really holds a NUL stays bcrypt.
 func TestNULInputNeverRewritesAPassword(t *testing.T) {
 	t.Parallel()
 	p := cheapPolicy(t)
-	for name, tc := range map[string]struct{ password, encoded string }{
-		"a NUL on the string of nothing": {"\x00", hash.GoldenBcryptEmpty},
-		"password, NUL, password":        {"password\x00password", hash.GoldenBcrypt4},
-		"71 bytes and a NUL":             {hash.LongPassword[:71] + "\x00", hash.GoldenBcrypt71},
-	} {
-		if res, err := verify(t, p, tc.password, tc.encoded); err != nil || res != (hash.Result{}) {
-			t.Errorf("%s: Verify = %+v, %v, want a match without a rehash", name, res, err)
-		}
+	requireMismatch(t, "password, NUL, password", p, "password\x00password", hash.GoldenBcrypt4)
+	requireMismatch(t, "71 bytes and a NUL", p, hash.LongPassword[:71]+"\x00", hash.GoldenBcrypt71)
+	if res, err := verify(t, p, "a\x00b", hash.GoldenBcryptNUL); err != nil || res != (hash.Result{}) {
+		t.Errorf("a password that holds a NUL: Verify = %+v, %v, want a match without a rehash", res, err)
+	}
+}
+
+// Attack: a writer that hashed an empty field left a bcrypt string of the empty
+// password, and bcrypt gives input of NUL bytes alone the same key. One NUL byte
+// must not sign in where the empty password does not (CWE-287, CWE-158).
+func TestOnlyNULInputNeverMatchesBcrypt(t *testing.T) {
+	t.Parallel()
+	p := cheapPolicy(t)
+	for _, n := range []int{1, 2, 71, 72} {
+		requireMismatch(t, "NUL bytes on the string of nothing", p, strings.Repeat("\x00", n), hash.GoldenBcryptEmpty)
 	}
 }
 

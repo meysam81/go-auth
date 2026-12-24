@@ -118,7 +118,7 @@ func TestMatchIsNotVisibleInKDFWork(t *testing.T) {
 	t.Parallel()
 	type pair struct{ name, encoded, right, wrong string }
 	pairs := []pair{
-		{"NUL on bcrypt", GoldenBcrypt4, "password\x00password", "password\x00passwore"},
+		{"NUL on bcrypt", GoldenBcryptNUL, "a\x00b", "a\x00c"},
 		{"72 bytes on bcrypt", GoldenBcrypt72, LongPassword[:72], LongPassword[1:73]},
 	}
 	for _, k := range workTable(nil, true, 8) {
@@ -145,6 +145,11 @@ func TestMatchIsNotVisibleInKDFWork(t *testing.T) {
 		second, secondErr := runsOf(t, p, runs, "x"+over[1:], GoldenBcrypt72)
 		if !slices.Equal(first, second) || !errors.Is(firstErr, ErrMismatch) || !errors.Is(secondErr, ErrMismatch) {
 			t.Errorf("73 bytes on bcrypt: ran %+v (%v) when the first 72 are right, %+v (%v) when not", first, firstErr, second, secondErr)
+		}
+		first, firstErr = runsOf(t, p, runs, "password\x00password", GoldenBcrypt4)
+		second, secondErr = runsOf(t, p, runs, "password\x00passwore", GoldenBcrypt4)
+		if !slices.Equal(first, second) || !errors.Is(firstErr, ErrMismatch) || !errors.Is(secondErr, ErrMismatch) {
+			t.Errorf("a repeated input on bcrypt: ran %+v (%v) when its key is right, %+v (%v) when not", first, firstErr, second, secondErr)
 		}
 	})
 }
@@ -430,18 +435,100 @@ func TestNULInputCostsWhatAnyInputCosts(t *testing.T) {
 	forEveryPolicy(t, func(t *testing.T, listed []Argon2id, imported bool, p *Policy) {
 		t.Helper()
 		runs := record(p)
-		password := []byte("password\x00password")
-		if err := p.Equalise(t.Context(), password); !errors.Is(err, ErrMismatch) {
-			t.Fatal(err)
-		}
-		want := runs()
-		for _, encoded := range []string{"unreadable", "", GoldenCurrent, GoldenBcrypt4} {
-			if _, err := p.Verify(t.Context(), password, encoded); err != nil && !errors.Is(err, ErrMismatch) {
+		for _, input := range []string{"password\x00password", "password\x00passwore", "\x00", "a\x00b", LongPassword[:71] + "\x00"} {
+			password := []byte(input)
+			if err := p.Equalise(t.Context(), password); !errors.Is(err, ErrMismatch) {
 				t.Fatal(err)
 			}
-			if got := runs(); !slices.Equal(got, want) {
-				t.Errorf("%d listed, bcrypt %v, string %.12q: ran %+v, want %+v", len(listed), imported, encoded, got, want)
+			want := runs()
+			for _, encoded := range []string{"unreadable", "", GoldenCurrent, GoldenBcrypt4, GoldenBcryptNUL, GoldenBcrypt71} {
+				if _, err := p.Verify(t.Context(), password, encoded); err != nil && !errors.Is(err, ErrMismatch) {
+					t.Fatal(err)
+				}
+				if got := runs(); !slices.Equal(got, want) {
+					t.Errorf("%d listed, bcrypt %v, %q on %.12q: ran %+v, want %+v", len(listed), imported, input, encoded, got, want)
+				}
 			}
 		}
 	})
+}
+
+// Attack: two inputs that sign in to one bcrypt string. bcrypt puts a NUL after
+// its input and repeats the whole to 72 bytes, so some inputs that hold a NUL
+// give the key of a shorter one (CWE-287, CWE-158). What bcrypt itself matches is
+// measured here with golang.org/x/crypto v0.59.0, on strings that the Python
+// package bcrypt 5.0.0 made and matches in the same way.
+func TestRepeatedInputNeverMatchesBcrypt(t *testing.T) {
+	t.Parallel()
+	p := cheap(t)
+	long := LongPassword[:71]
+	full := strings.Repeat("password\x00", 8) // 72 bytes
+	for _, tc := range []struct {
+		encoded         string
+		only            string // the one input that signs in; "" is none
+		repeated, other []string
+	}{
+		{GoldenBcrypt4, "password", []string{"password\x00password", full[:26], full[:71], full},
+			[]string{"password\x00", "\x00password", "passwordpassword", "password\x00pass", full[:27], full[:70]}},
+		{GoldenBcryptNUL, "a\x00b", []string{"a\x00b\x00a\x00b", strings.Repeat("a\x00b\x00", 18)},
+			[]string{"a", "a\x00", "a\x00b\x00", "a\x00b\x00a", "a\x00ba\x00b"}},
+		{GoldenBcrypt71, long, []string{long + "\x00"}, []string{long[:70], long + "a"}},
+		{GoldenBcryptEmpty, "", []string{"\x00", "\x00\x00", strings.Repeat("\x00", 71), strings.Repeat("\x00", 72)}, []string{"a", "\x00a"}},
+	} {
+		s, err := parse(tc.encoded, 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(input string, library, want bool) {
+			t.Helper()
+			if got := (&Policy{cfg: p.cfg}).derive([]byte(input), &s).matched; got != library {
+				t.Errorf("%q on the string of %q: bcrypt itself answers %v, want %v", input, tc.only, got, library)
+			}
+			if _, err := p.Verify(t.Context(), []byte(input), tc.encoded); (err == nil) != want || err != nil && !errors.Is(err, ErrMismatch) {
+				t.Errorf("%q on the string of %q: Verify = %v, want a match: %v", input, tc.only, err, want)
+			}
+		}
+		check(tc.only, true, tc.only != "")
+		for _, input := range tc.repeated {
+			check(input, true, false)
+		}
+		for _, input := range tc.other {
+			check(input, false, false)
+		}
+	}
+}
+
+// Of all inputs with one key, the shortest is read and every other is refused.
+// The key is written out here in another way: the input and a NUL, repeated.
+func TestOneInputPerBcryptKey(t *testing.T) {
+	t.Parallel()
+	inputs := []string{""}
+	for start := 0; len(inputs[start]) < 10; start++ {
+		inputs = append(inputs, inputs[start]+"a", inputs[start]+"\x00")
+	}
+	for _, text := range []string{strings.Repeat("password\x00", 8), strings.Repeat("a\x00b\x00", 18), LongPassword[:71] + "\x00", strings.Repeat("\x00", 72)} {
+		for n := range len(text) + 1 {
+			inputs = append(inputs, text[:n])
+		}
+	}
+	key := func(input string) string { return strings.Repeat(input+"\x00", 72)[:72] }
+	shortest := map[string]int{}
+	for _, input := range inputs {
+		if n, seen := shortest[key(input)]; !seen || len(input) < n {
+			shortest[key(input)] = len(input)
+		}
+	}
+	refused := 0
+	for _, input := range inputs {
+		want := shortest[key(input)] < len(input)
+		if want {
+			refused++
+		}
+		if got := repeatsShorter([]byte(input)); got != want {
+			t.Errorf("repeatsShorter(%q) = %v, want %v", input, got, want)
+		}
+	}
+	if refused == 0 || refused == len(inputs) {
+		t.Errorf("%d of %d inputs repeat a shorter one", refused, len(inputs))
+	}
 }

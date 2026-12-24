@@ -4,6 +4,7 @@ package hash
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -254,6 +255,7 @@ func wrongBcrypt() []refusedString {
 		{"first character outside", "$2b$04$+" + body[1:], letter},
 		{"last character outside", right[:59] + "-", letter},
 		{"= at the end", right[:59] + "=", letter},
+		{"an unused bit in the tag", right[:59] + "9", "bcrypt tag is not canonical"},
 		{"a non-ASCII byte", right[:30] + "\xe9" + right[31:], letter},
 	}
 }
@@ -350,6 +352,22 @@ func TestBcryptTrailingBitsAreRead(t *testing.T) {
 	}
 }
 
+// The last character of a bcrypt tag carries two unused bits. bcrypt compares the
+// text it writes itself, where they are zero, so a tag with one of them set is a
+// string no password matches: ValidateImported must refuse it.
+func TestBcryptTagUnusedBitsRefused(t *testing.T) {
+	t.Parallel()
+	r := newRefuser(t)
+	last := strings.IndexByte(bcryptAlphabet, GoldenBcrypt4[59])
+	for bits := 1; bits <= 3; bits++ {
+		encoded := GoldenBcrypt4[:59] + string(bcryptAlphabet[last|bits])
+		if (&Policy{}).derive([]byte("password"), &stored{bcryptCost: 4, encoded: encoded}).matched {
+			t.Errorf("unused bits %d: bcrypt itself matches the right password", bits)
+		}
+		r.requireRefused(t, refusedString{fmt.Sprintf("unused bits %d", bits), encoded, "bcrypt tag is not canonical"})
+	}
+}
+
 // parserReasons is a string for every refusal of the parser, the texts written out.
 func parserReasons() []refusedString {
 	salt, tag := rawBase64(salt16), rawBase64(make([]byte, 32))
@@ -379,6 +397,7 @@ func parserReasons() []refusedString {
 		{"", "$2b$xx$" + body, "bcrypt cost is not two digits"},
 		{"", "$2b$16$" + body, "bcrypt cost out of bounds"},
 		{"", "$2b$04$" + body[:52] + "!", "bcrypt character outside the alphabet"},
+		{"", "$2b$04$" + body[:52] + "9", "bcrypt tag is not canonical"},
 	}
 }
 
@@ -413,6 +432,8 @@ func TestErrorNamesTheFailedCheck(t *testing.T) {
 		{"a wrong password on argon2id", "no match", verify("passwore", GoldenCurrent)},
 		{"a wrong password on an unlisted set", "no match", verify("passwore", GoldenUnlisted)},
 		{"a wrong password on bcrypt", "no match", verify("passwore", GoldenBcrypt4)},
+		{"a repeated input on bcrypt, its key right", "to bcrypt the input is a shorter one repeated", verify("password\x00password", GoldenBcrypt4)},
+		{"a repeated input on bcrypt, its key wrong", "to bcrypt the input is a shorter one repeated", verify("passwore\x00passwore", GoldenBcrypt4)},
 		{"73 bytes on bcrypt, the first 72 right", "the input is longer than bcrypt reads", verify(long, GoldenBcrypt72)},
 		{"73 bytes on bcrypt, the first 72 wrong", "the input is longer than bcrypt reads", verify(long, GoldenBcrypt4)},
 	} {

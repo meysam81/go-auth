@@ -163,6 +163,10 @@ func parseBcrypt(encoded string) (stored, error) {
 	if strings.Trim(encoded[7:], bcryptAlphabet) != "" {
 		return stored{}, errors.New("bcrypt character outside the alphabet")
 	}
+	// bcrypt compares the tag as text and writes its two unused bits as zero.
+	if strings.IndexByte(bcryptAlphabet, encoded[bcryptLen-1])%4 != 0 {
+		return stored{}, errors.New("bcrypt tag is not canonical")
+	}
 	return stored{bcryptCost: cost, encoded: encoded}, nil
 }
 

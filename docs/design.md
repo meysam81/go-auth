@@ -1128,9 +1128,10 @@ length at the next password sign-in, the only time the password is in hand.
 `Verify` reads only these forms. argon2id: at most 255 bytes; `v=19`; `m`, `t`, `p` in that order and no
 other, digits only, within their types; `p` 1 to 16, `t` 1 to 10, `m` from `8*p` to
 `MaxStoredMemoryKiB`; salt 8 to 64 bytes, tag 16 to 64 bytes; strict unpadded base64 with CR and LF
-refused first (Go's decoder skips them). bcrypt cost 04 to 15. Anything else is unreadable: no KDF runs
-with its parameters, the answer is that of a wrong password, and `ValidateImported` is how an operator
-finds it. The tag is compared in constant time. The parser is strict because `argon2` panics on a zero
+refused first (Go's decoder skips them). bcrypt: cost 04 to 15, and the two unused bits of the last
+character zero (bcrypt compares the tag as text, so no password matches a tag with one set). Anything
+else is unreadable: no KDF runs with its parameters, the answer is that of a wrong password, and
+`ValidateImported` is how an operator finds it. The tag is compared in constant time. The parser is strict because `argon2` panics on a zero
 tag length, a large `m` is gigabytes for one call, and `bcrypt` accepts unknown prefixes and trailing
 bytes. The verify bounds sit far below the `Params` bounds so a weak import verifies once and is
 rewritten. Strings are unkeyed: no key id, no rotation.
@@ -1162,8 +1163,11 @@ costs one run more. An empty or over-long password runs nothing, for every strin
 
 - Every bcrypt run gets the first 72 bytes, and a longer password never matches a bcrypt string however
   the run ended (CVE-2025-22228 class). A writer that truncated at 72 leaves strings whose owners reset.
-- A match on input holding a NUL reports no rehash: bcrypt repeats its key with a NUL between, so the
-  password twice over matches, and rewriting from it would replace the owner's password.
+- Input to which bcrypt gives the key of a shorter input never matches a bcrypt string: bcrypt puts a NUL
+  after its input and repeats the whole to 72 bytes, so the password, a NUL and the password again has the
+  key of the password, and NUL bytes alone have the key of the empty password. One input at most matches a
+  bcrypt string, and none matches the string of an empty password.
+- A bcrypt match on input holding a NUL reports no rehash: `Check` would refuse to set that password.
 - One concurrency slot covers a whole call, its runs one after another. A length refusal takes none. The
   context is checked after the slot and before the first run.
 
@@ -1279,7 +1283,7 @@ so an application that normalises does so from its first password); a compromise
 Residuals: the equal-cost limits above; `Concurrency` times `MaxStoredMemoryKiB` is the least memory
 hostile rows can claim; waiting callers are unbounded, so requests carry deadlines and sit behind a
 budget; whoever writes the stored string sets the password; a bcrypt string made from the form
-password, NUL, password is matched by the single password, whose rehash ends the longer form; a sign-in
+password, NUL, password is matched by the single password alone, not by the longer form; a sign-in
 past the ceiling does not rehash.
 
 #### How it is proven

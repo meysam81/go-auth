@@ -52,10 +52,12 @@
 // Verify reads a string only if it has exactly one of these forms. For argon2id:
 // at most 255 bytes; v=19; m, t and p in that order and no other parameter; p
 // from 1 to 16, t from 1 to 10, m from 8p to MaxStoredMemoryKiB; a salt of 8 to
-// 64 bytes and a tag of 16 to 64, in canonical base64. For bcrypt: 60 bytes and a
-// cost from 04 to 15. Anything else is unreadable: it answers like a wrong
-// password and no KDF runs with its parameters. To see such a row, call
-// ValidateImported after a mismatch and log the result.
+// 64 bytes and a tag of 16 to 64, in canonical base64. For bcrypt: 60 bytes, a cost
+// from 04 to 15 and the two unused bits of the last character zero, because bcrypt
+// compares the tag as text and no password matches a tag that has one set. Anything
+// else is unreadable: it answers like a wrong password and no KDF runs with its
+// parameters. To see such a row, call ValidateImported after a mismatch and log the
+// result.
 //
 // NeedsRehash is true for every bcrypt match but one (below), and for an argon2id
 // match whose m, t, p, salt length or tag length differs from what Hash writes
@@ -86,10 +88,15 @@
 // longer password at 72 bytes therefore refuses its owner, who resets;
 // ValidateImported cannot find it.
 //
-// A match on input that holds a NUL byte reports no rehash on a bcrypt string:
-// bcrypt repeats its key with a NUL between, so the password, a NUL and the
-// password again matches as well, and a rehash from those bytes would replace the
-// password.
+// Input to which bcrypt gives the key of a shorter input never matches a bcrypt
+// string. bcrypt puts a NUL after its input and repeats the whole to 72 bytes, so
+// the password, a NUL and the password again has the key of the password, and NUL
+// bytes alone have the key of the empty password. One input at most therefore
+// matches a bcrypt string, and none matches the string of an empty password.
+// ValidateImported cannot find that string either.
+//
+// A password that really holds a NUL still matches the bcrypt string made from it,
+// and reports no rehash, because Check would refuse to set it.
 //
 // One slot of Concurrency covers a whole call, its runs made one after another. A
 // call refused for its length takes no slot. A client that hung up while queued
@@ -194,7 +201,7 @@
 //     attempt budget sits in front.
 //   - Whoever can write the stored string can set a password.
 //   - A bcrypt string made from the form password, NUL, password is matched by the
-//     single password, whose rehash ends the longer form.
+//     single password alone, not by the form it was made from.
 //   - The bytes given are the bytes hashed. An application that normalizes Unicode
 //     does so before every call, from its first password.
 //

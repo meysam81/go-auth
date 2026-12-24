@@ -58,13 +58,14 @@ func (p *Policy) Verify(ctx context.Context, password []byte, encoded string) (R
 	switch {
 	case s.isBcrypt() && len(password) > bcryptReads:
 		return Result{}, fail(ErrMismatch, "the input is longer than bcrypt reads")
+	case s.isBcrypt() && repeatsShorter(password):
+		return Result{}, fail(ErrMismatch, "to bcrypt the input is a shorter one repeated")
 	case !results[at].matched:
 		return Result{}, fail(ErrMismatch, "no match")
 	case at == 0:
 		return Result{}, nil
 	case s.isBcrypt() && bytes.IndexByte(password, 0) >= 0:
-		// bcrypt repeats its key with a NUL between, so these may be other bytes
-		// than the ones the string was made from. They must not replace it.
+		// Check sets no password that holds a NUL, so a rehash writes none either.
 		return Result{}, nil
 	}
 	written := stored{cost: all[0].cost, salt: all[0].salt, tag: results[0].tag}
@@ -116,6 +117,30 @@ func (p *Policy) attempt(s *stored) (all []stored, at int) {
 		all[0] = p.fresh()
 	}
 	return all, at
+}
+
+// repeatsShorter reports whether a shorter input gives bcrypt the key that
+// password, of at most bcryptReads bytes, gives it. Of the inputs with one key
+// Verify reads the shortest only, so one input at most matches a bcrypt string.
+// The longer ones all hold a NUL: the empty password's are NUL bytes alone.
+func repeatsShorter(password []byte) bool {
+	key := bcryptKey(password)
+	for n, b := range password {
+		if b == 0 && bcryptKey(password[:n]) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// bcryptKey is what bcrypt makes of its input: the input and a NUL, repeated.
+func bcryptKey(password []byte) (key [bcryptReads]byte) {
+	for i := range key {
+		if at := i % (len(password) + 1); at < len(password) {
+			key[i] = password[at]
+		}
+	}
+	return key
 }
 
 // place returns the index of the place s takes, or the number of places.
