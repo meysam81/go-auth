@@ -64,10 +64,10 @@ type Key struct {
 type KeySet struct {
 	// The keys are behind a closure: neither fmt nor a dumper that walks by
 	// reflection can follow what a function captured.
-	state func() *keys
+	state func() *keyTable
 }
 
-type keys struct {
+type keyTable struct {
 	family string // the only family a ring set serves, "" for any
 	active string // "" when nothing may sign
 	byID   map[string]key
@@ -81,14 +81,14 @@ type key interface {
 }
 
 // load returns nil for a nil or zero set.
-func (s *KeySet) load() *keys {
+func (s *KeySet) load() *keyTable {
 	if s == nil || s.state == nil {
 		return nil
 	}
 	return s.state()
 }
 
-func newKeySet(k *keys) *KeySet { return &KeySet{state: func() *keys { return k }} }
+func newKeySet(k *keyTable) *KeySet { return &KeySet{state: func() *keyTable { return k }} }
 
 // NewKeySet copies the public keys and refuses a set that could verify under the
 // wrong key.
@@ -98,13 +98,13 @@ func newKeySet(k *keys) *KeySet { return &KeySet{state: func() *keys { return k 
 // not fit its algorithm; an RSA key under 2048 bits; an ECDSA key that is not a
 // point on P-256; an Ed25519 public key that is not 32 bytes; and a Signer whose
 // public key is not Public. A set without an Active key only verifies.
-func NewKeySet(given ...Key) (*KeySet, error) {
-	if len(given) == 0 {
+func NewKeySet(keys ...Key) (*KeySet, error) {
+	if len(keys) == 0 {
 		return nil, errors.New("jwtx: a key set needs at least one key")
 	}
-	set := &keys{byID: make(map[string]key, len(given))}
-	for i := range given {
-		k := &given[i]
+	set := &keyTable{byID: make(map[string]key, len(keys))}
+	for i := range keys {
+		k := &keys[i]
 		// An id this long is likely a secret in the wrong field: count it, never print it.
 		if len(k.ID) > maxNameLen {
 			return nil, fmt.Errorf("jwtx: a key id of %d bytes is over %d", len(k.ID), maxNameLen)
@@ -144,7 +144,7 @@ func RingKeys(ring *keyring.Ring, family string) (*KeySet, error) {
 	if err != nil {
 		return nil, fmt.Errorf("jwtx: ring keys: %w", err)
 	}
-	set := &keys{family: family, active: ring.ActiveID(), byID: make(map[string]key, len(digests))}
+	set := &keyTable{family: family, active: ring.ActiveID(), byID: make(map[string]key, len(digests))}
 	for _, d := range digests {
 		id, _ := d.KeyID()
 		set.byID[id] = ringKey{ring: ring, purpose: purpose, id: id}
@@ -226,12 +226,13 @@ func (k asymmetric) sign(input []byte) ([]byte, error) {
 
 // newAsymmetric checks what one key can break alone.
 func newAsymmetric(k *Key) (key, error) {
-	switch {
-	case !validID(k.ID):
+	if !validID(k.ID) {
 		return nil, fmt.Errorf("the id is not 1 to %d of letters, digits, '.', '_', '-'", maxNameLen)
-	case k.State != keyring.Active && k.State != keyring.VerifyOnly:
+	}
+	if k.State != keyring.Active && k.State != keyring.VerifyOnly {
 		return nil, errors.New("the state is neither Active nor VerifyOnly")
-	case k.State == keyring.Active && k.Signer == nil:
+	}
+	if k.State == keyring.Active && k.Signer == nil {
 		return nil, errors.New("an active key needs a signer")
 	}
 	own, err := newPublic(k.Algorithm, k.Public)
@@ -288,9 +289,10 @@ func newES256(given crypto.PublicKey) (public, error) {
 		return nil, fmt.Errorf("ES256 needs an *ecdsa.PublicKey, not %T", given)
 	}
 	// Bytes and Equal panic on a nil coordinate, so it is refused first.
-	if k == nil || k.Curve != elliptic.P256() || k.X == nil || k.Y == nil { //nolint:staticcheck // SA1019: read, never changed
+	if k == nil || k.X == nil || k.Y == nil { //nolint:staticcheck // SA1019: read, never changed
 		return nil, errors.New("ES256 needs a public key on P-256")
 	}
+	// Bytes refuses a point off its own curve, and the parser one of another curve.
 	point, bytesErr := k.Bytes()
 	own, parseErr := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
 	if errors.Join(bytesErr, parseErr) != nil {
@@ -311,12 +313,12 @@ func (k es256) encode(der []byte) ([]byte, error) {
 	if err != nil || len(rest) > 0 {
 		return nil, errors.New("the signer's answer is not one ASN.1 ECDSA signature")
 	}
-	out := make([]byte, 0, 2*fieldSize)
-	for _, half := range []*big.Int{sig.R, sig.S} {
+	out := make([]byte, 2*fieldSize)
+	for i, half := range []*big.Int{sig.R, sig.S} {
 		if half.Sign() <= 0 || half.BitLen() > 8*fieldSize {
 			return nil, errors.New("the signer's answer holds an integer that is no part of a P-256 signature")
 		}
-		out = append(out, half.FillBytes(make([]byte, fieldSize))...)
+		half.FillBytes(out[i*fieldSize : (i+1)*fieldSize])
 	}
 	return out, nil
 }

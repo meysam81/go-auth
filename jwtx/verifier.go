@@ -84,14 +84,16 @@ func (s *settings) authenticate(token string) ([]byte, error) {
 		return nil, fail("header")
 	}
 	k, known := s.keys.load().byID[kid]
-	switch {
-	case !known:
+	if !known {
 		return nil, fail("kid")
-	case alg != k.algorithm():
+	}
+	if alg != k.algorithm() {
 		return nil, fail("alg")
-	case typ != s.typ:
+	}
+	if typ != s.typ {
 		return nil, fail("typ")
-	case !k.check(parts.input, parts.signature):
+	}
+	if !k.check(parts.input, parts.signature) {
 		return nil, fail("signature")
 	}
 	return parts.payload, nil

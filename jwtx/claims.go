@@ -144,16 +144,19 @@ func (p *payload) readOptional(m map[string]json.RawMessage) error {
 // claim wraps into the past, and so does the difference of two huge claims.
 func (s *settings) checkTimes(p *payload, now time.Time) error {
 	latest := now.Add(s.leeway).Unix()
-	switch {
-	case p.ExpiresAt <= p.IssuedAt:
+	if p.ExpiresAt <= p.IssuedAt {
 		return fail("order")
-	case uint64(p.ExpiresAt)-uint64(p.IssuedAt) > uint64(s.lifetime/time.Second):
+	}
+	if uint64(p.ExpiresAt)-uint64(p.IssuedAt) > uint64(s.lifetime/time.Second) {
 		return fail("lifetime")
-	case p.IssuedAt > latest:
+	}
+	if p.IssuedAt > latest {
 		return fail("future")
-	case p.ExpiresAt <= now.Add(-s.leeway).Unix():
+	}
+	if p.ExpiresAt <= now.Add(-s.leeway).Unix() {
 		return fail("expired")
-	case p.NotBefore != nil && *p.NotBefore > latest:
+	}
+	if p.NotBefore != nil && *p.NotBefore > latest {
 		return fail("early")
 	}
 	return nil

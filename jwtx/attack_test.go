@@ -142,10 +142,22 @@ func TestVerify_CrossFamilyRefused(t *testing.T) {
 			refused(t, v, forge(s.sign, goodHeader(s.name).with("typ", `"`+typ+`"`).String(), goodPayload().String()), "typ", "typ "+typ)
 		}
 	})
-	// The subkeys keep ring families apart also when typ is forged.
-	hs := suites()[0]
-	refused(t, mustVerifier[custom](t, config(hs.keys)),
-		forge(rawTag(ringSecrets()[0], "refresh"), goodHeader("HS256").String(), goodPayload().String()), "signature", "the subkey of another family")
+	// Two ring families also have two subkeys, which a forged typ does not change:
+	// each verifier takes the tag of its own family and refuses the other's.
+	ring := mustRing(t, ringKey("k1", 0, keyring.Active))
+	for _, name := range []string{family, "refresh"} {
+		cfg := config(mustRingKeys(t, ring, name))
+		cfg.Family = name
+		v, header := mustVerifier[custom](t, cfg), goodHeader("HS256").with("typ", `"`+name+`+jwt"`).String()
+		for _, signs := range []string{family, "refresh"} {
+			token := forge(rawTag(ringSecrets()[0], signs), header, goodPayload().String())
+			if signs == name {
+				accepted(t, v, token, "the subkey of "+name)
+				continue
+			}
+			refused(t, v, token, "signature", "the subkey of "+signs+" at "+name)
+		}
+	}
 }
 
 // RFC 7515 sections 4 and 4.1.11: a header this package does not write is one it
@@ -233,7 +245,7 @@ func TestVerify_DuplicateHeaderMemberRefused(t *testing.T) {
 func notObjects(good string) map[string]string {
 	inner := strings.TrimSuffix(strings.TrimPrefix(good, "{"), "}")
 	return map[string]string{
-		"null": "null", "an array": "[" + good + "]", "a string": `"x"`, "a number": "1", "true": "true", "a space": " ",
+		"null": "null", "an array": "[" + good + "]", "an array of names and values": "[" + strings.ReplaceAll(inner, `":`, `",`) + "]", "a string": `"x"`, "a number": "1", "true": "true", "a space": " ",
 		"truncated": strings.TrimSuffix(good, "}"), "cut in half": good[:len(good)/2], "an open brace": "{", "two objects": good + good,
 		"two objects, a space": good + " " + good, "bytes after": good + "x", "a brace after": good + "}", "a NUL after": good + "\x00",
 		"a comma at the end": "{" + inner + ",}", "a comma at the start": "{," + inner + "}", "a missing comma": strings.Replace(good, `,"`, ` "`, 1),
@@ -448,7 +460,8 @@ func TestVerify_SignatureLength(t *testing.T) {
 		refused(t, v, input, "segments", "no signature")
 		for name, bad := range map[string][]byte{
 			"one byte": {0}, "one byte short": sig[:len(sig)-1], "one byte long": append(bytes.Clone(sig), 0), "a zero in front": append([]byte{0}, sig...),
-			"twice": append(bytes.Clone(sig), sig...), "half": sig[:len(sig)/2], "zeros": make([]byte, len(sig)), "ones": bytes.Repeat([]byte{0xff}, len(sig)),
+			"a zero between the halves": slices.Concat(sig[:len(sig)/2], []byte{0}, sig[len(sig)/2:]),
+			"twice":                     append(bytes.Clone(sig), sig...), "half": sig[:len(sig)/2], "zeros": make([]byte, len(sig)), "ones": bytes.Repeat([]byte{0xff}, len(sig)),
 		} {
 			refused(t, v, input+b64(bad), "signature", name)
 		}
