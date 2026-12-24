@@ -278,3 +278,11 @@ func TestManager_NilDependencies(t *testing.T) {
 		t.Errorf("%d events recorded", n)
 	}
 }
+
+// The sentinel values are part of the configuration an application may store.
+func TestConfig_SentinelValues(t *testing.T) {
+	t.Parallel()
+	if session.NoTouch != -1 || session.NoGrace != -1 {
+		t.Errorf("NoTouch = %d, NoGrace = %d, want -1 both", session.NoTouch, session.NoGrace)
+	}
+}
