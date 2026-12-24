@@ -109,6 +109,15 @@ linters:
             - github.com/meysam81/go-auth/v2/store$
             - github.com/go-webauthn/webauthn/
 
+        audit:
+          files:
+            - "${base-path}/audit/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/amr$
+
         keyring:
           files:
             - "${base-path}/keyring/*.go"
@@ -190,6 +199,7 @@ linters:
             - "!$test"
             - "!${base-path}/amr/*.go"
             - "!${base-path}/store/*.go"
+            - "!${base-path}/audit/*.go"
             - "!${base-path}/keyring/*.go"
             - "!${base-path}/webauthn/*.go"
             - "!${base-path}/oauthrs/*.go"
