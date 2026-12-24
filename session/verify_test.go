@@ -388,8 +388,8 @@ func TestVerify_RefusalSurvivesLogFailure(t *testing.T) {
 	requireOnly(t, "a malformed token", err, session.ErrInvalidSession, audit.ErrNotRecorded)
 }
 
-// The attack: whoever writes the database moves the sealed attributes of an
-// operator's session into another one (CWE-345).
+// The attack: whoever writes the database moves the sealed attributes of one
+// session into another (CWE-345).
 func TestVerify_AttrsOpenOrRefuse(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)

@@ -48,7 +48,7 @@ func shows(text string, data []byte) string {
 // the application kept private in its attributes (CWE-532).
 func TestSession_MarshalAndJSONLogHideAttrs(t *testing.T) {
 	t.Parallel()
-	data := []byte("impersonated by operator 7421")
+	data := []byte("opened from kiosk number 7421")
 	a := session.Attrs{Version: 31337, Data: data, Rev: 5}
 	s := session.Session{Family: "family", Attrs: a}
 	token := randomID(t, "") + randomID(t, "")
@@ -161,8 +161,8 @@ func TestSetAttrs_CompareAndSet(t *testing.T) {
 	requireInfra(t, "a store that fails", set(s, session.Attrs{Rev: s.Attrs.Rev}))
 }
 
-// Attributes belong to one sign-in. Were they carried over, a session an
-// operator opened for a user would mark the user's next one.
+// Attributes belong to one sign-in. Were they carried over, what was noted about
+// one browser would mark the next.
 func TestAttrs_NeverCarriedOver(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
