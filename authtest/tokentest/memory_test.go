@@ -3,7 +3,10 @@ package tokentest
 import (
 	"bytes"
 	"errors"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -129,6 +132,60 @@ func TestMemoryStore_SubjectsCompareAsBytes(t *testing.T) {
 				if live := err == nil && got.Subject == subjects[j]; live == (i == j) {
 					t.Errorf("%s of %q: the token of %q is live: %v", end, subjects[i], subjects[j], live)
 				}
+			}
+		}
+	}
+}
+
+// The suite takes the word of a store that names a method atomic, and races it
+// a few times. Here the window between a look-up and a mark, without a lock held
+// across both, is hit in one of many short races (CWE-367).
+func TestMemoryStore_OneWinnerInEveryRace(t *testing.T) {
+	t.Parallel()
+	const rounds, callers = 3000, 4
+	ctx := t.Context()
+	for name, race := range map[string]struct {
+		stored bool // the record is there before the race
+		won    func(s *MemoryStore, r token.Record) bool
+	}{
+		"Insert":  {won: func(s *MemoryStore, r token.Record) bool { return s.Insert(ctx, r, future) == nil }},
+		"Replace": {won: func(s *MemoryStore, r token.Record) bool { return s.Replace(ctx, r, future) == nil }},
+		"Import": {won: func(s *MemoryStore, r token.Record) bool {
+			return s.Import(ctx, r, []keyring.Digest{r.Digest}, future) == nil
+		}},
+		"Consume": {stored: true, won: func(s *MemoryStore, r token.Record) bool {
+			_, err := s.Consume(ctx, r.Purpose, []keyring.Digest{r.Digest}, future)
+			return err == nil
+		}},
+		"Invalidate": {stored: true, won: func(s *MemoryStore, r token.Record) bool {
+			n, err := s.Invalidate(ctx, r.Purpose, r.Subject, future)
+			return n == 1 && err == nil
+		}},
+	} {
+		for range rounds {
+			s, r := NewMemoryStore(), memoryRecord(t, "s")
+			if race.stored {
+				if err := s.Insert(ctx, r, future); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var ready, winners atomic.Int32
+			var done sync.WaitGroup
+			for range callers {
+				done.Go(func() {
+					ready.Add(1)
+					for ready.Load() < callers { //nolint:revive // all callers start within nanoseconds of each other
+						runtime.Gosched()
+					}
+					if race.won(s, r) {
+						winners.Add(1)
+					}
+				})
+			}
+			done.Wait()
+			if n := winners.Load(); n != 1 {
+				t.Errorf("%s: %d of %d callers won, want 1", name, n, callers)
+				break
 			}
 		}
 	}

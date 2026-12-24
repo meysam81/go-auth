@@ -73,6 +73,7 @@ func brokenConsumes() []broken {
 		{name: "ConsumeExpiresEarly", fails: "ExpiryBoundary", consume: consumeWhere(func(r *token.Record, p token.Purpose, now time.Time) bool {
 			return isLive(r, p, now.Add(time.Millisecond))
 		})},
+		{name: "ConsumeRefusesLaterIssued", fails: "InstantsDecideNotTheWallClock", consume: consumeWhere(issuedByNow)},
 		{name: "ConsumeUnknownAnswersNil", fails: "UnknownIsNotFound", consume: consumeThen(func(s *brokenStore, digests []keyring.Digest, _ time.Time, r token.Record, err error) (token.Record, error) {
 			s.do(func() {
 				if !s.held(digests...) {
@@ -108,6 +109,19 @@ func brokenConsumes() []broken {
 			}
 			return token.Record{}, store.ErrNotFound
 		}},
+		// A change of keys in flight: the held digest is not the first one.
+		{name: "ConsumeStopsAtFirstMiss", fails: "ConsumeMatchesAnyDigest", consume: onLookup((*brokenStore).rightConsume, func(s *brokenStore, digests []keyring.Digest) []keyring.Digest {
+			n := 0
+			s.do(func() {
+				for n < len(digests) && s.held(digests[n]) {
+					n++
+				}
+			})
+			return digests[:n]
+		})},
+		{name: "ConsumeLooksOnlyForTwoDigests", fails: "ConsumeMatchesAnyDigest", consume: onLookup((*brokenStore).rightConsume, func(_ *brokenStore, digests []keyring.Digest) []keyring.Digest { return digests[:min(2, len(digests))] })},
+		{name: "ConsumeUsedHidesLive", fails: "ConsumeMatchesAnyDigest", consume: hiddenBy((*brokenStore).rightConsume, wasUsed)},
+		{name: "ConsumeExpiredHidesLive", fails: "ConsumeMatchesAnyDigest", consume: hiddenBy((*brokenStore).rightConsume, hasExpired)},
 		{name: "ConsumeAnswersLastDigest", fails: "ConsumeAnswersFirstDigest", consume: onLookup((*brokenStore).rightConsume, reversed)},
 		{
 			name: "ConsumeAnswersOldest", fails: "ConsumeAnswersFirstDigest",
@@ -181,6 +195,14 @@ func brokenRecords() []broken {
 		})),
 		named("IssuedAtIsNow", "RoundTripsEveryField", onRecord(func(r token.Record, now time.Time) token.Record { r.IssuedAt = now; return r })),
 		named("SubjectDropped", "RoundTripsEveryField", onRecord(func(r token.Record, _ time.Time) token.Record { r.Subject = ""; return r })),
+		{name: "ReplaceForcesUnused", fails: "UsedRecordStaysUsed", replace: func(s *brokenStore, r token.Record, now time.Time) error {
+			r.UsedAt = time.Time{}
+			return s.rightReplace(r, now)
+		}},
+		{name: "ImportForcesUnused", fails: "UsedRecordStaysUsed", imports: func(s *brokenStore, r token.Record, digests []keyring.Digest, now time.Time) error {
+			r.UsedAt = time.Time{}
+			return s.rightImport(r, digests, now)
+		}},
 		named("InsertForcesUnused", "UsedRecordStaysUsed", onRecord(func(r token.Record, _ time.Time) token.Record { r.UsedAt = time.Time{}; return r })),
 		{name: "NilBindingRefused", fails: "EmptyBinding", insert: func(s *brokenStore, r token.Record, now time.Time) error {
 			if r.Binding == nil {
@@ -235,6 +257,9 @@ func brokenReplaces() []broken {
 	return []broken{
 		{name: "ReplaceLeavesOlder", fails: "ReplaceLeavesOnlyTheNew", replace: replaceWhere(func(_, _ *token.Record, _ time.Time) bool { return false })},
 		{name: "ReplaceLeavesExpired", fails: "ReplaceLeavesOnlyTheNew", replace: replaceWhere(func(held, r *token.Record, now time.Time) bool { return liveOf(held, r.Purpose, r.Subject, now) })},
+		{name: "ReplaceLeavesLaterIssued", fails: "ReplaceLeavesOnlyTheNew", replace: replaceWhere(func(held, r *token.Record, now time.Time) bool {
+			return held.Purpose == r.Purpose && held.Subject == r.Subject && !held.IssuedAt.After(now)
+		})},
 		{name: "ReplaceIgnoresSubject", fails: "ReplaceKeepsOthers", replace: replaceWhere(func(held, r *token.Record, _ time.Time) bool { return held.Purpose == r.Purpose })},
 		{name: "ReplaceIgnoresPurpose", fails: "ReplaceKeepsOthers", replace: replaceWhere(func(held, r *token.Record, _ time.Time) bool { return held.Subject == r.Subject })},
 		{name: "ReplaceDuplicateRevokes", fails: "ReplaceHeldDigest_ChangesNothing", replace: func(s *brokenStore, r token.Record, now time.Time) error {
@@ -296,6 +321,9 @@ func brokenInvalidates() []broken {
 		{name: "InvalidateCountInclusive", fails: "InvalidateCountsLiveOnly", invalidate: invalidateWhere(ofSubject, func(r *token.Record, p token.Purpose, subject string, now time.Time) bool {
 			return ofSubject(r, p, subject, now) && r.UsedAt.IsZero() && !r.ExpiresAt.Before(now)
 		})},
+		{name: "InvalidateLeavesLaterIssued", fails: "InvalidateSpendsAndCounts", invalidate: invalidateWhere(func(r *token.Record, p token.Purpose, subject string, now time.Time) bool {
+			return ofSubject(r, p, subject, now) && !r.IssuedAt.After(now)
+		}, liveOf)},
 		{name: "InvalidateLeavesExpired", fails: "InvalidateCountsLiveOnly", invalidate: invalidateWhere(liveOf, liveOf)},
 		{name: "InvalidateLeavesExpiringNow", fails: "InvalidateCountsLiveOnly", invalidate: invalidateWhere(func(r *token.Record, p token.Purpose, subject string, now time.Time) bool {
 			return ofSubject(r, p, subject, now) && !r.ExpiresAt.Equal(now)
@@ -349,6 +377,12 @@ func brokenRefusals() []broken {
 				n = 1
 			}
 			return n, err
+		}},
+		{name: "InvalidateZeroNowAnswersNil", fails: zeroNow, invalidate: func(s *brokenStore, p token.Purpose, subject string, now time.Time) (int, error) {
+			if now.IsZero() {
+				return 0, nil
+			}
+			return s.rightInvalidate(p, subject, now)
 		}},
 		{name: "InsertRefusedAtZeroNowWrites", fails: zeroNow, insert: func(s *brokenStore, r token.Record, now time.Time) error {
 			err := s.rightInsert(r, now)
@@ -418,6 +452,9 @@ func brokenFinds() []broken {
 		{name: "FindEndDigestsOnly", fails: "FindMatchesAnyDigest", find: onLookup((*brokenStore).rightFind, func(_ *brokenStore, digests []keyring.Digest) []keyring.Digest {
 			return []keyring.Digest{digests[0], digests[len(digests)-1]}
 		})},
+		{name: "FindUsedHidesLive", fails: "FindMatchesAnyDigest", find: hiddenBy((*brokenStore).rightFind, wasUsed)},
+		{name: "FindExpiredHidesLive", fails: "FindMatchesAnyDigest", find: hiddenBy((*brokenStore).rightFind, hasExpired)},
+		{name: "FindRefusesLaterIssued", fails: "InstantsDecideNotTheWallClock", find: findWhere(issuedByNow)},
 		{name: "FindReturnsUsed", fails: "FindRefusals", find: findWhere(func(r *token.Record, p token.Purpose, now time.Time) bool {
 			return r.Purpose == p && r.ExpiresAt.After(now)
 		})},
@@ -456,6 +493,11 @@ func brokenImports() []broken {
 	return []broken{
 		{name: "ImportStoresNothing", fails: "ImportThenConsume", imports: func(_ *brokenStore, r token.Record, _ []keyring.Digest, now time.Time) error {
 			return refuse("import", r.Subject, now)
+		}},
+		{name: "ImportLooksOnlyAtItsSubject", fails: held, imports: importUnlessHeld(func(old, r *token.Record) bool { return old.Subject == r.Subject })},
+		{name: "ImportLooksOnlyAtItsPurpose", fails: held, imports: importUnlessHeld(func(old, r *token.Record) bool { return old.Purpose == r.Purpose })},
+		{name: "ImportLooksOnlyForTwoDigests", fails: held, imports: func(s *brokenStore, r token.Record, digests []keyring.Digest, now time.Time) error {
+			return s.rightImport(r, digests[:min(2, len(digests))], now)
 		}},
 		{name: "ImportLooksOnlyForItsOwn", fails: held, imports: func(s *brokenStore, r token.Record, _ []keyring.Digest, now time.Time) error {
 			return s.rightInsert(r, now)

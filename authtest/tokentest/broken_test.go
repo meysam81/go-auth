@@ -459,6 +459,31 @@ func onLookup(read readFunc, edit func(s *brokenStore, digests []keyring.Digest)
 	}
 }
 
+// hiddenBy ends the list of a look-up at the first held record that dead
+// accepts, before read: a live one behind it is never seen.
+func hiddenBy(read readFunc, dead func(r *token.Record, now time.Time) bool) readFunc {
+	return func(s *brokenStore, p token.Purpose, digests []keyring.Digest, now time.Time) (token.Record, error) {
+		end := len(digests)
+		s.do(func() {
+			for i, d := range digests {
+				if r, ok := s.records[string(d)]; ok && dead(&r, now) {
+					end = i
+					return
+				}
+			}
+		})
+		return read(s, p, digests[:end], now)
+	}
+}
+
+func wasUsed(r *token.Record, _ time.Time) bool      { return !r.UsedAt.IsZero() }
+func hasExpired(r *token.Record, now time.Time) bool { return !r.ExpiresAt.After(now) }
+
+// issuedByNow also refuses a live record that a clock ahead of now issued.
+func issuedByNow(r *token.Record, p token.Purpose, now time.Time) bool {
+	return isLive(r, p, now) && !r.IssuedAt.After(now)
+}
+
 // insertUnless is an Insert that writes over what is there unless taken says that
 // the digest is held.
 func insertUnless(taken func(held, r *token.Record) bool) writeFunc {
@@ -767,6 +792,24 @@ func importUnless(taken func(held *token.Record, now time.Time) bool) importFunc
 				}
 			}
 			return overwrite(s, r)
+		})
+	}
+}
+
+// importUnlessHeld is an Import that sees only the held records that counts
+// accepts for r.
+func importUnlessHeld(counts func(old, r *token.Record) bool) importFunc {
+	return func(s *brokenStore, r token.Record, digests []keyring.Digest, now time.Time) error {
+		if err := refuse("import", r.Subject, now); err != nil {
+			return err
+		}
+		return s.doErr(func() error {
+			for _, d := range digests {
+				if old, ok := s.records[string(d)]; ok && counts(&old, &r) {
+					return store.ErrDuplicate
+				}
+			}
+			return s.add(r)
 		})
 	}
 }

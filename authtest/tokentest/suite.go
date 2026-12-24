@@ -58,6 +58,7 @@ func subtests() []subtest {
 		{name: "RefusedConsumeWritesNothing", run: refusedConsumeWritesNothing},
 		{name: "ConsumeTwoKeys_SpendsBoth", run: consumeTwoKeys},
 		{name: "ConsumeAnswersFirstDigest", run: consumeAnswersFirstDigest},
+		{name: "ConsumeMatchesAnyDigest", run: consumeMatchesAnyDigest},
 		{name: "InsertKeepsOlder", run: insertKeepsOlder},
 		{name: "InsertHeldDigest_ErrDuplicate", run: insertHeldDigest},
 		{name: "ReplaceLeavesOnlyTheNew", run: replaceLeavesOnlyTheNew},
@@ -387,6 +388,12 @@ func usedRecordStaysUsed(t *testing.T, s *probe) {
 	s.consumeNotFound(t, "a record inserted as used", r.Purpose, only(r), s.now)
 	s.invalidate(t, "a record inserted as used", r.Purpose, subject, s.now, 0)
 	s.held(t, "a record inserted as used", r)
+	for name, write := range s.writers() {
+		used := s.record(t, s.subject(t))
+		used.UsedAt = s.now.Add(-time.Minute)
+		must(t, name+" of a used record", write(used, s.now))
+		s.consumeNotFound(t, "a record written as used by "+name, used.Purpose, only(used), s.now)
+	}
 }
 
 func emptyBinding(t *testing.T, s *probe) {
@@ -502,6 +509,11 @@ func instantsDecide(t *testing.T, s *probe) {
 		}
 		s.consumeNotFound(t, "one minute after expiry", r.Purpose, only(r), after)
 		s.consume(t, "one minute before expiry", only(r), r, before)
+		early := s.issuedAhead(t, s.subject(t))
+		if s.finder != nil {
+			s.find(t, "by a clock behind the one that issued it", only(early), early, now)
+		}
+		s.consume(t, "by a clock behind the one that issued it", only(early), early, now)
 		s.inserted(t, subject)
 		s.invalidate(t, "one minute after expiry", suitePurpose, subject, after, 0)
 		s.inserted(t, subject)
@@ -554,6 +566,45 @@ func consumeAnswersFirstDigest(t *testing.T, s *probe) {
 		s.consume(t, "the record inserted first asked for first", digests, first, s.now)
 		_, second, digests := s.twoKeys(t)
 		s.consume(t, "the record inserted last asked for first", []keyring.Digest{digests[1], digests[0]}, second, s.now)
+	}
+}
+
+// The caller hands over a digest for each of its keys. After a change of keys the
+// first one is not held: a Consume that gives up there refuses every link in
+// flight.
+func consumeMatchesAnyDigest(t *testing.T, s *probe) {
+	for at, where := range []string{"first", "in the middle", "last"} {
+		r := s.record(t, s.subject(t))
+		digests := append(secret(t, s.ring), secret(t, s.ring)[1])
+		r.Digest = digests[at]
+		s.insert(t, r, s.now)
+		s.consume(t, "the match "+where, digests, r, s.now)
+		s.consumeNotFound(t, "the match "+where+", again", r.Purpose, digests, s.now)
+	}
+	s.behindDead(t, func(why string, digests []keyring.Digest, live token.Record) {
+		s.consume(t, why, digests, live, s.now)
+		s.consumeNotFound(t, why+", again", live.Purpose, digests, s.now)
+	})
+}
+
+// behindDead stores a live record whose digest comes after that of a dead one,
+// once for each way to be dead, and passes both digests and the live record to
+// check.
+func (s *probe) behindDead(t *testing.T, check func(why string, digests []keyring.Digest, live token.Record)) {
+	t.Helper()
+	for _, state := range []string{"used", "expired"} {
+		digests := secret(t, s.ring)
+		dead, live := s.record(t, s.subject(t)), s.record(t, s.subject(t))
+		dead.Digest, live.Digest = digests[0], digests[1]
+		if state == "expired" {
+			dead.IssuedAt, dead.ExpiresAt = s.now.Add(-2*time.Hour), s.now.Add(-time.Hour)
+		}
+		s.insert(t, dead, dead.IssuedAt)
+		s.insert(t, live, s.now)
+		if state == "used" {
+			s.consume(t, "the record to use", only(dead), dead, s.now)
+		}
+		check("a live record behind one that is "+state, digests, live)
 	}
 }
 
@@ -611,12 +662,25 @@ func replaceLeavesOnlyTheNew(t *testing.T, s *probe) {
 	expired := s.record(t, subject)
 	expired.IssuedAt, expired.ExpiresAt = s.now.Add(-2*time.Hour), s.now.Add(-time.Hour)
 	s.insert(t, expired, expired.IssuedAt)
+	ahead := s.issuedAhead(t, subject)
 	next := s.record(t, subject)
 	s.replace(t, next, s.now)
+	s.spent(t, "an older token issued by a clock that runs ahead", ahead)
 	s.spent(t, "the first older token", first)
 	s.spent(t, "the second older token", second)
 	s.spent(t, "an older token that had expired", expired)
 	s.consume(t, "the token of the Replace", only(next), next, s.now)
+}
+
+// issuedAhead stores a token of subject that a clock a minute ahead of s.now
+// issued. A clock that runs behind must spend it all the same: nothing but the
+// use and the expiry of a record decides whether it is live.
+func (s *probe) issuedAhead(t *testing.T, subject string) token.Record {
+	t.Helper()
+	r := s.record(t, subject)
+	r.IssuedAt, r.ExpiresAt = s.now.Add(time.Minute), s.now.Add(time.Hour)
+	s.insert(t, r, r.IssuedAt)
+	return r
 }
 
 // others stores a token of another subject and one of another purpose, and
@@ -657,7 +721,9 @@ func replaceHeldDigest(t *testing.T, s *probe) {
 func invalidateSpendsAndCounts(t *testing.T, s *probe) {
 	subject := s.subject(t)
 	first, second := s.inserted(t, subject), s.inserted(t, subject)
-	s.invalidate(t, "two live tokens", suitePurpose, subject, s.now, 2)
+	ahead := s.issuedAhead(t, subject)
+	s.invalidate(t, "three live tokens, one issued by a clock that runs ahead", suitePurpose, subject, s.now, 3)
+	s.spent(t, "the token issued ahead", ahead)
 	s.spent(t, "the first token", first)
 	s.spent(t, "the second token", second)
 	s.invalidate(t, "the same subject again", suitePurpose, subject, s.now, 0)
@@ -802,6 +868,7 @@ func findMatchesAnyDigest(t *testing.T, s *probe) {
 	s.find(t, "the match first", []keyring.Digest{r.Digest, unheld}, r, s.now)
 	s.find(t, "the match last", []keyring.Digest{unheld, r.Digest}, r, s.now)
 	s.find(t, "the match in the middle", []keyring.Digest{unheld, r.Digest, another}, r, s.now)
+	s.behindDead(t, func(why string, digests []keyring.Digest, live token.Record) { s.find(t, why, digests, live, s.now) })
 }
 
 func findRefusals(t *testing.T, s *probe) {
@@ -828,6 +895,14 @@ func importThenConsume(t *testing.T, s *probe) {
 // The attack: a move that runs again after a change of keys gives a spent secret
 // a fresh live record (replay, CWE-294).
 func importHeldDigest(t *testing.T, s *probe) {
+	// A ring holds any number of keys: the digest of the third counts too.
+	three := append(secret(t, s.ring), secret(t, s.ring)[1])
+	last := s.record(t, s.subject(t))
+	last.Digest = three[2]
+	s.insert(t, last, s.now)
+	moved := s.record(t, last.Subject)
+	moved.Digest = three[0]
+	requireAlone(t, "Import of a secret held under its third key", s.imports.Import(s.ctx, moved, three, s.now), store.ErrDuplicate)
 	for _, heldKey := range []int{0, 1} {
 		for _, state := range []string{"live", "used", "expired"} {
 			digests := secret(t, s.ring)
@@ -845,6 +920,11 @@ func importHeldDigest(t *testing.T, s *probe) {
 			next.Digest, next.IssuedAt, next.ExpiresAt = digests[0], now, now.Add(time.Hour)
 			what := "Import of a secret held under key " + []string{"active", "other"}[heldKey] + " by a record that is " + state
 			requireAlone(t, what, s.imports.Import(s.ctx, next, digests, now), store.ErrDuplicate)
+			// The secret is one grant, whoever and whatever it is moved in for.
+			other, another := next, next
+			other.Subject, another.Purpose = s.subject(t), otherPurpose
+			requireAlone(t, what+", for another subject", s.imports.Import(s.ctx, other, digests, now), store.ErrDuplicate)
+			requireAlone(t, what+", for another purpose", s.imports.Import(s.ctx, another, digests, now), store.ErrDuplicate)
 			s.unchanged(t, what, state, r)
 			s.consumeNotFound(t, what+": a new record", next.Purpose, only(next), now)
 		}
