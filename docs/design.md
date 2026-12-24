@@ -5,7 +5,7 @@ is the canonical design: what exists and what is decided, each with its reason.
 Each package's doc comment is its API contract; this document is why it has that
 shape. Open questions are tracked outside this document.
 
-Module `github.com/meysam81/go-auth/v2`, Go 1.26 or newer. G2 and G3 each get
+Module `github.com/meysam81/go-auth/v2`, Go 1.26.12 or newer. G2 and G3 each get
 a design pass, folded in here, before their code. The alpha.4 slice (§2) had a
 pass of its own, which decides the contracts of the packages it ships; the v1
 parity tables for their areas (§9) stay with the G2 and G3 passes.
@@ -1317,8 +1317,9 @@ with the G2 and G3 passes of those areas.
 8. **`go-webauthn/webauthn`, pinned exactly; its checks are kept here too.** It
    is effectively single-maintainer, so every bump reads its changelog and runs
    the full suite, and the §6.2 checks stay in this package even where
-   go-webauthn also performs them. Go 1.26 is the floor because go-webauthn
-   v0.18 requires it. JSON goes through the standard library's `encoding/json`,
+   go-webauthn also performs them. Go 1.26.12 is the floor: go-webauthn v0.18
+   requires Go 1.26, and earlier 1.26 patch releases have known standard-library
+   vulnerabilities. JSON goes through the standard library's `encoding/json`,
    because go-webauthn's options rely on its `omitzero`.
 9. **v2 is built on a `v2` branch until `v2.0.0`**, so `main` never offers less
    than v1 did; branches and releases are in `docs/ci.md`.
