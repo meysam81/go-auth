@@ -201,6 +201,17 @@ linters:
             - github.com/meysam81/go-auth/v2/internal/mutant$
             - github.com/meysam81/go-auth/v2/internal/roundtrip$
 
+        authtest/attempttest:
+          files:
+            - "${base-path}/authtest/attempttest/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/attempt$
+            - github.com/meysam81/go-auth/v2/internal/mutant$
+            - github.com/meysam81/go-auth/v2/internal/roundtrip$
+
         authtest/webauthntest:
           files:
             - "${base-path}/authtest/webauthntest/*.go"
@@ -257,6 +268,7 @@ linters:
             - "!${base-path}/authtest/*.go"
             - "!${base-path}/authtest/flowtest/*.go"
             - "!${base-path}/authtest/webauthntest/*.go"
+            - "!${base-path}/authtest/attempttest/*.go"
             - "!${base-path}/examples/**/*.go"
           list-mode: strict
           allow:
