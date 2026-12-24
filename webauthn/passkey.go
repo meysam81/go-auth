@@ -43,7 +43,7 @@ func (rp *RP) BeginPasskey(ctx context.Context, flows store.FlowStore, opts Pass
 	if err != nil {
 		return Begun{}, fmt.Errorf("webauthn: encode request options: %w", err)
 	}
-	id, err := putFlow(ctx, flows, flowPasskey, &flowPayload{
+	id, err := rp.putFlow(ctx, flows, flowPasskey, &flowPayload{
 		Purpose:   opts.Purpose,
 		RPID:      rp.id,
 		RequireUV: session.UserVerification == protocol.VerificationRequired,

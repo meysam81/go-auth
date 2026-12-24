@@ -108,7 +108,7 @@ func run(log *slog.Logger) error {
 
 	s := &server{
 		rp:    rp,
-		flows: authtest.NewMemoryFlowStore(time.Now),
+		flows: authtest.NewMemoryFlowStore(),
 		store: authtest.NewMemoryWebAuthnStore(),
 		log:   log,
 	}

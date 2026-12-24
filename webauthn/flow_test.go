@@ -20,27 +20,39 @@ import (
 // import authtest, which imports this package.
 type mapFlows struct {
 	flows map[string]store.Flow
+	used  map[string]bool
 	mu    sync.Mutex
 }
 
-func (m *mapFlows) Put(_ context.Context, id string, f store.Flow) error {
+func newMapFlows() *mapFlows {
+	return &mapFlows{flows: make(map[string]store.Flow), used: make(map[string]bool)}
+}
+
+func (m *mapFlows) Put(_ context.Context, id string, f store.Flow, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.flows[id]; ok {
+	if now.IsZero() {
+		return errors.New("put flow: zero now")
+	}
+	if held, ok := m.flows[id]; ok && held.ExpiresAt.After(now) {
 		return store.ErrDuplicate
 	}
 	m.flows[id] = f
+	delete(m.used, id)
 	return nil
 }
 
-func (m *mapFlows) Take(_ context.Context, id string) (store.Flow, error) {
+func (m *mapFlows) Take(_ context.Context, id, kind string, now time.Time) (store.Flow, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if now.IsZero() {
+		return store.Flow{}, errors.New("take flow: zero now")
+	}
 	f, ok := m.flows[id]
-	if !ok {
+	if !ok || m.used[id] || f.Kind != kind || !f.ExpiresAt.After(now) {
 		return store.Flow{}, store.ErrNotFound
 	}
-	delete(m.flows, id)
+	m.used[id] = true
 	return f, nil
 }
 
@@ -72,9 +84,15 @@ func validPayload(rp *RP) flowPayload {
 	}
 }
 
+// testNow is the clock of newTestRP, a minute before validPayload's session
+// expires.
+var testNow = time.Unix(1_699_999_940, 0).UTC()
+
 func newTestRP(t *testing.T) *RP {
 	t.Helper()
-	rp, err := New(validConfig())
+	cfg := validConfig()
+	cfg.Now = func() time.Time { return testNow }
+	rp, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -87,8 +105,8 @@ func TestFlow_RoundTripsSessionData(t *testing.T) {
 	t.Parallel()
 	rp := newTestRP(t)
 	in := validPayload(rp)
-	flows := &mapFlows{flows: make(map[string]store.Flow)}
-	id, err := putFlow(t.Context(), flows, flowRegister, &in, in.Session.Expires)
+	flows := newMapFlows()
+	id, err := rp.putFlow(t.Context(), flows, flowRegister, &in, in.Session.Expires)
 	if err != nil {
 		t.Fatalf("putFlow: %v", err)
 	}
@@ -142,8 +160,8 @@ func TestTakeFlow_StoreFaults(t *testing.T) {
 			rp := newTestRP(t)
 			p := validPayload(rp)
 			tc.edit(&p)
-			flows := &mapFlows{flows: make(map[string]store.Flow)}
-			id, err := putFlow(t.Context(), flows, flowRegister, &p, p.Session.Expires)
+			flows := newMapFlows()
+			id, err := rp.putFlow(t.Context(), flows, flowRegister, &p, p.Session.Expires)
 			if err != nil {
 				t.Fatalf("putFlow: %v", err)
 			}
@@ -179,8 +197,8 @@ func TestTakeFlow_PasskeyStoreFaults(t *testing.T) {
 			p := validPayload(rp)
 			p.Subject, p.Handle, p.Session.UserID = "", nil, nil
 			tc.edit(&p)
-			flows := &mapFlows{flows: make(map[string]store.Flow)}
-			id, err := putFlow(t.Context(), flows, flowPasskey, &p, p.Session.Expires)
+			flows := newMapFlows()
+			id, err := rp.putFlow(t.Context(), flows, flowPasskey, &p, p.Session.Expires)
 			if err != nil {
 				t.Fatalf("putFlow: %v", err)
 			}
@@ -223,8 +241,8 @@ func TestTakeFlow_SecondFactorStoreFaults(t *testing.T) {
 			p := validPayload(rp)
 			p.Session.Extensions, p.Session.CredParams, p.Session.Mediation = protocol.SessionExtensions{}, nil, ""
 			tc.edit(&p)
-			flows := &mapFlows{flows: make(map[string]store.Flow)}
-			id, err := putFlow(t.Context(), flows, flowSecondFactor, &p, p.Session.Expires)
+			flows := newMapFlows()
+			id, err := rp.putFlow(t.Context(), flows, flowSecondFactor, &p, p.Session.Expires)
 			if err != nil {
 				t.Fatalf("putFlow: %v", err)
 			}

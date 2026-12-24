@@ -59,7 +59,7 @@ func newFlowID() (string, error) {
 
 // putFlow stores p as a flow of kind under a fresh ID, expiring at expires,
 // and returns the ID.
-func putFlow(ctx context.Context, flows store.FlowStore, kind string, p *flowPayload, expires time.Time) (string, error) {
+func (rp *RP) putFlow(ctx context.Context, flows store.FlowStore, kind string, p *flowPayload, expires time.Time) (string, error) {
 	id, err := newFlowID()
 	if err != nil {
 		return "", err
@@ -68,7 +68,7 @@ func putFlow(ctx context.Context, flows store.FlowStore, kind string, p *flowPay
 	if err != nil {
 		return "", fmt.Errorf("webauthn: encode flow: %w", err)
 	}
-	if err = flows.Put(ctx, id, store.Flow{Kind: kind, Payload: payload, ExpiresAt: expires}); err != nil {
+	if err = flows.Put(ctx, id, store.Flow{Kind: kind, Payload: payload, ExpiresAt: expires}, rp.now()); err != nil {
 		return "", fmt.Errorf("webauthn: store flow: %w", err)
 	}
 	return id, nil
@@ -84,7 +84,7 @@ func (rp *RP) takeFlow(ctx context.Context, flows store.FlowStore, e Expect, kin
 	if e.FlowID == "" {
 		return flowPayload{}, fail(ErrInvalidCredentials, "no flow ID", nil)
 	}
-	f, err := flows.Take(ctx, e.FlowID)
+	f, err := flows.Take(ctx, e.FlowID, kind, rp.now())
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return flowPayload{}, fail(ErrInvalidCredentials, "flow missing, expired or already used", nil)

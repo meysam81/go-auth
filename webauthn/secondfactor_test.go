@@ -707,7 +707,7 @@ func TestSecondFactor_FlowOfAnotherKind(t *testing.T) {
 		foreign := puts[len(puts)-1].flow
 		foreign.Kind = "webauthn.passkey"
 		const foreignID = "foreign-flow-id"
-		if err := h.flows.Put(t.Context(), foreignID, foreign); err != nil {
+		if err := h.flows.Put(t.Context(), foreignID, foreign, h.clock.Now()); err != nil {
 			t.Fatalf("Put: %v", err)
 		}
 		e := stepUpExpect(alice, b)
@@ -794,8 +794,8 @@ func TestSecondFactor_OversizedResponse(t *testing.T) {
 				return
 			}
 			h.requireStepUpRefused(t, err, alice)
-			if _, takes := h.flows.recorded(); takes != takesBefore {
-				t.Fatalf("an oversized response reached the flow store (%d Take calls)", takes-takesBefore)
+			if _, takes := h.flows.recorded(); len(takes) != len(takesBefore) {
+				t.Fatalf("an oversized response reached the flow store (%d Take calls)", len(takes)-len(takesBefore))
 			}
 		})
 	}

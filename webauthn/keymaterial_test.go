@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/meysam81/go-auth/v2/authtest"
 	"github.com/meysam81/go-auth/v2/store"
@@ -356,8 +357,8 @@ func TestFinishRegistration_HMACCreateSecretMustBeDeleted(t *testing.T) {
 // write would.
 type requestingFlows struct{ store.FlowStore }
 
-func (s requestingFlows) Take(ctx context.Context, id string) (store.Flow, error) {
-	f, err := s.FlowStore.Take(ctx, id)
+func (s requestingFlows) Take(ctx context.Context, id, kind string, now time.Time) (store.Flow, error) {
+	f, err := s.FlowStore.Take(ctx, id, kind, now)
 	if err != nil {
 		return f, err
 	}

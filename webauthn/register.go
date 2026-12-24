@@ -58,7 +58,7 @@ func (rp *RP) BeginRegistration(ctx context.Context, flows store.FlowStore, cred
 	if err != nil {
 		return Begun{}, fmt.Errorf("webauthn: encode creation options: %w", err)
 	}
-	id, err := putFlow(ctx, flows, flowRegister, &flowPayload{
+	id, err := rp.putFlow(ctx, flows, flowRegister, &flowPayload{
 		Purpose:   opts.Purpose,
 		Subject:   sub.ID,
 		Handle:    handle,

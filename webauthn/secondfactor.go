@@ -69,7 +69,7 @@ func (rp *RP) BeginSecondFactor(ctx context.Context, flows store.FlowStore, cred
 	if err != nil {
 		return Begun{}, fmt.Errorf("webauthn: encode request options: %w", err)
 	}
-	id, err := putFlow(ctx, flows, flowSecondFactor, &flowPayload{
+	id, err := rp.putFlow(ctx, flows, flowSecondFactor, &flowPayload{
 		Purpose:   opts.Purpose,
 		Subject:   subject,
 		Handle:    handle,

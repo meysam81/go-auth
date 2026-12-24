@@ -57,37 +57,43 @@ func (c *clock) Advance(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
-// flowRecorder is a store.FlowStore that records every Put and counts Takes.
+// flowRecorder is a store.FlowStore that records every Put and Take.
 type flowRecorder struct {
 	store.FlowStore
 	puts  []putCall
-	takes int
+	takes []takeCall
 	mu    sync.Mutex
 }
 
 type putCall struct {
 	id   string
 	flow store.Flow
+	now  time.Time
 }
 
-func (r *flowRecorder) Put(ctx context.Context, id string, f store.Flow) error {
+type takeCall struct {
+	id, kind string
+	now      time.Time
+}
+
+func (r *flowRecorder) Put(ctx context.Context, id string, f store.Flow, now time.Time) error {
 	r.mu.Lock()
-	r.puts = append(r.puts, putCall{id: id, flow: f})
+	r.puts = append(r.puts, putCall{id: id, flow: f, now: now})
 	r.mu.Unlock()
-	return r.FlowStore.Put(ctx, id, f)
+	return r.FlowStore.Put(ctx, id, f, now)
 }
 
-func (r *flowRecorder) Take(ctx context.Context, id string) (store.Flow, error) {
+func (r *flowRecorder) Take(ctx context.Context, id, kind string, now time.Time) (store.Flow, error) {
 	r.mu.Lock()
-	r.takes++
+	r.takes = append(r.takes, takeCall{id: id, kind: kind, now: now})
 	r.mu.Unlock()
-	return r.FlowStore.Take(ctx, id)
+	return r.FlowStore.Take(ctx, id, kind, now)
 }
 
-func (r *flowRecorder) recorded() ([]putCall, int) {
+func (r *flowRecorder) recorded() ([]putCall, []takeCall) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.puts), r.takes
+	return slices.Clone(r.puts), slices.Clone(r.takes)
 }
 
 // listOverride is a CredentialStore whose List answers from a function.
@@ -115,7 +121,9 @@ type takeOutage struct {
 	err error
 }
 
-func (s takeOutage) Take(context.Context, string) (store.Flow, error) { return store.Flow{}, s.err }
+func (s takeOutage) Take(context.Context, string, string, time.Time) (store.Flow, error) {
+	return store.Flow{}, s.err
+}
 
 // ensureOverride is a HandleStore whose Ensure answers handle and err.
 type ensureOverride struct {
@@ -151,7 +159,7 @@ func newHarness(t *testing.T, edit func(*webauthn.Config)) *harness {
 	return &harness{
 		rp:    rp,
 		clock: clk,
-		flows: &flowRecorder{FlowStore: authtest.NewMemoryFlowStore(clk.Now)},
+		flows: &flowRecorder{FlowStore: authtest.NewMemoryFlowStore()},
 		creds: authtest.NewMemoryWebAuthnStore(),
 	}
 }
@@ -584,7 +592,7 @@ func TestRegister_FlowOfAnotherKind(t *testing.T) {
 	foreign := puts[0].flow
 	foreign.Kind = "webauthn.passkey"
 	const foreignID = "foreign-flow-id"
-	if err := h.flows.Put(t.Context(), foreignID, foreign); err != nil {
+	if err := h.flows.Put(t.Context(), foreignID, foreign, h.clock.Now()); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 
@@ -623,8 +631,8 @@ func TestRegister_EmptyFlowID(t *testing.T) {
 	h := newHarness(t, nil)
 	_, err := h.attempt(t, passkeyAuthenticator(t), alice, passkey, func(e *webauthn.Expect) { e.FlowID = "" })
 	h.requireRefused(t, err, alice)
-	if _, takes := h.flows.recorded(); takes != 0 {
-		t.Fatalf("an empty flow ID reached the store (%d Take calls)", takes)
+	if _, takes := h.flows.recorded(); len(takes) != 0 {
+		t.Fatalf("an empty flow ID reached the store (%d Take calls)", len(takes))
 	}
 }
 
@@ -703,8 +711,8 @@ func TestRegister_OversizedResponse(t *testing.T) {
 			_, err := h.finish(t, expectFor(alice, b), resp)
 			if tc.refuse {
 				h.requireRefused(t, err, alice)
-				if _, takes := h.flows.recorded(); takes != 0 {
-					t.Fatalf("an oversized response reached the flow store (%d Take calls)", takes)
+				if _, takes := h.flows.recorded(); len(takes) != 0 {
+					t.Fatalf("an oversized response reached the flow store (%d Take calls)", len(takes))
 				}
 				return
 			}

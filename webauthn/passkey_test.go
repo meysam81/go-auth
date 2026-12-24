@@ -743,8 +743,8 @@ func TestPasskey_OversizedResponse(t *testing.T) {
 				return
 			}
 			h.requireSignInRefused(t, err, webauthn.ErrInvalidCredentials, alice)
-			if _, takes := h.flows.recorded(); takes != takesBefore {
-				t.Fatalf("an oversized response reached the flow store (%d Take calls)", takes-takesBefore)
+			if _, takes := h.flows.recorded(); len(takes) != len(takesBefore) {
+				t.Fatalf("an oversized response reached the flow store (%d Take calls)", len(takes)-len(takesBefore))
 			}
 		})
 	}
@@ -1157,7 +1157,7 @@ func TestPasskey_FlowOfAnotherKind(t *testing.T) {
 	foreign := puts[len(puts)-1].flow
 	foreign.Kind = "webauthn.second_factor"
 	const foreignID = "foreign-flow-id"
-	if err := h.flows.Put(t.Context(), foreignID, foreign); err != nil {
+	if err := h.flows.Put(t.Context(), foreignID, foreign, h.clock.Now()); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 
