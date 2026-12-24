@@ -28,6 +28,11 @@ authtest github.com/tinylib/msgp/msgp
 authtest github.com/x448/float16
 authtest golang.org/x/crypto/ocsp
 authtest golang.org/x/sys/unix
+keyring golang.org/x/crypto/chacha20
+keyring golang.org/x/crypto/chacha20poly1305
+keyring golang.org/x/crypto/internal/alias
+keyring golang.org/x/crypto/internal/poly1305
+keyring golang.org/x/sys/cpu
 webauthn github.com/fxamacker/cbor/v2
 webauthn github.com/go-viper/mapstructure/v2
 webauthn github.com/go-viper/mapstructure/v2/internal/errors

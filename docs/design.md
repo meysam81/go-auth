@@ -124,8 +124,8 @@ what its row lists, beside the standard library.
 | ----------------------------------------------------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | `amr`                                                                   | built                   | methods, factor classes, policy, credential state                                                                                                                     | none                                                                                      | none                                                                      |
 | `store`                                                                 | built, changes designed | the single-use `FlowStore`, shared sentinels, flow ids                                                                                                                | none                                                                                      | none                                                                      |
-| `audit`                                                                 | designed                | the closed event vocabulary, a required `Logger`, `Discard`, a `log/slog` adapter                                                                                     | `amr`                                                                                     | none                                                                      |
-| `keyring`                                                               | designed                | key ids and states, per-purpose subkeys, self-describing digests and sealed values, two-phase rotation, the `Secret` type                                             | none                                                                                      | `golang.org/x/crypto`                                                     |
+| `audit`                                                                 | built                   | the closed event vocabulary, a required `Logger`, `Discard`, a `log/slog` adapter                                                                                     | `amr`                                                                                     | none                                                                      |
+| `keyring`                                                               | built                   | key ids and states, per-purpose subkeys, self-describing digests and sealed values, two-phase rotation, the `Secret` type                                             | none                                                                                      | `golang.org/x/crypto`                                                     |
 | `httpx`                                                                 | designed                | outbound clients                                                                                                                                                      | none                                                                                      | none                                                                      |
 | `hash`                                                                  | designed                | password hashing: argon2id written, bcrypt imported, parameter bounds, a concurrency limiter, equal-cost verification                                                 | none                                                                                      | `golang.org/x/crypto` (`argon2`, `bcrypt`)                                |
 | `token`                                                                 | designed                | one-time secrets: mint, keyed digest, check, single-winner consume, invalidation per subject                                                                          | `keyring`, `audit`, `store`                                                               | none                                                                      |
@@ -642,11 +642,298 @@ the flow id grammar and `TakeFirst`) is designed and arrives with the change to 
 
 ### 6.3 `audit`: the events the primitives emit
 
-Designed; not yet built. Its contract is published with the package.
+`audit` is the closed event vocabulary, the `Logger` every emitting primitive requires, the explicit
+`Discard` and a `log/slog` adapter. It never stores, buffers, retries or enriches an event, never
+sees an `http.Request`, and has no free-form field a credential could be put into.
+
+```go
+type Logger interface {
+	// Log records e. It is safe for concurrent use. ctx carries the caller's values and no
+	// cancellation or deadline: the logger sets its own. An error fails the emitting call.
+	Log(ctx context.Context, e Event) error
+}
+
+func Discard() Logger                   // records nothing, never fails
+func Require(l Logger) error            // refuses nil, a typed nil included
+func Record(ctx context.Context, l Logger, e Event) error // detaches ctx; failures are ErrNotRecorded
+var ErrNotRecorded = errors.New("audit: event not recorded") // not a verification sentinel
+
+func CredentialRef(credentialID []byte) string // base64url of the first 16 bytes of SHA-256
+
+func NewSlog(l *slog.Logger) (*Slog, error) // refuses nil and a handler not enabled at Info
+func (s *Slog) Log(ctx context.Context, e Event) error
+func (s *Slog) Dropped() uint64 // events the handler's level dropped
+
+type Event interface { // implemented only here
+	Kind() Kind      // stable snake_case name
+	Refusal() bool   // warning level
+	sealed()
+}
+type Kind string     // NoKind is the zero value and is never emitted
+type Reason string   // a closed set; NoReason is not a cause
+```
+
+The reasons are `malformed`, `unknown`, `not_active`, `expired`, `idle`, `used`,
+`credential_changed`, `mint_raced`, `not_admitted`, `factor_required`, `locked`, `replayed`, `flow`,
+`binding`, `signature`, `claims`, `provider`, `input`, `subject`, `origin`, `fetch_site` and
+`too_many_failures`.
+
+Each event is an exported struct passed by value, and its kind is the snake_case of its name. The
+refusals log at warning, the rest at info.
+
+| Event                                                          | Fields                                                         |
+| -------------------------------------------------------------- | -------------------------------------------------------------- |
+| `SessionMinted`                                                | `Subject`, `Family`, `Replaced`, `Methods`                     |
+| `SessionRefused`                                               | `Family`, `Reason`                                             |
+| `SessionRefreshed`                                             | `Subject`, `Family`, `Generation`, `Replayed`                  |
+| `SessionReuseDetected`, `SessionRevoked`                       | `Subject`, `Family`                                            |
+| `SessionReauthenticated`                                       | `Subject`, `Family`, `Methods`                                 |
+| `SubjectSessionsRevoked`, `SubjectSessionsPurged`              | `Subject`; revoked also `Kept`, `Count`                        |
+| `TokenIssued`, `TokenConsumed`, `TokenRefused`                 | `Purpose`, `Subject`; refused: `Purpose`, `Reason`             |
+| `AttemptsExceeded`                                             | `Budget`, `Scope`, `Decision`                                  |
+| `PasswordRefused`                                              | `Decision`, `Matched`                                          |
+| `PasswordSucceeded`, `StepUpMarked`, `StepUpLifted`            | none                                                           |
+| `TOTPEnrolled`, `TOTPConfirmed`, `TOTPVerified`, `TOTPRemoved` | `Subject`                                                      |
+| `TOTPRefused`, `TOTPDisabled`, `RecoveryRefused`               | `Subject`, `Reason`                                            |
+| `RecoveryGenerated`, `RecoveryUsed`, `RecoveryRemoved`         | `Subject`; generated: `Count`; used: `Remaining`               |
+| `ChallengeStarted`, `ChallengeCompleted`                       | `Subject`, `Class`, `Action`; completed also `Methods`         |
+| `ChallengeRefused`                                             | `Subject`, `Class`, `Reason`                                   |
+| `PasskeyRegistered`                                            | `Subject`, `CredentialRef`, `UserVerified`                     |
+| `PasskeySignedIn`, `SecondFactorVerified`                      | `Subject`, `CredentialRef`, `UserVerified`, `CounterRegressed` |
+| `WebAuthnRefused`                                              | `Purpose`, `Subject`, `Reason`                                 |
+| `PasskeyCloneSuspected`                                        | `Subject`, `CredentialRef`, `New`                              |
+| `FederationStarted`, `FederationVerified`                      | `Provider`, `Purpose`                                          |
+| `FederationRefused`                                            | `Provider`, `Reason`                                           |
+| `RequestRefused`                                               | `Reason`                                                       |
+
+`CounterRegressed` says a backup-eligible credential's counter did not advance past a non-zero
+stored one (WebAuthn Level 3 section 7.2): not acted on, and a signal an operator can read. The
+`log/slog` adapter writes the kind as the message and as `event`, and each non-empty field under its
+snake_case name (`credential_ref`, `user_verified`, `counter_regressed`, and so on), `methods` as
+`[]string`, booleans and integers always. These names are a contract, because alerting is built on
+them. An event names a credential by `CredentialRef` and never by its id, which would link a log line
+to one person's authenticator (OWASP ASVS 16.2.5). A family id is logged as it is: no operation
+accepts it as proof of anything. Password events carry no identifier, since it is an address.
+
+#### Rules for emitters and loggers
+
+1. The logger is a required constructor argument, checked with `Require`; no events is `Discard()`,
+   by name. Optional wiring must not decide whether security events exist.
+2. Events go through `Record`, and a failure fails the call. The context is detached, so a caller who
+   disconnects cannot erase the event of a guess; a logger without its own deadline can therefore
+   hang the call.
+3. Removal of access is written first and stands. A revocation, purge, disable or one-time spend is
+   written before its event, and on a store that commits on its own it is done whatever the call
+   returns. A revocation, purge or disable in the caller's transaction is committed by the caller:
+   `ErrNotRecorded` is no reason to roll it back. A spend that rides the caller's transaction with the
+   change it authorises rolls back with it: nothing was granted or changed, so this fails closed, and
+   a unit such as a password reset is never kept in part.
+4. A grant is not handed out. When its event fails, the caller gets no token, secret or verified
+   fact. A minted, re-authenticated or restamped family is revoked (a family being replaced stays
+   live); a refresh is not activated and the presented token stays current, because a sink outage
+   must not sign out everyone who refreshed; an issued token's plaintext is discarded; a started
+   challenge is consumed; a consumed token, challenge or spent code stays spent as rule 3 says; a TOTP
+   confirmation stands, since undoing it would leave no factor or restore a replaced secret;
+   registration, `PasswordGuard.Succeeded` and `Lift` log before the write, so nothing is written;
+   an assertion or a federation returns nothing.
+5. A refusal stays a refusal: it matches its sentinel and typed error and also `ErrNotRecorded`, so an
+   outage changes no answer and a clone report is not lost. A verification failure matches exactly
+   one verification sentinel; only `ErrNotRecorded` is joined to it, and an error matching only
+   `ErrNotRecorded` is an infrastructure failure. A call that answers with a value returns the zero
+   value and the error.
+6. A dropped level is not a failure: the adapter asks `Enabled` first and counts drops, because a
+   level change must not stop every sign-in. An error from `Handle` does fail the call, and `NewSlog`
+   refuses a handler that starts disabled at info.
+7. Events carry no token, digest, key, signature, code, address, email, username, claim, session
+   attribute or password. A slice handed to an event is an unmodified copy.
+8. Request facts (address, user agent, request id) are put on `ctx` by the application and read by its
+   logger.
+9. The vocabulary grows in minor releases, so a logger that switches on types keeps a default arm.
+
+Persisted formats and atomic store methods: none. Depends on the standard library and `amr`.
+
+Deliberately out: an asynchronous or batching logger (a queue makes its own loss decision), tamper
+evidence and retention (the sink's). Residuals: the adapter cannot stop an email used as a subject or
+attributes added with `slog.With` (`ReplaceAttr` redacts); a failing sink blocks sign-in and a
+hanging one holds the request; a `CredentialRef` can be matched against stored ids by whoever holds
+them; anonymous refusals are logged at the rate requests arrive, bounded by the request limit.
+
+Proof: constructor tests refuse a typed nil; reflection asserts that every event field is a string,
+`Reason`, integer, bool or `[]amr.Method` and that kinds are unique; a golden test fixes the
+attribute names; and every emitting package proves that a cancelled request still records, that a
+failed log keeps a removal and a refusal and hands out no grant, and that a spend inside a caller's
+transaction is undone with it. Nothing here parses input, so there is no fuzz target.
 
 ### 6.4 `keyring`: one ring of keys, a subkey per use
 
-Designed; not yet built. Its contract is published with the package.
+`keyring` makes every keyed digest and every sealed value in the library, each use under a
+subkey of its own, and holds the `Secret` type for values that grant access. It never reads
+a file or an environment variable, never stores anything, and never exports a subkey or a
+master secret.
+
+```go
+package keyring
+
+type State uint8
+
+const (
+	StateUnset State = iota // refused by New
+	Active                  // makes digests and seals; exactly one per ring
+	VerifyOnly              // only verifies and opens
+)
+
+type Key struct {
+	ID     string // required: 1 to 32 of letters, digits, '.', '_', '-'
+	Secret Secret // required: NewSecret over at least 32 random bytes
+	State  State  // required
+}
+
+// Ring holds one to four keys, is immutable and is safe for concurrent use.
+type Ring struct{ /* unexported */ }
+
+func New(keys ...Key) (*Ring, error)
+
+// Purpose selects a subkey: 1 to 64 lowercase letters, digits, '.', '-', '_',
+// starting with a letter.
+type Purpose string
+
+type Digest []byte // version, key id, HMAC-SHA-256 tag
+type Sealed []byte // version, key id, nonce, XChaCha20-Poly1305 ciphertext
+
+func (d Digest) KeyID() (string, bool)
+func (d Digest) Tag() []byte
+func (d Digest) Equal(o Digest) bool // constant time; false unless both well formed
+func (s Sealed) KeyID() (string, bool)
+
+func (r *Ring) Digest(p Purpose, msg []byte) (Digest, error)
+// Candidates returns one digest per key, the active one first.
+func (r *Ring) Candidates(p Purpose, msg []byte) ([]Digest, error)
+func (r *Ring) Verify(p Purpose, msg []byte, d Digest) bool
+func (r *Ring) VerifyTag(p Purpose, keyID string, msg, tag []byte) bool
+func (r *Ring) ActiveID() string
+func (r *Ring) Seal(p Purpose, aad, plaintext []byte) (Sealed, error)
+func (r *Ring) Open(p Purpose, aad []byte, s Sealed) ([]byte, error)
+
+var ErrOpen = errors.New("keyring: cannot open")
+
+// Frame is the module's only canonical encoding: each part behind its 4-byte
+// big-endian length.
+func Frame(parts ...[]byte) []byte
+
+// Secret prints, logs and marshals as "[redacted]" and is not comparable.
+type Secret struct{ /* unexported */ }
+
+func NewSecret(v string) Secret
+func (s Secret) Reveal() string // the only way to read it
+func (s Secret) IsZero() bool   // true exactly when Reveal returns ""
+```
+
+`Secret` also implements `fmt.Formatter`, `fmt.Stringer`, `fmt.GoStringer`,
+`slog.LogValuer` and `json.Marshaler`; `Ring` has a `Format` method that prints ids and
+states only.
+
+#### Rules
+
+1. **`New` refuses a ring that could not rotate or protect anything**: no key or more than
+   four; a state other than `Active` or `VerifyOnly`; not exactly one `Active` key; an id
+   outside its grammar or used twice; a secret under 32 bytes, used by two keys, or with
+   fewer than 8 distinct byte values. The error names the key id and the rule, never the
+   secret. Two ids with one secret would rotate nothing. The distinct-values rule is a
+   tripwire for a placeholder, not a measure of entropy: a secret comes from a
+   cryptographic random source, because HKDF is not a password KDF and a typed phrase makes
+   every digest and sealed value guessable from a leaked database.
+2. **Everything unusable refuses.** A nil or zero `Ring`, and a purpose outside its grammar
+   (the empty one included), give an error from `Digest`, `Candidates` and `Seal`, `false`
+   from `Verify` and `VerifyTag`, `ErrOpen` from `Open`, and `""` from `ActiveID` on a nil
+   or zero ring. No subkey is derived for a bad purpose, which keeps the derivation string
+   unambiguous.
+3. **`Seal` and `Open` refuse empty associated data.** A value sealed for no owner can be
+   moved to any row.
+4. **An absent value matches nothing.** `NewSecret("")` is absent like a zero `Secret`, so
+   an empty configuration value never passes a required check. A nil or malformed `Digest`
+   equals nothing, itself included, so an empty column never matches an empty value.
+5. **A secret is never printed or encoded.** `Secret` reaches its value through a pointer,
+   since `fmt` cannot call methods on an unexported field, and holds a non-comparable field,
+   so `==` does not compile. `Ring` reaches key material only through something `fmt` never
+   follows (a pointer to a pointer, or a function), because a verb that does not fit a value
+   makes `fmt` follow one pointer. `Key.Secret` is a `Secret`, so a logged configuration
+   stays redacted. This covers printing and encoding only: `Reveal`, a debugger and a heap
+   dump see the value, and Go offers no reliable erasure.
+6. **One subkey per kind and purpose.** HKDF-SHA-256, no salt, info
+   `go-auth/keyring/v1/<kind>/<purpose>`, kind `mac` or `seal`. A digest for one purpose
+   says nothing about another, and no MAC key is an encryption key. The tag is not
+   truncated. A seal uses a random 192-bit nonce and authenticates
+   `Frame(purpose, key id, aad)`; an empty plaintext is allowed.
+7. **`ErrOpen` is one answer** to an unknown key id, a malformed value, another version,
+   purpose, owner or key, and a flipped bit. For a value the application read from its own
+   store it is a configuration or integrity fault, never a wrong credential. The AEAD does
+   not commit to its key; the keys are independent random values and the key id is
+   authenticated, so this opens nothing here.
+
+#### Purposes
+
+One purpose per use. Library purposes begin with a package name; an application's begin
+with `app.`, so the two never meet.
+
+| Purpose                                                   | Kind   | Message or associated data                              |
+| --------------------------------------------------------- | ------ | ------------------------------------------------------- |
+| `session.token`                                           | digest | the token string's bytes, as presented                  |
+| `session.fingerprint`                                     | digest | the subject's credential inputs, framed (see `session`) |
+| `session.successor`, `session.attrs`, `session.confirm`   | seal   | associated data framed by `session`                     |
+| `token.<name>`                                            | digest | the token string's bytes, prefix included               |
+| `attempt.limit.<name>`                                    | digest | `Frame(parts...)`; `<name>` at most 48 characters       |
+| `attempt.guard.<name>.pair`, `.ident`, `.narrow`, `.wide` | digest | `Frame(parts...)`; `<name>` at most 40 characters       |
+| `totp.secret`                                             | seal   | associated data framed by `totp`                        |
+| `recovery.code`                                           | digest | `Frame(subject, normalised code)`                       |
+| `challenge.token`                                         | digest | the hand-off token string's bytes                       |
+| `jwtx.<family>`                                           | digest | the JWS signing input                                   |
+
+#### Persisted formats
+
+```
+Digest   0x01 | n (1 byte) | key id (n bytes) | tag (32 bytes)
+Sealed   0x01 | n (1 byte) | key id (n bytes) | nonce (24) | ciphertext | tag (16)
+```
+
+A parser requires the version, `n` from 1 to 32, a key id inside its grammar and, for a
+digest, an exact total length. A digest is at most 66 bytes. A digest column is binary and
+compares as bytes, never as text under a collation. One column therefore holds version, key
+id and value, and `KeyID` finds the rows under an old key without any key.
+
+#### Rotation, rollback and loss
+
+1. **Two phases.** Ship the new key as `VerifyOnly` to every instance, then make it
+   `Active` and the old one `VerifyOnly`. Promoting first lets an instance on the old ring
+   meet a key it does not have.
+2. Rolling back from phase 2 to phase 1 is safe. Rolling back to a ring without the new key
+   refuses everything made under it.
+3. **Dropping an old key ends everything still made under it.** A digest cannot be re-made,
+   so wait out the longest lifetime that uses it. A sealed value can: `Open`, `Seal`, then
+   compare-and-swap on the old bytes, for every row whose `KeyID` is not `ActiveID()`.
+   Recovery sheets have no lifetime, so their owners regenerate them first.
+4. **A compromised key is removed at once**, with no `VerifyOnly` phase: whoever holds it
+   and can write the database can forge digests. Its sealed values are treated as read.
+5. Losing every key ends every session, voids tokens, budgets, recovery sheets and sealed
+   authenticator secrets. Passwords and passkeys do not depend on it. Back the secret up
+   with the database, and keep the two apart.
+6. **One ring per deployment.** Nothing in a subkey names the deployment, so two
+   environments that share a secret accept each other's digests.
+
+A ring is immutable: a change of keys is a restart.
+
+No store, no audit events (the ring holds no subject). Dependencies: the standard library
+and `golang.org/x/crypto/chacha20poly1305`; no package of this module.
+
+**Out:** key loading, generation and storage (the application passes bytes); a KMS or
+hardware interface (the ring needs the master bytes); bulk re-sealing (the library does not
+know the application's rows); asymmetric keys (`jwtx` holds its own); a deployment label in
+the derivation (one ring per deployment covers it).
+
+**Proof.** Known-answer vectors pin both formats. Named tests cover every `New` refusal,
+purposes that never cross, a wrong purpose, owner or key, every bit flip and truncation, a
+swapped key id, a two-phase rotation, an empty digest, secret and associated data, `Frame`
+part boundaries, and printing: `Secret`, `Key` and `Ring`, bare and nested, under every
+`fmt` verb, `slog` and JSON. Fuzz targets: `Open` and the two `KeyID` parsers.
 
 ### 6.5 `hash`: password hashing
 
