@@ -15,9 +15,7 @@
 # hydra 96.3, internal/outbound 92.9 and oauthrs 96.1 when they landed.
 #
 # examples/passkeys is a runnable demonstration with no tests; it is listed at
-# 0 on purpose so the gate does not treat it as an ungated package. `store`
-# declares interfaces and sentinels only, has no statements, and so produces no
-# coverage rows: the gate has nothing to measure and listing it would fail.
+# 0 on purpose so the gate does not treat it as an ungated package.
 #
 # Raising a floor after new tests land is a one-line change here. LOWERING one
 # is a decision to accept a regression, and belongs in a review, not in a commit
@@ -32,5 +30,6 @@ authtest 85
 hydra 93
 internal/outbound 90
 oauthrs 93
+store 94
 webauthn 92
 examples/passkeys 0

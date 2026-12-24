@@ -123,7 +123,7 @@ what its row lists, beside the standard library.
 | Package                                                                 | Status                  | Owns                                                                                                                                                                  | Imports from this module                                                                  | Other modules                                                             |
 | ----------------------------------------------------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | `amr`                                                                   | built, changes designed | methods, factor classes, policy, credential state                                                                                                                     | none                                                                                      | none                                                                      |
-| `store`                                                                 | built, changes designed | the single-use `FlowStore`, shared sentinels, flow ids                                                                                                                | none                                                                                      | none                                                                      |
+| `store`                                                                 | built                   | the single-use `FlowStore`, shared sentinels, flow ids                                                                                                                | none                                                                                      | none                                                                      |
 | `audit`                                                                 | designed                | the closed event vocabulary, a required `Logger`, `Discard`, a `log/slog` adapter                                                                                     | `amr`                                                                                     | none                                                                      |
 | `keyring`                                                               | designed                | key ids and states, per-purpose subkeys, self-describing digests and sealed values, two-phase rotation, the `Secret` type                                             | none                                                                                      | `golang.org/x/crypto`                                                     |
 | `httpx`                                                                 | designed                | outbound clients                                                                                                                                                      | none                                                                                      | none                                                                      |
@@ -481,29 +481,115 @@ session row or in its token, beside the time of authentication.
 
 ### 6.2 `store`: single-use ceremony state and the shared sentinels
 
-A `Flow` carries the ceremony kind that wrote it (the reader checks it), a
-library-owned payload and an expiry. `Put` never overwrites a flow id. `Take`
-fetches and consumes atomically and is never a get followed by a delete: on a
-READ COMMITTED database two concurrent callers would both see the flow unused.
-The SQL shape is
-`UPDATE flows SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?`,
-judged by the affected-row count. Missing, expired and consumed flows all return
-`store.ErrNotFound`: the difference is an oracle.
+The one opaque store for short-lived state that only the library reads, the two sentinels every store
+shares, and the grammar that keeps a client from spending an application's own flows. It never reads a
+clock, never deletes a flow on its own, never interprets a payload and holds no durable credential.
 
-Flow ids are 256-bit `crypto/rand` values. A flow is never extended or
-rewritten: a ceremony that needs a second round mints a new flow.
+```go
+var (
+	ErrNotFound  = errors.New("store: not found")  // missing, expired and consumed alike
+	ErrDuplicate = errors.New("store: duplicate")  // the unique key the method names is held
+)
 
-The flow store must be as confidential and integrity-protected as the credential
-store. A WebAuthn payload carries the challenge, the RP ID, the allowed
-algorithms, the user-verification requirement and the conditional-create
-exemption from user presence; whoever can rewrite it can relax them. The library
-cross-checks what it can derive from its own configuration (the RP ID, the
-algorithms, that no ceremony is bound to a single origin, that its two
-user-verification records agree) and refuses a mismatch as a store fault; the
-rest it must trust.
+type Flow struct {
+	Kind      string    // which ceremony wrote it; a Take names it; it versions the payload
+	Payload   []byte    // library-owned, or the application's for its own flows
+	ExpiresAt time.Time // usable while now is before it
+}
 
-This is the store on the `v2` branch today. The rest of §4.1 (the kind a `Take` names, the clock it takes,
-the flow id grammar and `TakeFirst`) is designed and arrives with the change to this package.
+type FlowStore interface {
+	// Put stores f under id. While a flow under id has not expired at now, consumed or not,
+	// it returns ErrDuplicate and changes nothing.
+	Put(ctx context.Context, id string, f Flow, now time.Time) error
+	// Take fetches and consumes, atomically, the flow of this kind under id, else ErrNotFound.
+	// A flow of another kind is not found and stays usable.
+	Take(ctx context.Context, id, kind string, now time.Time) (Flow, error)
+}
+
+const AppFlowPrefix = "app." // starts every id an application chooses
+
+func NewFlowID() (string, error)  // 32 random bytes, unpadded base64url
+func ValidFlowID(id string) bool  // 43 characters of the base64url alphabet
+func AppFlowID(name string) string
+// TakeFirst takes id now and returns a FlowStore that answers one Take of id and kind with that result.
+func TakeFirst(ctx context.Context, flows FlowStore, id, kind string, now time.Time) FlowStore
+```
+
+A zero `Flow` has an expiry in the past and is never returned. `Put` refuses an empty id, one that is not valid UTF-8 or holds NUL, an id longer
+than 255 bytes (a store that truncated it could merge two) and an empty `Kind`; `Put` and `Take` refuse a
+zero `now` before touching storage, because every expiry comparison against it passes and each expired
+flow still stored would be takeable. These refusals match no sentinel.
+
+**Two id spaces.** A library ceremony identifies its flow by an id of the library grammar, which travels
+to the client and back. An application may keep flows of its own in the same store under `AppFlowID`
+ids. The sets are disjoint: an `AppFlowID` value contains a `.`, which `ValidFlowID` refuses. Every
+library function that takes a flow id from a client calls `ValidFlowID` before `Take` and refuses
+anything else as an unknown flow, so a client naming an application's flow can neither consume it nor
+learn that it exists. Library ids of different ceremonies have one shape and some travel in URLs, so
+`Take` also names the kind: an id seen in one ceremony and posted to another burns nothing. A caller who
+posts a live flow's id to the same ceremony still consumes it; a ceremony whose id is widely visible
+checks what binds it to the browser before it takes (`oidcrp`). An application takes its own flows by an
+id built from state the server holds, never from a string the client sent.
+
+**`TakeFirst`.** A `Finish` often writes in the application's transaction, while the flow must stay
+consumed when that transaction rolls back. The caller takes first, with a store outside any transaction,
+and runs the ceremony inside the transaction against the returned store. When the id is not of the
+library grammar or `now` is zero, no store call is made (otherwise a client could burn an application
+flow by naming it); the returned store answers `ErrNotFound` for the first and an error matching no
+sentinel for the second. A nil `flows` is a
+programming error: the returned store answers every call with an error. Otherwise the store answers the first `Take` of the same id and kind with the
+result, whatever `now` it is given, and every other `Take` with `ErrNotFound`; one caller wins. Its `Put`
+writes nothing and returns an error, since nothing that finishes a ceremony begins one. It does not suit
+an `oidcrp` callback, which checks the browser binding first. A registration calls it and adds its own
+writes around `FinishRegistration`. An assertion may set a clone mark and then fail: the transaction
+commits on `ErrCloneSuspected` so the mark survives, raises the credential epoch for a new mark, and
+returns the error afterwards.
+
+**Invariants.**
+
+1. Take outside any transaction that may roll back, or a failed `Finish` leaves the flow reusable.
+2. Purge only expired flows. Deleting a consumed flow early frees its id, which re-arms an application
+   flow with a derived id.
+3. Rate-limit every unauthenticated `Begin`: each writes a flow.
+4. Protect the flow store like the credential store: a payload carries what the finishing ceremony
+   enforces, so whoever can rewrite it can relax it.
+
+**Atomic methods.**
+
+- `Put`: of concurrent calls with one id exactly one stores, and the id is held until `ExpiresAt`
+  whether or not consumed, so a second `Put` cannot re-arm a taken flow. Whether an expired id may be
+  stored again is unspecified, and a `Put` of a flow already expired may succeed but is never taken. SQL
+  is one `INSERT ... ON CONFLICT (id) DO NOTHING` judged by the row count; Redis is one script that
+  deletes an expired key before rewriting it and keeps the key at least a minute past expiry.
+- `Take`: at most one of concurrent callers receives the flow. Never a get followed by a delete, which
+  READ COMMITTED would let two callers pass. It is one conditional `UPDATE` setting a consumed mark
+  where id and kind match, the mark is unset and `expires_at > now`; Redis does the same in one script and
+  never deletes the key, or a later `Put` would accept the id. Missing, expired, consumed and wrong-kind
+  answer `ErrNotFound` and write nothing, since the difference is an oracle.
+
+A store holds ids of up to 255 bytes compared as bytes, kinds of up to 64 bytes and payloads of at least
+64 KiB, byte for byte, with instants kept to the microsecond.
+
+**Persisted format.** `Kind`, `Payload`, `ExpiresAt` and a consumed mark in the store's own terms. No
+version byte or key id: the `Kind` string versions the payload. A rollback or format change costs the
+flows in flight, which fail once and are restarted; flows live minutes.
+
+**Audit events:** none; the ceremonies emit. **Dependencies:** the standard library only.
+
+**Out.** No list, delete or extend, and no payload encryption: the store is trusted. Typed challenge
+state lives in `challenge`. **Residuals.** Expiry is judged by the caller's clock: a slow instance accepts
+an expired flow for the length of its lag, and a fast one refuses early. A store that can lose an
+acknowledged write gives back a consumed flow, so a captured response replays until expiry; give the flow
+store the durability of the credential store.
+
+**Proof.** `authtest/flowtest` checks round-trip, one winner under concurrency, the expiry boundaries,
+held ids, that another kind leaves a flow usable, zero-`now` refusal, byte comparison and the size floors,
+with instants far from the wall clock and every raced method run through the seam or declared atomic.
+Its mutant stores (a get-then-delete `Take`, a `Take` that ignores expiry or kind, a `Put` that overwrites
+or accepts a consumed id, a zero `now` accepted, case-folded ids, a store clock) must each fail. The
+package tests cover `TakeFirst` and the id grammar, every package that takes a client's flow id tests that
+an application id makes no store call, and `ValidFlowID` is fuzzed. Until `authtest` is split, the suite
+is `authtest.FlowStoreSuite`, without the seam and the mutant stores.
 
 ### 6.3 `audit`: the events the primitives emit
 
