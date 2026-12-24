@@ -75,9 +75,11 @@ linters:
       #
       # A file must satisfy every rule that matches it, so no rule here covers
       # the whole tree. An entry is a prefix unless it ends in `$`: a package of
-      # this module always does, or `store` would also allow `store/anything`.
+      # this module does, or `store` would also allow `store/anything`. Only the
+      # examples and the tests may import every package, by the prefix.
       #
-      # A new package adds its rule here and its line under `unlisted`.
+      # A new package adds its rule here and its line under `unlisted`. The line
+      # without the rule would leave the package with no limit at all.
       rules:
         amr:
           files:
@@ -147,20 +149,20 @@ linters:
             - github.com/meysam81/go-auth/v2/webauthn$
             - github.com/go-webauthn/webauthn/
 
-        # An example may import any package; the list names what this one uses.
-        examples/passkeys:
+        # An example shows how the packages fit together, so it may import any of
+        # them. No package may import an example.
+        examples:
           files:
-            - "${base-path}/examples/passkeys/*.go"
+            - "${base-path}/examples/**/*.go"
             - "!$test"
           list-mode: strict
           allow:
             - $gostd
-            - github.com/meysam81/go-auth/v2/authtest$
-            - github.com/meysam81/go-auth/v2/store$
-            - github.com/meysam81/go-auth/v2/webauthn$
+            - github.com/meysam81/go-auth/v2/
 
-        # A test may import any package of this module: the suites in authtest
-        # reach every package they prove. The outside modules stay limited.
+        # The boundaries between packages are for the code a consumer compiles, so
+        # a test may import any package of this module, such as the suites in
+        # authtest. The outside modules stay limited.
         tests:
           files:
             - $test
@@ -183,7 +185,7 @@ linters:
             - "!${base-path}/hydra/*.go"
             - "!${base-path}/internal/outbound/*.go"
             - "!${base-path}/authtest/*.go"
-            - "!${base-path}/examples/passkeys/*.go"
+            - "!${base-path}/examples/**/*.go"
           list-mode: strict
           allow:
             - $gostd
