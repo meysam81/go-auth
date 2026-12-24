@@ -134,6 +134,9 @@ type CredentialStore interface {
 	// matched one even when it already holds at: count matched rows, not
 	// changed ones. A zero at is refused the same way: it would read back as no
 	// mark.
+	//
+	// ctx keeps the request's values and not its cancellation, so that a client
+	// that hangs up cannot lose the mark, and it ends after ten seconds: heed it.
 	MarkCloneSuspected(ctx context.Context, subject string, id []byte, at time.Time) error
 }
 

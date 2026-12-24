@@ -1,6 +1,7 @@
 package webauthn_test
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"slices"
@@ -99,16 +100,22 @@ func (r *trial) answer(t *testing.T, tampers ...webauthntest.Tamper) {
 // this call alone. A value beside an error is a failure of the test.
 func (r *trial) finish(t *testing.T) error {
 	t.Helper()
+	return r.finishIn(t.Context(), t)
+}
+
+// finishIn is finish for a request whose context is ctx.
+func (r *trial) finishIn(ctx context.Context, t *testing.T) error {
+	t.Helper()
 	r.h.log.reset()
 	r.credential, r.verified = webauthn.Credential{}, webauthn.Verified{}
 	var err error
 	switch r.kind {
 	case webauthn.KindRegistration:
-		r.credential, err = r.h.rp.FinishRegistration(t.Context(), r.flows, r.creds, r.expect, r.response)
+		r.credential, err = r.h.rp.FinishRegistration(ctx, r.flows, r.creds, r.expect, r.response)
 	case webauthn.KindPasskey:
-		r.verified, err = r.h.rp.FinishPasskey(t.Context(), r.flows, r.creds, r.handles, r.expect, r.response)
+		r.verified, err = r.h.rp.FinishPasskey(ctx, r.flows, r.creds, r.handles, r.expect, r.response)
 	default:
-		r.verified, err = r.h.rp.FinishSecondFactor(t.Context(), r.flows, r.creds, r.expect, r.response)
+		r.verified, err = r.h.rp.FinishSecondFactor(ctx, r.flows, r.creds, r.expect, r.response)
 	}
 	if err != nil && (!reflect.DeepEqual(r.credential, webauthn.Credential{}) || !reflect.DeepEqual(r.verified, webauthn.Verified{})) {
 		t.Fatalf("Finish returned %+v %+v beside the error %v", r.credential, r.verified, err)

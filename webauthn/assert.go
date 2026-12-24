@@ -34,6 +34,10 @@ func assertionCredential(stored *Credential, flags protocol.AuthenticatorFlags) 
 // assertion and returns the verified facts, and whether the counter of a
 // backup-eligible credential did not advance.
 //
+// The mark is written whatever becomes of the request: a client that hangs up must
+// not be able to lose it. The store is called with a context that keeps the values
+// of ctx and not its cancellation, and that ends after markTimeout.
+//
 // A clone suspicion leaves its own event, after the mark: the typed error stands
 // also when that event is lost, because the owner must still be told.
 //
@@ -67,7 +71,9 @@ func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credenti
 	// judged as bound to its device whatever the row or the assertion says.
 	synced := stored.BackupEligible && stored.Version != ImportedVersion
 	if regressed && !synced {
-		switch err := creds.MarkCloneSuspected(ctx, stored.Subject, stored.ID, now); {
+		markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markTimeout)
+		defer cancel()
+		switch err := creds.MarkCloneSuspected(markCtx, stored.Subject, stored.ID, now); {
 		case errors.Is(err, store.ErrNotFound):
 			return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonUnknown, "credential removed during the ceremony", nil)
 		case err != nil:

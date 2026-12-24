@@ -1,10 +1,13 @@
 package webauthn_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/meysam81/go-auth/v2/audit"
@@ -183,6 +186,109 @@ func TestAssert_MarkedStaysRefused(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// hangUpStore is a CredentialStore whose client goes away inside the method named
+// at. Its MarkCloneSuspected heeds its context, as a database driver does.
+type hangUpStore struct {
+	webauthn.CredentialStore
+	at     string
+	hangUp func()
+	ctx    context.Context // what MarkCloneSuspected was given
+}
+
+func (s *hangUpStore) List(ctx context.Context, subject, rp string) ([]webauthn.Credential, error) {
+	if s.at == "List" {
+		defer s.hangUp()
+	}
+	return s.CredentialStore.List(ctx, subject, rp)
+}
+
+func (s *hangUpStore) MarkCloneSuspected(ctx context.Context, subject string, id []byte, at time.Time) error {
+	if s.at == "MarkCloneSuspected" {
+		s.hangUp()
+	}
+	s.ctx = ctx
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.CredentialStore.MarkCloneSuspected(ctx, subject, id, at)
+}
+
+// The attack: the holder of a clone hangs up as soon as the response is sent, so
+// that the store drops the mark with the request, and the clone signs in again.
+func TestAssert_HangUpDoesNotLoseTheMark(t *testing.T) {
+	t.Parallel()
+	for _, kind := range assertions {
+		for _, at := range []string{"List", "MarkCloneSuspected"} {
+			t.Run(name(kind)+"/during "+at, func(t *testing.T) {
+				t.Parallel()
+				r := regressing(t, kind)
+				ctx, cancel := context.WithCancel(context.WithValue(t.Context(), requestKey{}, "request-7"))
+				defer cancel()
+				creds := &hangUpStore{CredentialStore: r.creds, at: at, hangUp: cancel}
+				r.creds = creds
+				r.begin(t)
+				r.answer(t)
+				err := r.finishIn(ctx, t)
+				if ctx.Err() == nil {
+					t.Fatal("the request was not canceled")
+				}
+				requireCloneSuspected(t, err, alice, r.a.CredentialID(), true)
+				if c := r.h.only(t, alice); !c.CloneSuspectedAt.Equal(r.h.clock.Now()) {
+					t.Errorf("CloneSuspectedAt = %v, want %v", c.CloneSuspectedAt, r.h.clock.Now())
+				}
+				r.h.log.requireEvents(t, audit.PasskeyCloneSuspected{
+					Subject: alice.ID, CredentialRef: audit.CredentialRef(r.a.CredentialID()), New: true,
+				})
+				if creds.ctx.Value(requestKey{}) != "request-7" {
+					t.Error("the store got a context without the request's values")
+				}
+			})
+		}
+	}
+}
+
+// silentStore is a CredentialStore whose MarkCloneSuspected never answers and
+// returns only when its context ends.
+type silentStore struct{ webauthn.CredentialStore }
+
+func (silentStore) MarkCloneSuspected(ctx context.Context, _ string, _ []byte, _ time.Time) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(24 * time.Hour):
+		return errors.New("nobody ended the call")
+	}
+}
+
+// A mark that outlives its request must not outlive it for ever (CWE-400): a store
+// that does not answer is given ten seconds, and then it is an outage and not a
+// refusal.
+func TestAssert_MarkIsBoundedInTime(t *testing.T) {
+	t.Parallel()
+	for _, kind := range assertions {
+		t.Run(name(kind), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := regressing(t, kind)
+				r.creds = silentStore{r.creds}
+				r.begin(t)
+				r.answer(t)
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				start := time.Now()
+				err := r.finishIn(ctx, t)
+				if took := time.Since(start); took != 10*time.Second {
+					t.Errorf("the store was given %v, want 10s", took)
+				}
+				if !errors.Is(err, context.DeadlineExceeded) || isAnySentinel(err) {
+					t.Errorf("err = %v, want the store's error and no sentinel", err)
+				}
+				r.h.log.requireEvents(t)
+			})
+		})
 	}
 }
 

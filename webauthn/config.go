@@ -21,6 +21,11 @@ const (
 	defaultTimeout = 5 * time.Minute
 	minTimeout     = 30 * time.Second
 	maxTimeout     = 15 * time.Minute
+
+	// markTimeout bounds MarkCloneSuspected, which the request's cancellation does
+	// not reach. It is longer than a store commonly waits for a lock, so that a slow
+	// mark is still written.
+	markTimeout = 10 * time.Second
 )
 
 var (

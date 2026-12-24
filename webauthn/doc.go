@@ -71,7 +71,9 @@
 //
 // The signature counter of a device-bound credential must advance past a non-zero
 // stored one; one that does not marks the credential, which stays refused until the
-// application clears the mark. A backup-eligible credential is copied between
+// application clears the mark. The mark is written even when the client hangs up:
+// the request's cancellation does not reach the store's MarkCloneSuspected, which
+// has ten seconds of its own. A backup-eligible credential is copied between
 // devices by design and is never marked; its counter never falls in the store, and
 // the event says that it did not advance.
 //
