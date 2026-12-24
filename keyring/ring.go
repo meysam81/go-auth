@@ -69,7 +69,8 @@ type masterKey struct {
 // grammar or used twice; a secret under 32 bytes, used by two keys, or holding
 // fewer than 8 distinct byte values. The last rule is a tripwire for a
 // placeholder, not a measure of entropy. The error names the key id and the
-// rule, never the secret.
+// rule, never the secret. Of an id over 32 bytes it states the length only,
+// because that is likely a secret in the wrong field.
 func New(keys ...Key) (*Ring, error) {
 	if len(keys) == 0 || len(keys) > maxKeys {
 		return nil, fmt.Errorf("keyring: a ring holds 1 to %d keys, not %d", maxKeys, len(keys))
@@ -100,6 +101,10 @@ func New(keys ...Key) (*Ring, error) {
 
 // newMasterKey checks what one key can break alone.
 func newMasterKey(k Key) (masterKey, error) {
+	// An id this long is likely a secret in the wrong field: count it, never print it.
+	if len(k.ID) > maxIDLen {
+		return masterKey{}, fmt.Errorf("keyring: a key id of %d bytes is over %d", len(k.ID), maxIDLen)
+	}
 	if !validID(k.ID) {
 		return masterKey{}, fmt.Errorf("keyring: key id %q is not 1 to %d of letters, digits, '.', '_', '-'", k.ID, maxIDLen)
 	}

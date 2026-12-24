@@ -76,7 +76,11 @@ func refusals() []refusal {
 	for _, id := range []string{
 		"", strings.Repeat("k", 33), "a b", "a/b", "a:b", "a@b", "a[b", "a`b", "a{b", "a,b", "a\x00b", "ab\n", "a\x7fb", "a\x80b", "\u00e9",
 	} {
-		bad = append(bad, refusal{fmt.Sprintf("id %q", id), []keyring.Key{key(id, 0, v)}, []string{fmt.Sprintf("%q", id), "key id"}})
+		named := fmt.Sprintf("%q", id)
+		if len(id) > 32 {
+			named = fmt.Sprintf("of %d bytes", len(id))
+		}
+		bad = append(bad, refusal{fmt.Sprintf("id %q", id), []keyring.Key{key(id, 0, v)}, []string{named, "key id"}})
 	}
 	for _, b := range bad {
 		alone := b.keys[0]
@@ -227,5 +231,20 @@ func TestRing_NilAndZeroRefuse(t *testing.T) {
 		}
 		got, err := r.Open("totp.secret", []byte("owner"), unhex(t, sealedVector))
 		wantRefused(t, name+" ring: Open", got, err)
+	}
+}
+
+// Attack: id and secret are swapped in a configuration, and the refusal writes
+// the secret to the start-up log (CWE-532).
+func TestNew_OverlongIDIsNotEchoed(t *testing.T) {
+	t.Parallel()
+
+	swapped := strings.Repeat("0123456789abcdef", 4)
+	_, err := keyring.New(keyring.Key{ID: swapped, Secret: keyring.NewSecret("k1"), State: keyring.Active})
+	if err == nil {
+		t.Fatal("no error")
+	}
+	if found := spellings(err.Error(), needles(swapped)); found != nil {
+		t.Errorf("the error shows the overlong id as %v: %q", found, err)
 	}
 }
