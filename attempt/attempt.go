@@ -3,6 +3,7 @@ package attempt
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -62,3 +63,27 @@ type Marks interface {
 
 // ErrExceeded is the one refusal of a [Limiter].
 var ErrExceeded = errors.New("attempt: budget exceeded")
+
+// exceeded matches ErrExceeded. unrecorded is what audit.Record answered: a
+// refusal whose event was lost is still a refusal.
+type exceeded struct {
+	budget     string
+	unrecorded error
+}
+
+func fail(budget string, unrecorded error) error {
+	return &exceeded{budget: budget, unrecorded: unrecorded}
+}
+
+func (e *exceeded) Error() string {
+	text := fmt.Sprintf("%v: %s", ErrExceeded, e.budget)
+	if e.unrecorded != nil {
+		text += "; " + e.unrecorded.Error()
+	}
+	return text
+}
+
+// Is reports whether target is ErrExceeded.
+func (e *exceeded) Is(target error) bool { return target == ErrExceeded }
+
+func (e *exceeded) Unwrap() error { return e.unrecorded }
