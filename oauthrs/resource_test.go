@@ -80,6 +80,7 @@ func TestNewResource_Refuses(t *testing.T) {
 		"uppercase host":             func(c *oauthrs.ResourceConfig) { c.Resource = "https://MCP.example.test/mcp" },
 		"user info":                  func(c *oauthrs.ResourceConfig) { c.Resource = "https://u@mcp.example.test/mcp" },
 		"quote in the path":          func(c *oauthrs.ResourceConfig) { c.Resource = `https://mcp.example.test/m"cp` },
+		"unparsable":                 func(c *oauthrs.ResourceConfig) { c.Resource = "https://mcp.example.test/%zz" },
 		"no authorization server":    func(c *oauthrs.ResourceConfig) { c.AuthorizationServers = nil },
 		"authorization server http":  func(c *oauthrs.ResourceConfig) { c.AuthorizationServers = []string{"http://auth.example.test"} },
 		"no scopes":                  func(c *oauthrs.ResourceConfig) { c.ScopesSupported = nil },

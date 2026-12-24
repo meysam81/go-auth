@@ -31,6 +31,6 @@ amr 97
 authtest 85
 hydra 93
 internal/outbound 90
-oauthrs 93
+oauthrs 96
 webauthn 92
 examples/passkeys 0

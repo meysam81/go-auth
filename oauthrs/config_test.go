@@ -112,6 +112,17 @@ func TestNewIntrospector_ChoiceBoundaries(t *testing.T) {
 	}
 }
 
+// Without a Now the host's clock decides, or an expired token would pass.
+func TestNewIntrospector_NilNowIsTheHostClock(t *testing.T) {
+	t.Parallel()
+	for ahead, accepted := range map[time.Duration]bool{-time.Hour: false, time.Hour: true} {
+		body := answer(func(a *answerJSON) { a.Exp = time.Now().Add(ahead).Unix() })
+		if _, err := judged(t, body, func(c *oauthrs.IntrospectorConfig) { c.Now = nil }); (err == nil) != accepted {
+			t.Errorf("exp %s from now: err = %v, want accepted %v", ahead, err, accepted)
+		}
+	}
+}
+
 // RFC 7662 section 4 and CWE-319: a client credential never travels in clear.
 // Plain http stays possible on a loopback host, or with no credential on a
 // network the application controls.
