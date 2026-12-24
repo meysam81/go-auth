@@ -21,16 +21,19 @@ var t0 = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
 // answerJSON is an introspection response as Hydra writes it.
 type answerJSON struct {
-	Active   any             `json:"active"`
-	TokenUse string          `json:"token_use,omitempty"`
-	ClientID string          `json:"client_id,omitempty"`
-	Subject  string          `json:"sub,omitempty"`
-	Issuer   string          `json:"iss,omitempty"`
-	Exp      int64           `json:"exp,omitempty"`
-	Iat      int64           `json:"iat,omitempty"`
-	Scope    string          `json:"scope,omitempty"`
-	Aud      json.RawMessage `json:"aud,omitempty"`
-	Ext      json.RawMessage `json:"ext,omitempty"`
+	Active    any             `json:"active"`
+	TokenUse  string          `json:"token_use,omitempty"`
+	ClientID  string          `json:"client_id,omitempty"`
+	Subject   string          `json:"sub,omitempty"`
+	Issuer    string          `json:"iss,omitempty"`
+	Exp       int64           `json:"exp,omitempty"`
+	Iat       int64           `json:"iat,omitempty"`
+	Nbf       int64           `json:"nbf,omitempty"`
+	TokenType string          `json:"token_type,omitempty"`
+	Cnf       json.RawMessage `json:"cnf,omitempty"`
+	Scope     string          `json:"scope,omitempty"`
+	Aud       json.RawMessage `json:"aud,omitempty"`
+	Ext       json.RawMessage `json:"ext,omitempty"`
 }
 
 // answer is an access token valid for an hour after t0; edit tweaks it.

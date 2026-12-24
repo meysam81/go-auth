@@ -36,11 +36,12 @@ type Token struct {
 	Subject   string
 	ClientID  string
 	Issuer    string
-	TokenUse  string // "access_token" on every Token Verify returns
+	TokenUse  string // "access_token", or "" under TokenUseNotReported when the answer has none
 	Scopes    []string
 	Audience  []string
 	ExpiresAt time.Time
-	IssuedAt  time.Time
+	IssuedAt  time.Time // zero when the answer has none
+	NotBefore time.Time // zero when the answer has none
 	Ext       json.RawMessage
 }
 
@@ -71,52 +72,25 @@ func (in *Introspector) Verify(ctx context.Context, token string) (Token, error)
 		}
 	}
 	return in.flight.do(ctx, k, func(ctx context.Context) (Token, error) {
-		t, err := in.introspect(ctx, token)
-		if err == nil && in.cache != nil {
-			in.cache.put(k, t, in.now())
+		ir, err := in.fetch(ctx, token)
+		if err != nil {
+			return Token{}, err
 		}
-		return t, err
+		v := in.judge(ir, in.now())
+		if v.err == nil && in.cache != nil {
+			in.cache.put(k, v.tok, in.now())
+		}
+		return v.tok, v.err
 	})
 }
 
-type introspection struct {
-	Active   bool            `json:"active"`
-	TokenUse string          `json:"token_use"`
-	ClientID string          `json:"client_id"`
-	Subject  string          `json:"sub"`
-	Issuer   string          `json:"iss"`
-	Scope    string          `json:"scope"`
-	Audience audience        `json:"aud"`
-	Exp      int64           `json:"exp"`
-	Iat      int64           `json:"iat"`
-	Ext      json.RawMessage `json:"ext"`
-}
-
-// audience is the aud member: one string or an array of them.
-type audience []string
-
-func (a *audience) UnmarshalJSON(b []byte) error {
-	if string(b) == "null" {
-		return nil
-	}
-	var one string
-	if json.Unmarshal(b, &one) == nil {
-		*a = audience{one}
-		return nil
-	}
-	var many []string
-	if err := json.Unmarshal(b, &many); err != nil {
-		return fmt.Errorf("aud: %w", err)
-	}
-	*a = many
-	return nil
-}
-
-func (in *Introspector) introspect(ctx context.Context, token string) (Token, error) {
+// fetch asks the endpoint about token. Its error is always an infrastructure
+// failure.
+func (in *Introspector) fetch(ctx context.Context, token string) (*introspection, error) {
 	form := url.Values{"token": {token}}.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, in.endpoint, strings.NewReader(form))
 	if err != nil {
-		return Token{}, fmt.Errorf("oauthrs: introspection request: %w", err)
+		return nil, fmt.Errorf("oauthrs: introspection request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
@@ -125,37 +99,14 @@ func (in *Introspector) introspect(ctx context.Context, token string) (Token, er
 	}
 	resp, err := outbound.Do(in.client, req, maxIntrospectionBytes)
 	if err != nil {
-		return Token{}, fmt.Errorf("oauthrs: introspection: %w", err)
+		return nil, fmt.Errorf("oauthrs: introspection: %w", err)
 	}
 	if resp.Status != http.StatusOK {
-		return Token{}, fmt.Errorf("oauthrs: introspection: status %d", resp.Status)
+		return nil, fmt.Errorf("oauthrs: introspection: status %d", resp.Status)
 	}
 	var ir introspection
 	if err := json.Unmarshal(resp.Body, &ir); err != nil {
-		return Token{}, fmt.Errorf("oauthrs: introspection answer: %w", err)
+		return nil, fmt.Errorf("oauthrs: introspection answer: %w", err)
 	}
-	switch {
-	case !ir.Active:
-		return Token{}, fail("token is not active")
-	case ir.TokenUse != "access_token":
-		return Token{}, fail("token_use is not access_token")
-	case ir.Issuer != in.issuer:
-		return Token{}, fail("issuer differs")
-	case ir.Subject == "" || ir.ClientID == "":
-		return Token{}, fail("no subject or no client_id")
-	case ir.Exp == 0 || !in.now().Before(time.Unix(ir.Exp, 0)):
-		return Token{}, fail("no exp, or expired")
-	}
-	if string(ir.Ext) == "null" {
-		ir.Ext = nil
-	}
-	var issuedAt time.Time
-	if ir.Iat != 0 {
-		issuedAt = time.Unix(ir.Iat, 0)
-	}
-	return Token{
-		Subject: ir.Subject, ClientID: ir.ClientID, Issuer: ir.Issuer, TokenUse: ir.TokenUse,
-		Scopes: strings.Fields(ir.Scope), Audience: ir.Audience,
-		ExpiresAt: time.Unix(ir.Exp, 0), IssuedAt: issuedAt, Ext: ir.Ext,
-	}, nil
+	return &ir, nil
 }
