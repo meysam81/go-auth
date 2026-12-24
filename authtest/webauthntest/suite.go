@@ -279,8 +279,7 @@ func concurrentInsertOneWinner(t *testing.T, s probe) {
 func credentialIDsCompareAsBytes(t *testing.T, s probe) {
 	subject := s.newSubject(t)
 	long := roundtrip.Bytes(t, 1023)
-	last := bytes.Clone(long)
-	last[len(last)-1] ^= 1
+	last := append(bytes.Clone(long[:1022]), ^long[1022])
 	for _, p := range append(caseVariants(t), variantPair{"last byte", long, last}, variantPair{"length", long[:32], long[:16]}) {
 		c, twin := newCred(t, subject, rpID), newCred(t, subject, rpID)
 		c.ID, twin.ID = p.value, p.variant
