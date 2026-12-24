@@ -63,6 +63,11 @@ func (rp *RP) BeginPasskey(ctx context.Context, flows store.FlowStore, opts Pass
 // of a discoverable assertion, against the flow e names. The subject comes
 // from the assertion's user handle, so e.Subject must be empty.
 //
+// Verified.Methods holds mfa under the rule of FinishSecondFactor. A passkey
+// sign-in never establishes user verification: nothing stands beside it. The
+// assertion of an Unconfirmed credential verifies like any other; the application
+// gives it no session.
+//
 // A user handle no subject holds, or a credential ID that subject does not
 // hold for this RP ID, is ErrUnknownCredential: the credential's holder may
 // tell its authenticator the credential is gone. Finish answers it only to a
@@ -166,7 +171,7 @@ func (rp *RP) finishPasskey(ctx context.Context, flows store.FlowStore, creds Cr
 	case err != nil:
 		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonSignature, "assertion refused", err)
 	}
-	return rp.settle(ctx, creds, stored, &parsed.Response.AuthenticatorData, rp.now())
+	return rp.settle(ctx, creds, stored, &parsed.Response.AuthenticatorData, false, rp.now())
 }
 
 // verifyUnkeyed runs, before either store is read, the checks that bind a

@@ -169,6 +169,6 @@ type Verified struct {
 	BackupEligible bool
 	BackupState    bool
 	AAGUID         [16]byte
-	Methods        []amr.Method // hwk or swk, plus mfa when UserVerified
+	Methods        []amr.Method // hwk or swk, plus mfa under the rule of FinishSecondFactor
 	At             time.Time
 }

@@ -18,6 +18,12 @@ import (
 type SecondFactorOptions struct {
 	Purpose   string // e.g. "login", "stepup"; bound into the flow, FinishSecondFactor's Expect must name it
 	RequireUV bool   // user verification "required" instead of "preferred"
+
+	// TrustUserVerification says the application has verified another factor of
+	// this subject in the same exchange, such as the password. The assertion may
+	// then establish the credential's user verification; see FinishSecondFactor.
+	// Never set it for a step-up that rests on the session alone.
+	TrustUserVerification bool
 }
 
 // BeginSecondFactor starts an assertion for subject, whom the caller has
@@ -80,6 +86,7 @@ func (rp *RP) BeginSecondFactor(ctx context.Context, flows store.FlowStore, cred
 		Handle:    handle,
 		RPID:      rp.id,
 		RequireUV: session.UserVerification == protocol.VerificationRequired,
+		TrustUV:   opts.TrustUserVerification,
 		Session:   *session,
 	})
 	if err != nil {
@@ -103,8 +110,17 @@ func (rp *RP) BeginSecondFactor(ctx context.Context, flows store.FlowStore, cred
 // Finish enforces what Begin recorded in the flow: user verification is
 // required only when Begin's opts.RequireUV was set, and Expect carries no UV
 // requirement of its own. Give a UV-required ceremony its own purpose, or
-// check that Verified.Methods holds mfa, which it does only when this
-// assertion verified the user.
+// check Verified.UserVerified.
+//
+// Verified.Methods holds mfa only when this assertion verified the user and the
+// credential's UVInitialized was already true (WebAuthn Level 3 section 7.2 step
+// 24). It becomes true at a registration that verified the user, or here, when
+// Begin's opts.TrustUserVerification was set, this assertion verified the user and
+// the credential is Confirmed; that assertion still reports no mfa. Otherwise a
+// security key registered without a PIN and then stolen could be given one by the
+// thief, and would pass for two factors. The cost falls on a credential registered
+// without user verification: until it was once used beside the password, its
+// sign-in is one factor.
 //
 // A valid signature whose counter did not advance past a non-zero stored
 // counter marks the credential clone-suspected and is ErrCloneSuspected; a
@@ -186,5 +202,5 @@ func (rp *RP) finishSecondFactor(ctx context.Context, flows store.FlowStore, cre
 	if _, err = rp.wa.ValidateLogin(u, p.Session, parsed); err != nil {
 		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonSignature, "assertion refused", err)
 	}
-	return rp.settle(ctx, creds, list[i], &parsed.Response.AuthenticatorData, rp.now())
+	return rp.settle(ctx, creds, list[i], &parsed.Response.AuthenticatorData, p.TrustUV, rp.now())
 }

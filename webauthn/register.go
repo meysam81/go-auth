@@ -18,7 +18,7 @@ import (
 type RegistrationOptions struct {
 	Kind        CredentialKind
 	Purpose     string // bound into the flow; FinishRegistration's Expect must name it
-	Conditional bool   // mediation "conditional" (an upgrade after a password sign-in); Passkey only
+	Conditional bool   // mediation "conditional" (an upgrade after a password sign-in); Passkey only. Stored Unconfirmed
 }
 
 // BeginRegistration starts adding a credential for sub, a subject the caller
@@ -67,7 +67,10 @@ func (rp *RP) BeginRegistration(ctx context.Context, flows store.FlowStore, cred
 		Handle:    handle,
 		RPID:      rp.id,
 		RequireUV: session.UserVerification == protocol.VerificationRequired,
-		Session:   *session,
+
+		Conditional: opts.Conditional,
+
+		Session: *session,
 	})
 	if err != nil {
 		return Begun{}, err
@@ -132,6 +135,12 @@ func (rp *RP) registrationOptions(u *user, opts RegistrationOptions) []gowebauth
 // FinishRegistration verifies response, the browser's
 // PublicKeyCredential.toJSON() of the new credential, against the flow e
 // names, and stores the credential.
+//
+// A conditional create is stored Unconfirmed and with UVInitialized false,
+// whatever its flags say: it asks for no gesture, so it shows neither that the
+// owner wants the key nor that a person was verified. A registration proves
+// nothing about the session either: no signature of the new key is checked, so
+// never add a method to a session because one succeeded.
 //
 // Every verification failure is ErrInvalidCredentials, a response larger than
 // 64 KiB included, one from an origin that is not a configured one byte for
@@ -204,10 +213,15 @@ func (rp *RP) finishRegistration(ctx context.Context, flows store.FlowStore, cre
 		SignCount:      got.Authenticator.SignCount,
 		BackupEligible: got.Flags.BackupEligible,
 		BackupState:    got.Flags.BackupState,
-		UVInitialized:  got.Flags.UserVerified,
+		UVInitialized:  got.Flags.UserVerified && !p.Conditional,
 		Confirmation:   Confirmed,
 		Discoverable:   got.Extensions.RK,
 		CreatedAt:      rp.now(),
+	}
+	if p.Conditional {
+		// Nothing shows that a person was asked for anything: whoever holds the
+		// session could have answered with a software authenticator.
+		c.Confirmation = Unconfirmed
 	}
 	copy(c.AAGUID[:], got.Authenticator.AAGUID)
 	for _, t := range got.Transport {

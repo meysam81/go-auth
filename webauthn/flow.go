@@ -40,6 +40,13 @@ type flowPayload struct {
 	// takeFlow refuses a payload where the two disagree.
 	RequireUV bool `json:"require_uv"`
 
+	// TrustUV is SecondFactorOptions.TrustUserVerification. Conditional is
+	// RegistrationOptions.Conditional: kept apart from the mediation in the
+	// session, and refused when the two disagree. Each belongs to one ceremony;
+	// absent means false.
+	TrustUV     bool `json:"trust_uv,omitempty"`
+	Conditional bool `json:"conditional,omitempty"`
+
 	Session gowebauthn.SessionData `json:"session"` // go-webauthn's documented JSON form
 }
 
@@ -109,7 +116,8 @@ func (rp *RP) takeFlow(ctx context.Context, flows store.FlowStore, e Expect, kin
 // the credentials it offered, a passkey flow names no subject and requires
 // user verification, the session is for this RP ID and bound to no single
 // origin, its algorithms are configured ones, the two user-verification
-// records agree, and it requested no extension but credProps. A session that
+// records agree, as do the two of a conditional create, the flags of one ceremony
+// are not set in another, and it requested no extension but credProps. A session that
 // claims more, such as prf or hmac-secret, would let go-webauthn accept that
 // extension's output as solicited.
 func (rp *RP) payloadFault(p *flowPayload, kind string) string {
@@ -125,6 +133,12 @@ func (rp *RP) payloadFault(p *flowPayload, kind string) string {
 		return "passkey flow names a subject"
 	case kind == KindPasskey && !p.RequireUV:
 		return "passkey flow without user verification"
+	case kind != KindSecondFactor && p.TrustUV:
+		return "flow of another ceremony trusts user verification"
+	case kind != KindRegistration && p.Conditional:
+		return "flow of another ceremony records a conditional create"
+	case kind == KindRegistration && p.Conditional != (s.Mediation == protocol.MediationConditional):
+		return "conditional create records disagree"
 	case s.RelyingPartyID != rp.id:
 		return "session for another RP ID"
 	case s.Origin != "":

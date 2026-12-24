@@ -507,6 +507,9 @@ func TestRegister_Conditional(t *testing.T) {
 	if c.UVInitialized {
 		t.Fatal("UVInitialized = true for a response without UV")
 	}
+	if c.Confirmation != webauthn.Unconfirmed {
+		t.Fatalf("Confirmation = %d, want Unconfirmed", c.Confirmation)
+	}
 }
 
 func TestRegister_WrongOrigin(t *testing.T) {

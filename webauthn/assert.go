@@ -36,11 +36,13 @@ func assertionCredential(stored *Credential, flags protocol.AuthenticatorFlags) 
 // A clone suspicion leaves its own event, after the mark: the typed error stands
 // also when that event is lost, because the owner must still be told.
 //
+// trustUV says that the application verified another factor beside this assertion.
+//
 // asserted is the assertion's own authenticator data. The credential
 // go-webauthn returns is not read: its UV flag is the stored uvInitialized
 // latch, not this assertion's, and after a regression its counter is the
 // stored one.
-func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credential, asserted *protocol.AuthenticatorData, now time.Time) (Verified, bool, error) {
+func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credential, asserted *protocol.AuthenticatorData, trustUV bool, now time.Time) (Verified, bool, error) {
 	// A marked credential stays refused, whatever its counter, until the
 	// application clears the mark: a clone that signs past the stored counter,
 	// or the real authenticator, would otherwise sign in again. The signature
@@ -78,6 +80,7 @@ func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credenti
 		SignCount:      received,
 		BackupEligible: be, // the stored BE, or the adopted one of an ImportedVersion credential
 		BackupState:    bs,
+		UVInitialized:  trustUV && flags.HasUserVerified() && stored.Confirmation == Confirmed,
 		Version:        CurrentVersion,
 		At:             now,
 	})
@@ -94,7 +97,10 @@ func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credenti
 	if be {
 		methods[0] = amr.SWK
 	}
-	if flags.HasUserVerified() {
+	// The flag alone is no factor: whoever holds a key registered without user
+	// verification can set it up. The assertion that establishes it counts from
+	// the next one on.
+	if flags.HasUserVerified() && stored.UVInitialized {
 		methods = append(methods, amr.MFA)
 	}
 	return Verified{
