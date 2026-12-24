@@ -3,6 +3,7 @@ package webauthntest
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -72,8 +73,11 @@ func (m *MemoryStore) find(subject string, id []byte) int {
 }
 
 // RecordAssertion applies u only while the stored counter still equals
-// u.PrevSignCount.
+// u.PrevSignCount. It refuses a zero u.At.
 func (m *MemoryStore) RecordAssertion(_ context.Context, u webauthn.AssertionUpdate) (bool, error) {
+	if u.At.IsZero() {
+		return false, errors.New("webauthntest: record assertion: zero time")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	i := m.find(u.Subject, u.CredentialID)
@@ -89,8 +93,12 @@ func (m *MemoryStore) RecordAssertion(_ context.Context, u webauthn.AssertionUpd
 	return true, nil
 }
 
-// MarkCloneSuspected sets CloneSuspectedAt on the credential.
+// MarkCloneSuspected sets CloneSuspectedAt on the credential. It refuses a zero
+// at.
 func (m *MemoryStore) MarkCloneSuspected(_ context.Context, subject string, id []byte, at time.Time) error {
+	if at.IsZero() {
+		return errors.New("webauthntest: mark clone suspected: zero time")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	i := m.find(subject, id)

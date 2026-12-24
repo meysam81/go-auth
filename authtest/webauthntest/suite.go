@@ -51,6 +51,7 @@ var subtests = []struct {
 	{"MarkCloneSuspected_Visible", markCloneSuspectedVisible},
 	{"MarkCloneSuspected_ErrNotFoundOnlyWhenUnknown", markCloneSuspectedErrNotFoundOnlyWhenUnknown},
 	{"ConcurrentMarkCloneSuspected_KeepsAssertion", concurrentMarkCloneSuspectedKeepsAssertion},
+	{"ZeroInstantRefused", zeroInstantRefused},
 	{"InstantsAreThePassedOnes", instantsAreThePassedOnes},
 	{"Insert_OtherRefusal_NotErrDuplicate", insertOtherRefusalNotErrDuplicate},
 	{"Ensure_CreatesOnce", ensureCreatesOnce},
@@ -498,6 +499,42 @@ func after(c webauthn.Credential, u webauthn.AssertionUpdate) webauthn.Credentia
 	c.SignCount, c.BackupEligible, c.BackupState = u.SignCount, u.BackupEligible, u.BackupState
 	c.Version, c.LastUsedAt = u.Version, u.At
 	return c
+}
+
+// A mark at the zero time reads back as no mark, and an assertion at it as one
+// that never happened, so a store that accepts one fails open (CWE-636).
+func zeroInstantRefused(t *testing.T, s probe) {
+	subject := s.newSubject(t)
+	c := newCred(t, subject, rpID)
+	s.insert(t, c)
+	u := update(c)
+	u.At = time.Time{}
+	applied, err := s.creds.RecordAssertion(s.ctx, u)
+	if applied {
+		t.Fatal("RecordAssertion at the zero time was applied")
+	}
+	requireRefusal(t, "RecordAssertion at the zero time", err)
+	assertSame(t, s.byID(t, subject, c.ID), c, "credential after an assertion at the zero time")
+
+	requireRefusal(t, "MarkCloneSuspected at the zero time", s.creds.MarkCloneSuspected(s.ctx, subject, c.ID, time.Time{}))
+	assertSame(t, s.byID(t, subject, c.ID), c, "credential after a mark at the zero time")
+
+	s.record(t, update(c))
+	if err := s.creds.MarkCloneSuspected(s.ctx, subject, c.ID, t1); err != nil {
+		t.Fatalf("MarkCloneSuspected after the refused one: %v", err)
+	}
+	want := after(c, update(c))
+	want.CloneSuspectedAt = t1
+	assertSame(t, s.byID(t, subject, c.ID), want, "credential after both calls with a real instant")
+}
+
+// requireRefusal fails unless err is a refusal of the arguments: an error a
+// caller cannot mistake for an answer about the credential.
+func requireRefusal(t *testing.T, what string, err error) {
+	t.Helper()
+	if err == nil || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDuplicate) {
+		t.Fatalf("%s: error = %v, want a refusal that matches neither store.ErrNotFound nor store.ErrDuplicate", what, err)
+	}
 }
 
 // A store that sets a time itself, or keeps the clock reading of the one it is

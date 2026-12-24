@@ -92,7 +92,8 @@ type CredentialStore interface {
 	// applied=false means no row matched (a concurrent assertion won); the
 	// caller fails. A matched row is applied=true even when no value changes
 	// (a counter that stays 0, a last-used time equal to the stored one): count
-	// matched rows, not changed ones.
+	// matched rows, not changed ones. A zero u.At is refused with an error that
+	// matches no sentinel, and nothing is written.
 	RecordAssertion(ctx context.Context, u AssertionUpdate) (applied bool, err error)
 
 	// MarkCloneSuspected records a counter regression on the credential by
@@ -100,7 +101,8 @@ type CredentialStore interface {
 	// from then on; clearing the mark is the application's own query. It
 	// returns store.ErrNotFound when no credential matches, and nil for a
 	// matched one even when it already holds at: count matched rows, not
-	// changed ones.
+	// changed ones. A zero at is refused the same way: it would read back as no
+	// mark.
 	MarkCloneSuspected(ctx context.Context, subject string, id []byte, at time.Time) error
 }
 
