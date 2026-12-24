@@ -25,7 +25,8 @@ type takenFlow struct {
 // with a store bound outside any transaction, then run the Finish inside the
 // transaction against the returned store. A Finish that marks a credential
 // clone-suspected returns an error and has written: commit that transaction
-// and return the error after it, or the mark is forgotten.
+// and return the error after it, or the mark is forgotten. Write nothing else
+// in that transaction before the Finish: that commit would keep it.
 //
 // An id that [ValidFlowID] refuses, and a zero now, make no store call: the
 // returned store answers [ErrNotFound] to the first, so a client cannot burn

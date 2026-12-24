@@ -48,6 +48,13 @@ type FlowStore interface {
 	// The SQL shape is one statement, where no affected row is ErrDuplicate:
 	//   INSERT INTO flows (id, kind, payload, expires_at) VALUES (?, ?, ?, ?)
 	//   ON CONFLICT (id) DO NOTHING
+	//
+	// A store without transactions does each method as one atomic script. Put
+	// deletes a key whose flow has expired before it writes, or the consumed
+	// mark of the old flow stays on the new one, and gives the key a lifetime
+	// of ExpiresAt minus now plus at least a minute. Take sets the mark and
+	// keeps that lifetime. The lifetime only collects garbage: now decides
+	// expiry.
 	Put(ctx context.Context, id string, f Flow, now time.Time) error
 
 	// Take fetches and consumes, in one atomic step, the flow of this kind
