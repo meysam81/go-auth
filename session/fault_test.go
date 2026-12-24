@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/meysam81/go-auth/v2/amr"
@@ -155,8 +156,8 @@ func TestFault_FailedUndoHandsOutNothing(t *testing.T) {
 		w.tape.fail("Revoke", 1, before)
 		got, err := w.tryMint(w.signIn(), base)
 		requireZero(t, name, got)
-		if errors.Is(err, session.ErrRefused) || err == nil {
-			t.Errorf("a mint %s, not undone: %v, want an infrastructure failure", name, err)
+		if errors.Is(err, session.ErrRefused) || err == nil || !strings.Contains(err.Error(), "revoke the family") {
+			t.Errorf("a mint %s, not undone: %v, want an infrastructure failure that says so", name, err)
 		}
 		for _, op := range rekeys {
 			w := newWorld(t)
@@ -166,8 +167,8 @@ func TestFault_FailedUndoHandsOutNothing(t *testing.T) {
 			w.tape.fail("Revoke", 1, before)
 			got, err := run(base)
 			requireZero(t, name, got)
-			if errors.Is(err, session.ErrRefused) || err == nil {
-				t.Errorf("a %s %s, not undone: %v, want an infrastructure failure", op.name, name, err)
+			if errors.Is(err, session.ErrRefused) || err == nil || !strings.Contains(err.Error(), "revoke the family") {
+				t.Errorf("a %s %s, not undone: %v, want an infrastructure failure that says so", op.name, name, err)
 			}
 		}
 	}

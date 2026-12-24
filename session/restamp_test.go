@@ -59,7 +59,7 @@ func TestRestamp_RefusesAnyOtherChange(t *testing.T) {
 		write func(s *amr.CredentialState) // the unit that adds the credential
 		added []amr.Proof
 	}{
-		"stale before the write":            {early: rotatePassword},
+		"stale before the write":            {early: holdLink},
 		"a removal beside the addition":     {write: func(s *amr.CredentialState) { added(s); s.Passkeys = amr.Held(keyID) }},
 		"a suspension set on another id":    {write: func(s *amr.CredentialState) { added(s); s.Passkeys = amr.NoneHeld().Suspend(keyID, doubted) }},
 		"a suspension lifted on another id": {write: func(s *amr.CredentialState) { added(s); s.Passkeys = amr.Held(keyID, doubted) }},
