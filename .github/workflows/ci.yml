@@ -424,6 +424,10 @@ jobs:
   #                with `!` AND the module path moves to its next major (/v3):
   #                release-please would otherwise tag v3.0.0 on module /v2,
   #                which Go refuses.
+  #
+  # The job loads two trees, each with its own `go` directive, so it runs on
+  # the newest release, which can load both; the head's go.mod version cannot
+  # load a base that declares a newer one. The `test` job holds the floor.
   api-diff:
     permissions:
       contents: read
@@ -440,7 +444,7 @@ jobs:
         if: github.event_name == 'pull_request'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version-file: go.mod
+          go-version: stable
       # x/exp has no releases; the pin is a commit.
       - name: Install apidiff
         if: github.event_name == 'pull_request'

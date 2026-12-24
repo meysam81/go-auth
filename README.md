@@ -19,7 +19,8 @@
   <a href="https://pkg.go.dev/github.com/meysam81/go-auth/v2"><img alt="Go reference" src="https://img.shields.io/badge/pkg.go.dev-reference-007d9c?logo=go&logoColor=white&style=flat-square"></a>
 </p>
 
-**v2 is in alpha. Expect breaking changes between alpha releases until `v2.0.0`.** This is the `v2`
+**v2 is in alpha. Expect breaking changes until `v2.0.0`.** Alphas ship while packages are added, betas
+once the library is feature-complete, then release candidates, and `v2.0.0` after a period in use. This is the `v2`
 branch. `main` keeps v1 (`github.com/meysam81/go-auth`) until `v2.0.0`, when `v2` merges into it.
 
 A full auth framework brings its own user table, sessions and HTTP routes, and a hosted identity
@@ -48,16 +49,19 @@ are planned and described in [`docs/design.md`](docs/design.md).
 | [`webauthn`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/webauthn) | Registration, passkey sign-in and second-factor ceremonies over [go-webauthn](https://github.com/go-webauthn/webauthn), with extra checks.    |
 | [`amr`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/amr)           | Authentication methods (RFC 8176), factor classes, and a policy that says whether a set of methods is multi-factor or phishing-resistant.     |
 | [`store`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/store)       | The single-use `FlowStore` for short-lived ceremony state, and the shared `ErrNotFound` and `ErrDuplicate` sentinels.                         |
+| [`audit`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/audit)       | The closed vocabulary of security events, the `Logger` that receives them, and an adapter for `log/slog`.                                     |
+| [`keyring`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/keyring)   | One ring of keys for keyed digests and sealed values, a subkey per use, two-phase rotation, and a `Secret` type that never prints.            |
 | [`oauthrs`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/oauthrs)   | The protected-resource side of OAuth 2.0: bearer tokens (RFC 6750), token introspection (RFC 7662), resource metadata (RFC 9728), challenges. |
 | [`hydra`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/hydra)       | A client for the Ory Hydra admin API: login and consent answers, session revocation, registered clients.                                      |
 | [`authtest`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/authtest) | Test support: conformance suites for your stores, in-memory stores and a software authenticator. Use it in tests only.                        |
 
-`amr`, `store`, `oauthrs` and `hydra` import the standard library and this module only; `webauthn`
-and `authtest` also build go-webauthn and its dependencies (`.dependency-footprint` lists them).
+`amr`, `store`, `audit`, `oauthrs` and `hydra` import the standard library and this module only;
+`keyring` also builds `golang.org/x/crypto/chacha20poly1305`; `webauthn` and `authtest` also build
+go-webauthn and its dependencies (`.dependency-footprint` lists them).
 
 ## Install
 
-Go 1.26 or newer.
+Go 1.26.12 or newer.
 
 ```sh
 go get github.com/meysam81/go-auth/v2@latest
