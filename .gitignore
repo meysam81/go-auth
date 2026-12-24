@@ -33,3 +33,9 @@ go.work.sum
 
 # Built example binaries
 /examples/passkeys/passkeys
+
+# Local tool directories and locks
+.beads/
+.beads.gate.lock
+.claude/plans/
+.superpowers/
