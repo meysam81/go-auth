@@ -490,6 +490,9 @@ func TestCredentialState_ZeroEpochIsIncomplete(t *testing.T) {
 		if got := s.Floor(); got != amr.Unmeetable {
 			t.Errorf("%s: Floor = %d, want Unmeetable", name, got)
 		}
+		for _, k := range kinds {
+			wantNotBacked(t, name+", epoch zero", set(methodOf[k]), prove(k), s)
+		}
 		for _, epoch := range []uint64{1, math.MaxUint64} {
 			s.Epoch = epoch
 			if !s.Complete() || s.Floor() == amr.Unmeetable {
