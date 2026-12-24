@@ -53,11 +53,11 @@ are planned and described in [`docs/design.md`](docs/design.md).
 | [`keyring`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/keyring)   | One ring of keys for keyed digests and sealed values, a subkey per use, two-phase rotation, and a `Secret` type that never prints.                      |
 | [`oauthrs`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/oauthrs)   | The protected-resource side of OAuth 2.0: bearer tokens (RFC 6750), token introspection (RFC 7662), resource metadata (RFC 9728), challenges.           |
 | [`hydra`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/hydra)       | A client for the Ory Hydra admin API: login and consent answers, session revocation, registered clients.                                                |
-| [`authtest`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/authtest) | Test support: conformance suites for your stores, in-memory stores and a software authenticator. Use it in tests only.                                  |
+| [`authtest`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/authtest) | Test support, one sub-package per contract: conformance suites for your stores, in-memory stores, a software authenticator. Use it in tests only.       |
 
 `amr`, `store`, `audit`, `oauthrs` and `hydra` import the standard library and this module only;
-`keyring` also builds `golang.org/x/crypto/chacha20poly1305`; `webauthn` and `authtest` also build
-go-webauthn and its dependencies (`.dependency-footprint` lists them).
+`keyring` also builds `golang.org/x/crypto/chacha20poly1305`; `webauthn` and `authtest/webauthntest`
+also build go-webauthn and its dependencies (`.dependency-footprint` lists them).
 
 ## Install
 
@@ -72,7 +72,7 @@ There is no stable v2 release yet, so `@latest` resolves to the newest alpha tag
 
 ## Example
 
-A passkey registration and sign-in with no browser: a software authenticator from `authtest`
+A passkey registration and sign-in with no browser: a software authenticator from `webauthntest`
 stands in for the user's key, and in-memory stores stand in for your tables. Save it as `main.go`
 in a module that has run the `go get` above, and run `go run .`.
 
@@ -85,7 +85,8 @@ import (
 	"log"
 
 	"github.com/meysam81/go-auth/v2/amr"
-	"github.com/meysam81/go-auth/v2/authtest"
+	"github.com/meysam81/go-auth/v2/authtest/flowtest"
+	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
 
@@ -104,11 +105,11 @@ func main() {
 
 	// In-memory stores for a demonstration. In your application these are
 	// tables you own.
-	flows := authtest.NewMemoryFlowStore()
-	creds := authtest.NewMemoryWebAuthnStore()
+	flows := flowtest.NewMemoryStore()
+	creds := webauthntest.NewMemoryStore()
 
 	// A software authenticator stands in for the browser and the user's key.
-	key, err := authtest.NewAuthenticator(authtest.AuthenticatorConfig{
+	key, err := webauthntest.NewAuthenticator(webauthntest.AuthenticatorConfig{
 		Discoverable: true,
 		UserVerified: true,
 	})
@@ -265,21 +266,28 @@ conditional `RecordAssertion`.
 
 ```go
 func TestStores(t *testing.T) {
-	t.Run("FlowStore", authtest.FlowStoreSuite(func(t *testing.T) store.FlowStore {
-		return newFlowStore(t)
+	t.Run("FlowStore", flowtest.Suite(flowtest.Harness{
+		New:    func(t *testing.T) store.FlowStore { return newFlowStore(t) },
+		Atomic: []string{"Put", "Take"},
 	}))
-	t.Run("WebAuthnStore", authtest.WebAuthnStoreSuite(authtest.WebAuthnHarness{
-		NewStores: func(t *testing.T) (webauthn.CredentialStore, webauthn.HandleStore) {
+	t.Run("WebAuthnStore", webauthntest.Suite(webauthntest.Harness{
+		New: func(t *testing.T) (webauthn.CredentialStore, webauthn.HandleStore) {
 			s := newCredentialStore(t)
 			return s, s
 		},
 		NewSubject: func(t *testing.T) string { return uuid.NewString() },
+		Atomic:     []string{"Insert", "RecordAssertion", "MarkCloneSuspected", "Ensure"},
 	}))
 }
 ```
 
-`authtest.NewMemoryFlowStore` and `authtest.NewMemoryWebAuthnStore` are
-in-memory implementations for tests, and `authtest.NewAuthenticator` signs real
+`Atomic` names the methods your store runs as one statement or one script. For
+any other, give `Seam`: a constructor of a store that calls `between` after the
+method's first data access and before its second, so the suite can run a
+competing call there.
+
+`flowtest.NewMemoryStore` and `webauthntest.NewMemoryStore` are in-memory
+implementations for tests, and `webauthntest.NewAuthenticator` signs real
 registrations and assertions so your handlers are tested end to end.
 
 ## A protected resource

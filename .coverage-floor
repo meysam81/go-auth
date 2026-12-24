@@ -11,7 +11,7 @@
 # then rounded DOWN by two to three points. The margin absorbs the only
 # legitimate source of drift -- a test whose path depends on timing under
 # -race -- and nothing else: a real regression is tens of points, not two.
-# Measured at the time of writing: amr 100.0, authtest 87.6, webauthn 94.6;
+# Measured at the time of writing: amr 100.0, webauthn 94.6;
 # hydra 96.3, internal/outbound 92.9 and oauthrs 96.1 when they landed.
 #
 # examples/passkeys is a runnable demonstration with no tests; it is listed at
@@ -27,9 +27,12 @@
 # Format: <package path relative to the module root> <floor percent>
 amr 97
 audit 96
-authtest 85
+authtest/flowtest 91
+authtest/webauthntest 88
 hydra 93
+internal/mutant 86
 internal/outbound 90
+internal/roundtrip 88
 keyring 93
 oauthrs 93
 store 94
