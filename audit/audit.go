@@ -53,7 +53,8 @@ func Require(l Logger) error {
 // verification sentinel least of all, matches. l must have passed [Require].
 func Record(ctx context.Context, l Logger, e Event) error {
 	if err := l.Log(context.WithoutCancel(ctx), e); err != nil {
-		return fmt.Errorf("%w: %s", ErrNotRecorded, err.Error())
+		// Sprint, unlike err.Error(), survives a nil pointer inside err.
+		return fmt.Errorf("%w: %s", ErrNotRecorded, fmt.Sprint(err))
 	}
 	return nil
 }

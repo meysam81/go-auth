@@ -195,6 +195,16 @@ func TestRecord_ErrorMatchesNotRecordedOnly(t *testing.T) {
 	}
 }
 
+// A sink that returns a nil pointer in a non-nil error has still failed, and
+// asking such an error for its text must not panic on a security path (CWE-476).
+func TestRecord_TypedNilSinkErrorIsNotRecorded(t *testing.T) {
+	t.Parallel()
+	err := audit.Record(t.Context(), failing((*sinkError)(nil)), audit.PasswordSucceeded{})
+	if !errors.Is(err, audit.ErrNotRecorded) {
+		t.Errorf("Record = %v, want ErrNotRecorded", err)
+	}
+}
+
 // An outage of the sink changes no answer: the refusal keeps its one sentinel.
 func TestRecord_JoinedToARefusalKeepsItsSentinel(t *testing.T) {
 	t.Parallel()
