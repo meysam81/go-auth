@@ -1,0 +1,145 @@
+package oauthrs_test
+
+import (
+	"crypto/rand"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/meysam81/go-auth/v2/oauthrs"
+)
+
+const plainEndpoint = "http://hydra:4445/admin/oauth2/introspect"
+
+// validConfig is a config NewIntrospector accepts, with every choice made; its
+// client sends nothing until a test calls Verify.
+func validConfig(endpoint string) oauthrs.IntrospectorConfig {
+	return oauthrs.IntrospectorConfig{
+		Endpoint: endpoint, Issuer: issuer, HTTPClient: &http.Client{Timeout: 5 * time.Second},
+		Audience: oauthrs.AudienceCheckedByCaller(), Auth: oauthrs.NoIntrospectionAuth(),
+		TokenUse: oauthrs.RequireAccessTokenUse, ClientTokens: oauthrs.RefuseSubjectIsClientID,
+		MaxConcurrent: 16, RefusalCacheTTL: oauthrs.NoRefusalCache, Leeway: oauthrs.NoLeeway,
+		Now: func() time.Time { return t0 },
+	}
+}
+
+// build edits a valid config and returns what NewIntrospector says of it.
+func build(edit func(*oauthrs.IntrospectorConfig)) (*oauthrs.Introspector, error) {
+	cfg := validConfig(plainEndpoint)
+	if edit != nil {
+		edit(&cfg)
+	}
+	return oauthrs.NewIntrospector(cfg)
+}
+
+// CWE-1188: a choice left at its zero value answers a security question nobody
+// asked, so construction fails and names the field.
+func TestNewIntrospector_ZeroChoicesRefused(t *testing.T) {
+	t.Parallel()
+	if _, err := build(nil); err != nil {
+		t.Fatalf("the unedited config is refused: %v", err)
+	}
+	tests := map[string]func(*oauthrs.IntrospectorConfig){
+		"Audience":        func(c *oauthrs.IntrospectorConfig) { c.Audience = oauthrs.AudienceRule{} },
+		"Auth":            func(c *oauthrs.IntrospectorConfig) { c.Auth = oauthrs.IntrospectionAuth{} },
+		"TokenUse":        func(c *oauthrs.IntrospectorConfig) { c.TokenUse = oauthrs.TokenUseUnset },
+		"ClientTokens":    func(c *oauthrs.IntrospectorConfig) { c.ClientTokens = oauthrs.ClientTokensUnset },
+		"MaxConcurrent":   func(c *oauthrs.IntrospectorConfig) { c.MaxConcurrent = 0 },
+		"RefusalCacheTTL": func(c *oauthrs.IntrospectorConfig) { c.RefusalCacheTTL = 0 },
+		"Leeway":          func(c *oauthrs.IntrospectorConfig) { c.Leeway = 0 },
+		// A caller written before the choices existed.
+		"Audience is required": func(c *oauthrs.IntrospectorConfig) {
+			*c = oauthrs.IntrospectorConfig{Endpoint: c.Endpoint, Issuer: c.Issuer, HTTPClient: c.HTTPClient,
+				CacheTTL: 30 * time.Second, CacheSize: 10, Now: c.Now}
+		},
+	}
+	for field, edit := range tests {
+		in, err := build(edit)
+		if in != nil || err == nil || !strings.Contains(err.Error(), field) || errors.Is(err, oauthrs.ErrInvalidToken) {
+			t.Errorf("%s left unset: NewIntrospector = %v, %v; want nil and an error naming it", field, in, err)
+		}
+	}
+}
+
+func TestNewIntrospector_ChoiceBoundaries(t *testing.T) {
+	t.Parallel()
+	type config = oauthrs.IntrospectorConfig
+	tests := []struct {
+		name string
+		edit func(*config)
+		ok   bool
+	}{
+		{"MaxConcurrent -1", func(c *config) { c.MaxConcurrent = -1 }, false},
+		{"MaxConcurrent 0", func(c *config) { c.MaxConcurrent = 0 }, false},
+		{"MaxConcurrent 1", func(c *config) { c.MaxConcurrent = 1 }, true},
+		{"MaxConcurrent 1024", func(c *config) { c.MaxConcurrent = 1024 }, true},
+		{"MaxConcurrent 1025", func(c *config) { c.MaxConcurrent = 1025 }, false},
+		{"CacheTTL -1ns", func(c *config) { c.CacheTTL = -1 }, false},
+		{"CacheTTL 0", func(c *config) { c.CacheTTL = 0 }, true},
+		{"CacheTTL 60s", func(c *config) { c.CacheTTL = time.Minute }, true},
+		{"CacheTTL 60s+1ns", func(c *config) { c.CacheTTL = time.Minute + 1 }, false},
+		{"CacheSize -1", func(c *config) { c.CacheSize = -1 }, false},
+		{"CacheSize 0", func(c *config) { c.CacheSize = 0 }, true},
+		{"CacheSize 1<<20", func(c *config) { c.CacheSize = 1 << 20 }, true},
+		{"CacheSize 1<<20+1", func(c *config) { c.CacheSize = 1<<20 + 1 }, false},
+		{"TokenUse not reported", func(c *config) { c.TokenUse = oauthrs.TokenUseNotReported }, true},
+		{"TokenUse 3", func(c *config) { c.TokenUse = 3 }, false},
+		{"ClientTokens accepted", func(c *config) { c.ClientTokens = oauthrs.AcceptSubjectIsClientID }, true},
+		{"ClientTokens 3", func(c *config) { c.ClientTokens = 3 }, false},
+		{"RequireAudience", func(c *config) { c.Audience = oauthrs.RequireAudience("https://api.example.test") }, true},
+		{"RequireAudience empty", func(c *config) { c.Audience = oauthrs.RequireAudience("") }, false},
+	}
+	for _, tt := range tests {
+		if in, err := build(tt.edit); (err == nil) != tt.ok || (in != nil) != tt.ok {
+			t.Errorf("%s: NewIntrospector = %v, %v; want accepted %v", tt.name, in, err, tt.ok)
+		}
+	}
+	for d, ok := range map[time.Duration]bool{-2: false, -1: true, 0: false, 1: true, time.Minute: true, time.Minute + 1: false} {
+		if _, err := build(func(c *config) { c.RefusalCacheTTL = d }); (err == nil) != ok {
+			t.Errorf("RefusalCacheTTL %s: err = %v, want accepted %v", d, err, ok)
+		}
+		if _, err := build(func(c *config) { c.Leeway = d }); (err == nil) != ok {
+			t.Errorf("Leeway %s: err = %v, want accepted %v", d, err, ok)
+		}
+	}
+}
+
+// RFC 7662 section 4 and CWE-319: a client credential never travels in clear.
+// Plain http stays possible on a loopback host, or with no credential on a
+// network the application controls.
+func TestNewIntrospector_CredentialInClear(t *testing.T) {
+	t.Parallel()
+	auths := map[string]oauthrs.IntrospectionAuth{
+		"basic":  oauthrs.BasicIntrospectionAuth("client", rand.Text()),
+		"bearer": oauthrs.BearerIntrospectionAuth(rand.Text()),
+	}
+	endpoints := map[string]bool{
+		"https://hydra/x":                    true,
+		"http://localhost:1/x":               true,
+		"http://127.0.0.1:1/x":               true,
+		"http://[::1]:1/x":                   true,
+		"http://hydra:4445/x":                false,
+		"http://localhost.example.test/x":    false,
+		"http://127.0.0.1.example.test/x":    false,
+		"http://127.0.0.2/x":                 false,
+		"http://example.test/localhost":      false,
+		"http://[::ffff:10.0.0.1]/x":         false,
+		"http://localhost./x":                false,
+		"HTTP://hydra:4445/x":                false,
+		"http://0.0.0.0:4445/x":              false,
+		"http://hydra.localhost.internal./x": false,
+	}
+	for endpoint, ok := range endpoints {
+		for name, auth := range auths {
+			_, err := build(func(c *oauthrs.IntrospectorConfig) { c.Endpoint, c.Auth = endpoint, auth })
+			if (err == nil) != ok {
+				t.Errorf("%s to %s: err = %v, want accepted %v", name, endpoint, err, ok)
+			}
+		}
+		if _, err := build(func(c *oauthrs.IntrospectorConfig) { c.Endpoint = endpoint }); err != nil {
+			t.Errorf("no credential to %s: %v, want accepted", endpoint, err)
+		}
+	}
+}

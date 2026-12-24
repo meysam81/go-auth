@@ -162,13 +162,17 @@ func identifier(field, raw string, loopback bool) (*url.URL, error) {
 		return nil, fmt.Errorf("oauthrs: %s %q: %w", field, raw, err)
 	}
 	h := u.Hostname()
-	devHTTP := loopback && u.Scheme == "http" && (h == "localhost" || h == "127.0.0.1" || h == "::1")
+	devHTTP := loopback && u.Scheme == "http" && loopbackHost(h)
 	if (u.Scheme != "https" && !devHTTP) || h == "" || u.User != nil || u.RawQuery != "" ||
 		u.Fragment != "" || u.String() != raw || u.Host != strings.ToLower(u.Host) || strings.ContainsAny(raw, `"\`) {
 		return nil, fmt.Errorf("oauthrs: %s %q must be a canonical https URL with no user info, query or fragment", field, raw)
 	}
 	return u, nil
 }
+
+// loopbackHost reports whether h, a URL's Hostname, is one of the three exact
+// spellings of this host.
+func loopbackHost(h string) bool { return h == "localhost" || h == "127.0.0.1" || h == "::1" }
 
 // scopeToken reports whether s is an RFC 6749 section 3.3 scope-token.
 func scopeToken(s string) bool {

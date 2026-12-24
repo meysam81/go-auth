@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -15,27 +14,17 @@ import (
 	"github.com/meysam81/go-auth/v2/internal/outbound"
 )
 
-const (
-	maxIntrospectionBytes = 64 << 10
-	maxCacheTTL           = time.Minute
-	defaultCacheSize      = 10_000
-	maxCacheSize          = 1 << 20
-)
-
-// IntrospectorConfig configures token verification at an RFC 7662 endpoint.
-type IntrospectorConfig struct {
-	Endpoint   string           // absolute http(s) URL of the introspection endpoint
-	Issuer     string           // the iss every token must carry, compared exactly
-	HTTPClient *http.Client     // required, with a Timeout; never follows a redirect
-	CacheTTL   time.Duration    // 0 = no cache; at most 60 s; capped at each token's exp
-	CacheSize  int              // cached tokens; 0 = 10,000; at most 1,048,576
-	Now        func() time.Time // nil = time.Now
-}
+const maxIntrospectionBytes = 64 << 10
 
 // Introspector verifies bearer tokens at an introspection endpoint.
 type Introspector struct {
 	endpoint, issuer string
 	client           *http.Client
+	audience         AudienceRule
+	auth             IntrospectionAuth
+	tokenUse         TokenUseRule
+	clientTokens     ClientTokenRule
+	leeway           time.Duration // 0 for NoLeeway
 	now              func() time.Time
 	cache            *cache // nil without a CacheTTL
 	flight           flight
@@ -63,39 +52,6 @@ func (t Token) HasScopes(required ...string) bool {
 		}
 	}
 	return true
-}
-
-// NewIntrospector validates cfg.
-func NewIntrospector(cfg IntrospectorConfig) (*Introspector, error) {
-	if _, err := outbound.ParseURL(cfg.Endpoint); err != nil {
-		return nil, fmt.Errorf("oauthrs: Endpoint: %w", err)
-	}
-	client, err := outbound.Client(cfg.HTTPClient)
-	if err != nil {
-		return nil, fmt.Errorf("oauthrs: %w", err)
-	}
-	switch {
-	case cfg.Issuer == "":
-		return nil, errors.New("oauthrs: Issuer is required")
-	case cfg.CacheTTL < 0 || cfg.CacheTTL > maxCacheTTL:
-		return nil, fmt.Errorf("oauthrs: CacheTTL %s outside 0 to %s", cfg.CacheTTL, maxCacheTTL)
-	case cfg.CacheSize < 0 || cfg.CacheSize > maxCacheSize:
-		return nil, fmt.Errorf("oauthrs: CacheSize %d outside 0 to %d", cfg.CacheSize, maxCacheSize)
-	}
-	in := &Introspector{
-		endpoint: cfg.Endpoint, issuer: cfg.Issuer, client: client, now: cfg.Now,
-	}
-	if in.now == nil {
-		in.now = time.Now
-	}
-	if cfg.CacheTTL > 0 {
-		size := cfg.CacheSize
-		if size == 0 {
-			size = defaultCacheSize
-		}
-		in.cache = newCache(cfg.CacheTTL, size)
-	}
-	return in, nil
 }
 
 // Verify asks the endpoint about token and returns it only when it is an
