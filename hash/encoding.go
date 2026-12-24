@@ -39,7 +39,7 @@ func (s *stored) encode() string {
 		base64.RawStdEncoding.EncodeToString(s.salt), base64.RawStdEncoding.EncodeToString(s.tag))
 }
 
-// ValidateImported refuses a string Verify could never match, without running a KDF.
+// ValidateImported refuses a string that Verify cannot read, without running a KDF.
 func (p *Policy) ValidateImported(encoded string) error {
 	if err := p.usable(); err != nil {
 		return err
