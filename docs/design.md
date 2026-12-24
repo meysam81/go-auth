@@ -127,7 +127,7 @@ what its row lists, beside the standard library.
 | `audit`                                                                 | built                   | the closed event vocabulary, a required `Logger`, `Discard`, a `log/slog` adapter                                                                                     | `amr`                                                                                     | none                                                                      |
 | `keyring`                                                               | built                   | key ids and states, per-purpose subkeys, self-describing digests and sealed values, two-phase rotation, the `Secret` type                                             | none                                                                                      | `golang.org/x/crypto`                                                     |
 | `httpx`                                                                 | designed                | outbound clients                                                                                                                                                      | none                                                                                      | none                                                                      |
-| `hash`                                                                  | designed                | password hashing: argon2id written, bcrypt imported, parameter bounds, a concurrency limiter, equal-cost verification                                                 | none                                                                                      | `golang.org/x/crypto` (`argon2`, `bcrypt`)                                |
+| `hash`                                                                  | built                   | password hashing: argon2id written, bcrypt imported, parameter bounds, a concurrency limiter, equal-cost verification                                                 | none                                                                                      | `golang.org/x/crypto` (`argon2`, `bcrypt`)                                |
 | `token`                                                                 | designed                | one-time secrets: mint, keyed digest, check, single-winner consume, invalidation per subject                                                                          | `keyring`, `audit`, `store`                                                               | none                                                                      |
 | `attempt`                                                               | designed                | attempt budgets: fixed-window counters, keyed budget keys, the password sign-in guard, its step-up marks, client network buckets                                      | `keyring`, `audit`                                                                        | none                                                                      |
 | `jwtx`                                                                  | designed                | typed JWT issue and verify, one issuer and verifier per token family                                                                                                  | `keyring`, `amr`                                                                          | none                                                                      |
@@ -1022,7 +1022,277 @@ part boundaries, and printing: `Secret`, `Key` and `Ring`, bare and nested, unde
 
 ### 6.5 `hash`: password hashing
 
-Designed; not yet built. Its contract is published with the package.
+`hash` turns a password into a stored string and checks a password against one, under one policy value
+built at start-up: argon2id is written, bcrypt is read so that existing rows keep working. It never
+stores, looks up or changes anything, never applies a lockout or counts an attempt, never rewrites a
+stored string by itself, and never decides which minimum length a subject needs.
+
+#### Surface
+
+```go
+package hash
+
+type Argon2id struct { // cost of the strings Hash writes; all required
+	MemoryKiB uint32 // 19456 to 1048576
+	Time      uint32 // 2 to 10
+	Threads   uint8  // 1 to 16, a constant of the deployment
+}
+
+func RecommendedArgon2id() Argon2id // m=19456 KiB, t=2, p=1
+
+type BcryptImport struct{ /* unexported */ } // zero value refused
+func NoBcrypt() BcryptImport
+func ImportBcrypt(dummyCost int) BcryptImport // verifies up to cost 15; dummyCost 4 to 15
+
+type OtherParams struct{ /* unexported */ } // other argon2id sets stored strings use; zero refused
+func NoOtherParams() OtherParams
+func StoredAlso(sets ...Argon2id) OtherParams // 1 to 3 sets
+
+type Blocklist interface {
+	// Blocked is asked when a password is set, never at sign-in. It must not keep or log password.
+	Blocked(ctx context.Context, password []byte, words []string) (bool, error)
+}
+
+func NoBlocklist() Blocklist
+
+type Config struct { // every field required
+	Params             Argon2id
+	MaxStoredMemoryKiB uint32 // Params.MemoryKiB to 1048576: a stored string asking for more is not run
+	Bcrypt             BcryptImport
+	Other              OtherParams
+	Blocklist          Blocklist
+	MaxBytes           int // 256 to 4096: longer input is refused unhashed
+	Concurrency        int // at least 1: calls running a KDF at once
+}
+
+type Policy struct{ /* unexported */ } // the only way to hash or verify
+
+func New(cfg Config) (*Policy, error)
+
+type NewPassword struct {
+	Password []byte
+	MinRunes int      // required, 8 to MaxBytes: the floor for this account
+	Words    []string // words of this account, handed to the Blocklist
+}
+
+type Result struct {
+	NeedsRehash bool
+	NewEncoded  string // set iff NeedsRehash; write by compare-and-swap on the string verified
+}
+
+func (p *Policy) Check(ctx context.Context, np NewPassword) error
+func (p *Policy) Hash(ctx context.Context, np NewPassword) (string, error) // Check, then argon2id
+func (p *Policy) Verify(ctx context.Context, password []byte, encoded string) (Result, error)
+func (p *Policy) Equalise(ctx context.Context, password []byte) error // Verify's work, ErrMismatch
+func (p *Policy) ValidateImported(encoded string) error            // runs no KDF
+
+// RejectedError carries the reason a person must be told; it matches ErrRejected.
+type RejectedError struct {
+	Reason             Rejection // RejectionUnset, TooShort, TooLong, ContainsNUL, Blocklisted
+	MinRunes, MaxBytes int
+}
+
+var (
+	ErrMismatch    = errors.New("hash: mismatch")             // every refusal of Verify and Equalise
+	ErrRejected    = errors.New("hash: password rejected")    // Check
+	ErrUnsupported = errors.New("hash: unsupported encoding") // ValidateImported
+)
+```
+
+`New` refuses a parameter outside its bounds, a zero `BcryptImport` or `OtherParams`, a set the parser
+would refuse or whose `m`, `t`, `p` equal those of `Params` or of another set, and a nil `Blocklist`.
+A nil or zero `Policy` errors and runs nothing. One `Policy` per process, because the concurrency bound
+is per value. `MaxBytes` starts at 256 because 64 characters must be accepted (NIST SP 800-63B-4
+3.1.1.2), which in UTF-8 can take 256 bytes.
+
+`Verify` and `Equalise` answer every refusal with `ErrMismatch`: wrong, empty or over-long password,
+unreadable stored string, none at all. A context ended while waiting for a slot or before the first run,
+and a `Blocklist` error, are infrastructure failures (the context error stays findable with
+`errors.Is`); a `MinRunes` out of range is a plain error. No error text holds the password or the string.
+
+**`Check`**, first refusal winning: over `MaxBytes` bytes; holds a NUL (bcrypt and many clients treat it
+as an end or a repeat); fewer than `MinRunes` code points (an invalid byte counts as one); blocklisted.
+No composition rules. The blocklist compares the whole password, and `Words` is how the account's name
+and address reach it. `Check` finishes before `Hash` takes a concurrency slot, so a blocklist service
+outage cannot stop sign-ins. NIST asks 15 characters where the password is the only factor and 8 where
+it is one of two: the application passes `MinRunes`, and on dropping a last second factor checks the
+length at the next password sign-in, the only time the password is in hand.
+
+#### Stored formats
+
+| Written by           | Exact form                                                                                                                     |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `Hash`, `NewEncoded` | `$argon2id$v=19$m=<m>,t=<t>,p=<p>$<salt>$<tag>`: 16 random salt bytes, 32-byte tag, unpadded standard base64, no leading zeros |
+| imported only        | `$2a$`, `$2b$` or `$2y$`, two-digit cost, `$`, 53 characters of `./A-Za-z0-9` (60 bytes)                                       |
+
+`Verify` reads only these forms. argon2id: at most 255 bytes; `v=19`; `m`, `t`, `p` in that order and no
+other, digits only, within their types; `p` 1 to 16, `t` 1 to 10, `m` from `8*p` to
+`MaxStoredMemoryKiB`; salt 8 to 64 bytes, tag 16 to 64 bytes; strict unpadded base64 with CR and LF
+refused first (Go's decoder skips them). bcrypt cost 04 to 15. Anything else is unreadable: no KDF runs
+with its parameters, the answer is that of a wrong password, and `ValidateImported` is how an operator
+finds it. The tag is compared in constant time. The parser is strict because `argon2` panics on a zero
+tag length, a large `m` is gigabytes for one call, and `bcrypt` accepts unknown prefixes and trailing
+bytes. The verify bounds sit far below the `Params` bounds so a weak import verifies once and is
+rewritten. Strings are unkeyed: no key id, no rotation.
+
+`NeedsRehash` is true for every bcrypt match (the NUL case below excepted) and for an argon2id match
+whose `m`, `t`, `p`, salt or tag length differs from what `Hash` writes, in either direction: rewriting
+only upward would leave stronger rows costing more for good. An operator who wants them kept raises
+`Params`.
+
+**Rollback and parameter changes ship in two releases.** A binary that cannot read an algorithm cannot
+sign those subjects in. Moving from another writer: first verify with `Policy` while still setting with
+the old writer and writing no `NewEncoded`; then set with `Hash` and write rehashes. Changing
+parameters or `MaxBytes`: first raise `MaxStoredMemoryKiB` and `MaxBytes` (still accepting only the old
+password length); then change `Params`, list the old set in `StoredAlso` and accept longer passwords.
+Going back one release is safe, two is not. A dormant account keeps its old string; a set stays listed
+until no string uses it or the operator accepts that those accounts are tellable by time. Lowering a
+maximum, or moving to `NoBcrypt` with bcrypt strings left, locks their owners out; `ValidateImported`
+over the column finds them first.
+
+#### Work and time
+
+**The KDF runs a call makes depend on the stored string and the input length, never on whether the
+password matches**, or a right guess is told apart by time past a sign-in ceiling and on a refused
+account. One attempt has fixed places: one argon2id run at `Params`, one per `StoredAlso` set, and under
+`ImportBcrypt` one bcrypt run at `dummyCost`. Each is filled once. A stored string takes its place, the
+rest run dummies, except that the `Params` place hashes the real password under a fresh salt when the
+stored string is elsewhere (which is also how `NewEncoded` is made). An argon2id string at no listed set
+costs one run more. An empty or over-long password runs nothing, for every string alike.
+
+- Every bcrypt run gets the first 72 bytes, and a longer password never matches a bcrypt string however
+  the run ended (CVE-2025-22228 class). A writer that truncated at 72 leaves strings whose owners reset.
+- A match on input holding a NUL reports no rehash: bcrypt repeats its key with a NUL between, so the
+  password twice over matches, and rewriting from it would replace the owner's password.
+- One concurrency slot covers a whole call, its runs one after another. A length refusal takes none. The
+  context is checked after the slot and before the first run.
+
+Equal cost covers: unknown identifier, no password, unreadable string, current argon2id, listed set,
+bcrypt at `dummyCost`. It does not cover a string no place matches (other argon2id parameters or
+lengths, another bcrypt cost) until it is rewritten, nor the application's own work around the call.
+
+#### The application's two writes
+
+The package declares no store and calls none. The password string and version sit on the subject's own
+row and take two atomic writes, each judged by the affected-row count:
+
+| Write                                     | Guarantee                                                                                                                  |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| rehash                                    | compare-and-swap on the verified string; changes the string and nothing else                                               |
+| set, change, reset, invalidation, removal | compare-and-swap on the password version, raising it by one; the subject's credential epoch (`amr`) rises in the same unit |
+
+A store without transactions does each as one script. `authtest/hashtest` races them:
+
+```go
+type Store interface {
+	Add(ctx context.Context, subject string) error // no password, version 0
+	Read(ctx context.Context, subject string) (encoded string, version uint64, err error) // "" is none
+	// Write sets encoded ("" removes) and raises the version, only while the version is version.
+	Write(ctx context.Context, subject string, version uint64, encoded string) (bool, error)
+	// Swap replaces old with new and changes nothing else; "" is never old.
+	Swap(ctx context.Context, subject, old, new string) (bool, error)
+}
+```
+
+#### Orders the application keeps
+
+The numbered sign-in order with its budgets is `attempt`'s. After a match it runs: invalidation check,
+account checks, `Succeeded`, rehash, second factor, mint. `Succeeded` resets budgets, so it waits until
+the sign-in is not refused.
+
+**Signing in.**
+
+1. Read the session fingerprint first, then string and version in one read, so a change landing after the
+   fingerprint refuses the mint.
+2. Call `Verify`; call `Equalise` for an unknown identifier, a subject with no password, and past the
+   budget's `Stop` (`Closed`), where the stored string is never compared: one answer at one cost whatever
+   the counters say. `Stop` bounds guesses, not work; the request limiter and source budgets bound work.
+   A `Blocked` attempt is answered before the lookup and runs neither.
+3. An invalidated password is answered and counted exactly as `ErrMismatch`, at every decision: no
+   `Succeeded`, sources charged, no step-up mail flagged, no rehash. Anything else confirms a leak.
+4. Apply every other account refusal only after a match: before it, the refusal tells a stranger the
+   account exists.
+5. Write `NewEncoded` after 3, 4 and `Succeeded` and before any second factor, while the password is in
+   hand. Past the sign-in ceiling write nothing: a write there happens only for a right password.
+6. The rehash fails closed. Unless one row changed with no error, read string and version again, outside
+   any failed transaction; continue only if the read succeeds, the version is the one verified, the
+   string is unchanged or `Verify` accepts the new one, and the account checks pass. A failed write on an
+   unchanged row denies nobody; a reset that raced it does. No loop.
+7. The session proof is `amr.PasswordVersion(v)` of the row the sign-in continued on. The version rises
+   on every set, change, reset, invalidation and removal, never on a rehash, and never restarts: a
+   repeated value would revive an old fingerprint. The credential epoch rises with it, so that an earlier
+   credential set never matches again when a revoke is late or lost. After a restore from backup, revoke
+   every session. An application not using `session` compares the version again when it issues one.
+
+**Setting, changing, removing.**
+
+8. A signed-in person proves first, or a stolen session adds a way in that outlives it. With a current
+   password, verify it under an `attempt.Limiter` keyed on the subject, hit before the compare and apart
+   from the sign-in budgets; a holder of a second factor proves that too. Without one, a sign-in is no
+   proof, however recent: the proof is a passkey assertion that verified the user (`challenge`), or the
+   mailed single-use link of the reset path, which sets a first password and never creates or removes a
+   factor.
+9. Hash outside any transaction.
+10. In one transaction: invalidate reset tokens and every token the change makes stale, write string and
+    next version predicated on the `v` read before the proof, raise the epoch, end other sessions; then
+    re-stamp the acting one. No row changed refuses the whole change. The predicate is the version
+    because a sign-in may rehash meanwhile. Split stores: invalidate, write, revoke; the write's commit
+    records the revoke as owed, which is retried until acknowledged and runs before any further change,
+    and the change is not reported done before it. Every error fails the request.
+11. An operator's set, change or removal follows rule 10: a surviving link or session keeps an intruder.
+12. After a set, change, removal or reset, tell the subject at an address on record.
+
+**Resetting.** It also serves an account that has no password: it sets one, and never creates or removes a
+factor.
+
+13. Reset needs a token store with `Finder`. Check the token unspent, then read `v`, before `Hash`: a bad
+    token costs no KDF, and the subject gives `MinRunes` and `Words`.
+14. `Hash` outside any transaction; a refused password leaves the link working.
+15. In one transaction: lock the account row first, as every credential change does, so a reset and a
+    change cannot deadlock; consume (one caller wins), invalidate other reset tokens, write predicated on
+    `v`, raise the epoch, revoke sessions. No row changed means a change landed first: error. Any error
+    undoes all.
+16. Split stores: consume, invalidate, write predicated on `v`, revoke, the owed revoke recorded as in
+    rule 10. Any error, or no row changed, fails the request. A crash before the write leaves dead links
+    and the old password.
+
+**Registration and import.**
+
+17. Where an existing address is answered like a new one, both build `NewPassword` from the request alone
+    and both call `Hash`, the existing one discarding the string: a floor or word from the stored account
+    would name it, and `Equalise` does not cost what `Hash` does. An attempt budget stands in front.
+18. An import calls `ValidateImported` on every string. `Verify` and rehash never apply `Check`.
+
+#### Audit, dependencies
+
+No events: the package holds no subject; the application records sign-in failures and password changes.
+It imports the standard library and `golang.org/x/crypto` (`argon2`, `bcrypt`), no package of this module.
+
+#### Out, and residuals
+
+Out: scrypt and PBKDF2 importers (no population needs them); a pepper or keyed pre-hash (its loss voids
+every password, and pre-hashing another system's hash invites shucking); Unicode normalisation (the
+bytes given are the bytes hashed; adding it later changes which bytes existing strings were made from,
+so an application that normalises does so from its first password); a compromised-password service (a
+`Blocklist` the application writes); exporting the salt (nothing needs it).
+
+Residuals: the equal-cost limits above; `Concurrency` times `MaxStoredMemoryKiB` is the least memory
+hostile rows can claim; waiting callers are unbounded, so requests carry deadlines and sit behind a
+budget; whoever writes the stored string sets the password; a bcrypt string made from the form
+password, NUL, password is matched by the single password, whose rehash ends the longer form; a sign-in
+past the ceiling does not rehash.
+
+#### How it is proven
+
+The package records every KDF run (algorithm, parameters, input length), and tests compare the records
+across right and wrong passwords and account kinds; duration tests, run in a CI step without the race
+detector, compare medians across account kinds and `Verify` against `Equalise`. Hostile parameters,
+forms and base64 are refused without running, golden strings come from other implementations, and the
+parser and `Check` are fuzzed. The rehash order is a compiled sample raced in the package's tests.
+The mutant stores of `authtest/hashtest` (read-then-write `Swap` or `Write`, a `Swap` ignoring the old
+string or raising the version, a restarting version) must fail it; `sqlstore` brings its run on SQLite
+and Postgres. The rules of the application (invalidation, check order, `Closed`, fresh proof, reset
+races, the decoy, the epoch) become named tests of the complete example.
 
 ### 6.6 `token`: one-time secrets
 
@@ -1467,8 +1737,8 @@ example in CI, because only a browser shows that what `toJSON()` sends is what
 the library accepts, and the suites run against a reference SQLite store
 (`examples/sqlitestore`).
 
-Built today: `flowtest` and `webauthntest`; every other suite arrives with its package, and the broken
-stores for `Confirmation` and `UVInitialized` with the change that adds the fields they need.
+Built today: `flowtest`, `webauthntest` and `hashtest`; every other suite arrives with its package, and
+the broken stores for `Confirmation` and `UVInitialized` with the change that adds the fields they need.
 
 ### 6.22 Examples
 

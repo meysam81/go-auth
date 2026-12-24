@@ -251,8 +251,9 @@ func TestNULInputNeverRewritesAPassword(t *testing.T) {
 	t.Parallel()
 	p := cheapPolicy(t)
 	for name, tc := range map[string]struct{ password, encoded string }{
-		"password, NUL, password": {"password\x00password", hash.GoldenBcrypt4},
-		"71 bytes and a NUL":      {hash.LongPassword[:71] + "\x00", hash.GoldenBcrypt71},
+		"a NUL on the string of nothing": {"\x00", hash.GoldenBcryptEmpty},
+		"password, NUL, password":        {"password\x00password", hash.GoldenBcrypt4},
+		"71 bytes and a NUL":             {hash.LongPassword[:71] + "\x00", hash.GoldenBcrypt71},
 	} {
 		if res, err := verify(t, p, tc.password, tc.encoded); err != nil || res != (hash.Result{}) {
 			t.Errorf("%s: Verify = %+v, %v, want a match without a rehash", name, res, err)

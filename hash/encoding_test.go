@@ -114,7 +114,11 @@ func newRefuser(t *testing.T, edits ...func(*Config)) refuser {
 // name the reason, so no row passes on the refusal of another check.
 func (r *refuser) requireRefused(t *testing.T, tc refusedString) {
 	t.Helper()
-	requireText(t, tc.name+": ValidateImported", r.ValidateImported(tc.encoded), ErrUnsupported, tc.reason)
+	err := r.ValidateImported(tc.encoded)
+	requireText(t, tc.name+": ValidateImported", err, ErrUnsupported, tc.reason)
+	if err == nil {
+		return // Verify would run it: 16 GiB, or bcrypt for hours
+	}
 	if got := r.runs(); len(got) != 0 {
 		t.Errorf("%s: ValidateImported ran %v", tc.name, got)
 	}

@@ -148,21 +148,24 @@ func TestNew_Refusals(t *testing.T) {
 func TestNew_StoredAlsoRefusals(t *testing.T) {
 	t.Parallel()
 	params := hash.RecommendedArgon2id()
-	for name, sets := range map[string][]hash.Argon2id{
-		"no set":            {},
-		"four sets":         {set(8, 1, 1), set(16, 1, 1), set(32, 1, 1), set(64, 1, 1)},
-		"the zero set":      {{}},
-		"m = 8p - 1":        {set(15, 1, 2)},
-		"t 0":               {set(64, 0, 1)},
-		"t 11":              {set(64, 11, 1)},
-		"p 0":               {set(64, 1, 0)},
-		"p 17":              {set(1024, 1, 17)},
-		"m above ceiling":   {set(65537, 1, 1)},
-		"Params again":      {set(64, 1, 1), params},
-		"two equal sets":    {set(64, 1, 1), set(32, 1, 1), set(64, 1, 1)},
-		"the last is wrong": {set(64, 1, 1), set(32, 1, 1), set(7, 1, 1)},
+	for _, tc := range []struct {
+		name, field string
+		sets        []hash.Argon2id
+	}{
+		{"no set", "Other lists 0 sets", nil},
+		{"four sets", "Other lists 4 sets", []hash.Argon2id{set(8, 1, 1), set(16, 1, 1), set(32, 1, 1), set(64, 1, 1)}},
+		{"the zero set", "Other, set 1", []hash.Argon2id{{}}},
+		{"m = 8p - 1", "Other, set 1", []hash.Argon2id{set(15, 1, 2)}},
+		{"t 0", "Other, set 1", []hash.Argon2id{set(64, 0, 1)}},
+		{"t 11", "Other, set 1", []hash.Argon2id{set(64, 11, 1)}},
+		{"p 0", "Other, set 1", []hash.Argon2id{set(64, 1, 0)}},
+		{"p 17", "Other, set 1", []hash.Argon2id{set(1024, 1, 17)}},
+		{"m above the ceiling", "Other, set 1", []hash.Argon2id{set(65537, 1, 1)}},
+		{"Params again", "Other, set 2", []hash.Argon2id{set(64, 1, 1), params}},
+		{"two equal sets", "Other, set 3", []hash.Argon2id{set(64, 1, 1), set(32, 1, 1), set(64, 1, 1)}},
+		{"the last is wrong", "Other, set 3", []hash.Argon2id{set(64, 1, 1), set(32, 1, 1), set(7, 1, 1)}},
 	} {
-		requireConfigError(t, name, "Other", validConfig(func(c *hash.Config) { c.Other = hash.StoredAlso(sets...) }))
+		requireConfigError(t, tc.name, tc.field, validConfig(func(c *hash.Config) { c.Other = hash.StoredAlso(tc.sets...) }))
 	}
 }
 
@@ -208,8 +211,10 @@ func TestRejectedError(t *testing.T) {
 
 func TestZeroPolicyRefuses(t *testing.T) {
 	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // a zero Policy that went on would wait for a slot for good
 	for name, p := range map[string]*hash.Policy{"nil": nil, "zero": {}} {
-		ctx, np := t.Context(), newPassword("a fine password", 8)
+		np := newPassword("a fine password", 8)
 		encoded, hashErr := p.Hash(ctx, np)
 		res, verifyErr := p.Verify(ctx, np.Password, hash.GoldenCurrent)
 		if encoded != "" || res != (hash.Result{}) {
@@ -221,6 +226,9 @@ func TestZeroPolicyRefuses(t *testing.T) {
 			"Equalise of nothing": p.Equalise(ctx, nil),
 		} {
 			requireOnly(t, name+" policy: "+method, err, nil)
+			if !strings.Contains(err.Error(), "build one with New") {
+				t.Errorf("%s policy: %s went on: %v", name, method, err)
+			}
 		}
 	}
 }

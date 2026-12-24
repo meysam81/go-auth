@@ -3,6 +3,8 @@
 // it tests. Use them in tests only:
 //
 //   - flowtest: a conformance suite for a store.FlowStore, and one in memory.
+//   - hashtest: a conformance suite for the two password writes of an
+//     application, and a store in memory.
 //   - webauthntest: a conformance suite for the two WebAuthn stores, both in
 //     memory, and a software authenticator.
 package authtest

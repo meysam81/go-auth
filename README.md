@@ -51,13 +51,15 @@ are planned and described in [`docs/design.md`](docs/design.md).
 | [`store`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/store)       | The single-use `FlowStore` for short-lived ceremony state, the flow id grammar, `TakeFirst`, and the shared `ErrNotFound` and `ErrDuplicate` sentinels. |
 | [`audit`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/audit)       | The closed vocabulary of security events, the `Logger` that receives them, and an adapter for `log/slog`.                                               |
 | [`keyring`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/keyring)   | One ring of keys for keyed digests and sealed values, a subkey per use, two-phase rotation, and a `Secret` type that never prints.                      |
+| [`hash`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/hash)         | Password hashing: argon2id written, bcrypt imported, bounds on every stored string, and equal work for every kind of account.                           |
 | [`oauthrs`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/oauthrs)   | The protected-resource side of OAuth 2.0: bearer tokens (RFC 6750), token introspection (RFC 7662), resource metadata (RFC 9728), challenges.           |
 | [`hydra`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/hydra)       | A client for the Ory Hydra admin API: login and consent answers, session revocation, registered clients.                                                |
 | [`authtest`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/authtest) | Test support, one sub-package per contract: conformance suites for your stores, in-memory stores, a software authenticator. Use it in tests only.       |
 
 `amr`, `store`, `audit`, `oauthrs` and `hydra` import the standard library and this module only;
-`keyring` also builds `golang.org/x/crypto/chacha20poly1305`; `webauthn` and `authtest/webauthntest`
-also build go-webauthn and its dependencies (`.dependency-footprint` lists them).
+`keyring` also builds `golang.org/x/crypto/chacha20poly1305`; `hash` also builds
+`golang.org/x/crypto/argon2` and `/bcrypt`; `webauthn` and `authtest/webauthntest` also build
+go-webauthn and its dependencies (`.dependency-footprint` lists them).
 
 ## Install
 

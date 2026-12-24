@@ -28,6 +28,11 @@ authtest/webauthntest github.com/tinylib/msgp/msgp
 authtest/webauthntest github.com/x448/float16
 authtest/webauthntest golang.org/x/crypto/ocsp
 authtest/webauthntest golang.org/x/sys/unix
+hash golang.org/x/crypto/argon2
+hash golang.org/x/crypto/bcrypt
+hash golang.org/x/crypto/blake2b
+hash golang.org/x/crypto/blowfish
+hash golang.org/x/sys/cpu
 keyring golang.org/x/crypto/chacha20
 keyring golang.org/x/crypto/chacha20poly1305
 keyring golang.org/x/crypto/internal/alias
