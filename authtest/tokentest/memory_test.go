@@ -131,5 +131,3 @@ func TestMemoryStore_SubjectsCompareAsBytes(t *testing.T) {
 		}
 	}
 }
-
-var future = time.Date(2100, 2, 3, 4, 5, 6, 345_679_901, time.UTC)
