@@ -92,7 +92,8 @@ func (p *Policy) judge(ctx context.Context, np NewPassword) (Rejection, error) {
 func listFailure(err error) error {
 	for _, sentinel := range []error{ErrMismatch, ErrRejected, ErrUnsupported} {
 		if errors.Is(err, sentinel) {
-			return errors.New("hash: the blocklist failed: " + err.Error())
+			// Sprint, unlike err.Error(), survives a nil pointer inside err.
+			return errors.New("hash: the blocklist failed: " + fmt.Sprint(err))
 		}
 	}
 	return fmt.Errorf("hash: the blocklist failed: %w", err)

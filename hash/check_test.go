@@ -183,6 +183,19 @@ func TestCheckBlocklistErrorFailsClosed(t *testing.T) {
 	}
 }
 
+// A list that returns a nil *RejectedError as its error has failed, and must not
+// end the process either.
+func TestCheckNilErrorPointerFailsClosed(t *testing.T) {
+	t.Parallel()
+	p := cheapPolicy(t, func(c *hash.Config) {
+		c.Blocklist = listFunc(func(context.Context, []byte, []string) (bool, error) {
+			var rejected *hash.RejectedError
+			return false, rejected
+		})
+	})
+	requireOnly(t, "a nil pointer in the error", p.Check(t.Context(), newPassword("a fine password", 8)), nil)
+}
+
 func TestNoBlocklist_RefusesNothing(t *testing.T) {
 	t.Parallel()
 	for _, password := range []string{"password", "", "12345678"} {
