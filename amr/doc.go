@@ -42,6 +42,11 @@
 // enrolled factor, or an operator who verifies the person and replaces the
 // credential.
 //
+// A credential that merely takes no new proof for now, such as one throttled
+// after wrong attempts, is a different case. Answer it as held, not suspended:
+// whether the sessions it already proved go on is the rule of the package that
+// owns it.
+//
 // # The credential-state contract
 //
 // The application answers [CredentialState]. The library cannot check that an
