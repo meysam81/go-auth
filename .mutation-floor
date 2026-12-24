@@ -19,8 +19,9 @@
 # commit that was about something else.
 #
 # Every package of `go list ./...` must appear; the gate refuses a package it
-# has no line for. `none` is for a package that ships no check of its own: the
-# test helpers, which their own mutant stores prove, and the examples.
+# has no line for. `none` is for the test helpers (the authtest suites, which
+# their mutant stores prove, and the internal packages behind them) and the
+# examples.
 #
 # Format: <package path relative to the module root> <floor percent | none>
 amr 98

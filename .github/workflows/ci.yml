@@ -251,9 +251,9 @@ jobs:
       - name: Run govulncheck
         run: govulncheck ./...
 
-  # The packages the fuzz and mutation matrices run over. A matrix built from an
-  # empty list is a skipped job, which ci-gate refuses, but the reason would be
-  # hard to read there, so an empty list fails here.
+  # The packages the fuzz and mutation matrices run over. An empty list would
+  # leave a matrix nothing to run, so it fails here, where the reason is easy to
+  # read.
   packages:
     permissions:
       contents: read
