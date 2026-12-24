@@ -1,6 +1,7 @@
 package jwtx_test
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -411,5 +412,27 @@ func TestKeySet_DumpReachesNoPrivateKey(t *testing.T) {
 		if !reaches(reflect.ValueOf(planted.value), planted.secret, map[uintptr]bool{}) {
 			t.Errorf("the walk does not find a planted %s key", name)
 		}
+	}
+}
+
+// The constructor compares the public key of the caller without its sign bit and
+// never writes into it.
+func TestNewKeySet_Ed25519PublicKeyUntouched(t *testing.T) {
+	t.Parallel()
+
+	var public ed25519.PublicKey
+	var private ed25519.PrivateKey
+	for len(public) == 0 || public[ed25519.PublicKeySize-1]&0x80 == 0 {
+		var err error
+		if public, private, err = ed25519.GenerateKey(rand.Reader); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := bytes.Clone(public)
+	key := active("k1", jwtx.EdDSA, private)
+	key.Public = public
+	mustSet(t, key)
+	if !bytes.Equal(public, before) {
+		t.Errorf("NewKeySet wrote into the public key of the caller")
 	}
 }
