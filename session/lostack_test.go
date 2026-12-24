@@ -7,6 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/meysam81/go-auth/v2/amr"
 	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/session"
@@ -229,6 +230,47 @@ func TestReauth_RekeyErrorCommitted(t *testing.T) {
 			}
 			w.lostTokens(name+", after the second call", h)
 		})
+	}
+}
+
+// A credential change made the session stale, and the re-key that should carry it
+// over is written while its answer is lost. The record then holds the new stamp,
+// so an access token that names the family, refused before the call, passes again
+// although the call failed and recorded nothing. The documentation of
+// Reauthenticate says so. The next change and a revoke both end it.
+func TestReauth_RekeyErrorCommittedCarriesAStaleFamilyOver(t *testing.T) {
+	t.Parallel()
+	for name, policy := range policies {
+		for _, m := range []mode{before, after} {
+			synctest.Test(t, func(t *testing.T) {
+				why := name + ", " + m.String()
+				w := newWorld(t, policy)
+				h := w.lived(name)
+				w.creds.change(w.subject, holdLink)
+				stale := func(when string) {
+					t.Helper()
+					w.forget()
+					_, err := w.verifyFamily(h.family, h.now)
+					w.requireRefusal(why+": "+when, err, session.ErrInvalidSession, audit.ReasonCredentialChanged, h.family)
+				}
+				stale("a request by family before the call")
+				w.rekeyFails(why, h, m) // requires that no event was recorded
+				if m == before {
+					stale("a request by family after a call that wrote nothing")
+					return
+				}
+				if _, err := w.verifyFamily(h.family, h.now); err != nil {
+					t.Errorf("%s: a request by family after the call: %v", why, err)
+				}
+				w.lostTokens(why, h)
+				w.creds.change(w.subject, func(*amr.CredentialState) {})
+				stale("a request by family after another change")
+				if err := w.m.Revoke(w.ctx, w.st, w.subject, h.family, h.now); err != nil {
+					t.Fatal(err)
+				}
+				w.requireState(why, h.family, session.StateRevoked)
+			})
+		}
 	}
 }
 
