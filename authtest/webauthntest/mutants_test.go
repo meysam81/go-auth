@@ -563,6 +563,10 @@ func brokenStores() []broken {
 			return recordWhere(current)(s, u)
 		}},
 
+		{name: "RecordAssertionWritesCurrentVersion", fails: "RecordAssertion_WritesTheGivenVersion", record: recordThen(func(c *webauthn.Credential, _ webauthn.Credential, _ webauthn.AssertionUpdate) {
+			c.Version = webauthn.CurrentVersion
+		})},
+
 		// RecordAssertion raises UVInitialized, and says nothing of Confirmation.
 		{name: "RecordAssertionAssignsUVInitialized", fails: "RecordAssertion_RaisesUVInitialized", record: recordThen(func(c *webauthn.Credential, _ webauthn.Credential, u webauthn.AssertionUpdate) {
 			c.UVInitialized = u.UVInitialized

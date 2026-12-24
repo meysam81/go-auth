@@ -49,6 +49,7 @@ var subtests = []struct {
 	{"ConcurrentRecordAssertion_OneWinner", concurrentRecordAssertionOneWinner},
 	{"RecordAssertion_UnchangedRow_Applies", recordAssertionUnchangedRowApplies},
 	{"RecordAssertion_KeepsCloneMark", recordAssertionKeepsCloneMark},
+	{"RecordAssertion_WritesTheGivenVersion", recordAssertionWritesTheGivenVersion},
 	{"RecordAssertion_RaisesUVInitialized", recordAssertionRaisesUVInitialized},
 	{"ConcurrentRecordAssertion_KeepsUVInitialized", concurrentRecordAssertionKeepsUVInitialized},
 	{"RecordAssertion_KeepsConfirmation", recordAssertionKeepsConfirmation},
@@ -499,6 +500,27 @@ func recordAssertionKeepsCloneMark(t *testing.T, s probe) {
 	s.insert(t, c)
 	s.record(t, "a real instant", update(c))
 	assertSame(t, s.byID(t, subject, c.ID), after(c, update(c)), "a marked credential after an assertion")
+}
+
+// The library keeps a credential on webauthn.ImportedVersion while the backup flags
+// of its row are nobody's word. A store that writes the current version by itself
+// vouches for them: where they say backup eligible, a clone is exempt from the
+// counter rule (CWE-287), and where they do not, a synced passkey is refused.
+func recordAssertionWritesTheGivenVersion(t *testing.T, s probe) {
+	for _, eligible := range []bool{false, true} {
+		subject := s.newSubject(t)
+		c := newCred(t, subject, rpID)
+		c.Version, c.BackupEligible = webauthn.ImportedVersion, eligible
+		s.insert(t, c)
+		for i, version := range []uint16{webauthn.ImportedVersion, webauthn.CurrentVersion} {
+			u := update(c)
+			u.Version, u.At = version, t1.Add(time.Duration(i)*time.Hour)
+			u.BackupEligible, u.BackupState = c.BackupEligible, c.BackupState
+			s.record(t, "that gives the version "+strconv.Itoa(int(version)), u)
+			c = after(c, u)
+			assertSame(t, s.byID(t, subject, c.ID), c, "credential after an assertion that gives the version "+strconv.Itoa(int(version)))
+		}
+	}
 }
 
 // synced is a credential whose counter stays zero, as that of a synced passkey
