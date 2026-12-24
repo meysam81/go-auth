@@ -13,15 +13,31 @@ import (
 	"github.com/meysam81/go-auth/v2/authtest/attempttest"
 )
 
+// The attack: guesses sent at the same moment all read a budget that none of
+// them has spent yet (CWE-367). Every caller is held after its first call on the
+// store until all have made theirs, so a limiter that judged on an earlier read
+// would pass them all, on every run.
 func TestLimiter_ConcurrentHitsAdmitExactlyMax(t *testing.T) {
 	t.Parallel()
+	const callers = 64
 	r := newRig(t, attempt.Limit{Max: 10, Window: time.Hour})
+	var arrived atomic.Int32
+	var late atomic.Bool
+	all := make(chan struct{})
+	r.store.after = func(call) {
+		if arrived.Add(1) == callers {
+			close(all)
+		}
+		select {
+		case <-all:
+		case <-time.After(10 * time.Second):
+			late.Store(true)
+		}
+	}
 	var passed, refused atomic.Int32
 	var wg sync.WaitGroup
-	start := make(chan struct{})
-	for range 64 {
+	for range callers {
 		wg.Go(func() {
-			<-start
 			switch _, err := r.Hit(t.Context(), r.store, r.key, future); {
 			case err == nil:
 				passed.Add(1)
@@ -32,10 +48,13 @@ func TestLimiter_ConcurrentHitsAdmitExactlyMax(t *testing.T) {
 			}
 		})
 	}
-	close(start)
 	wg.Wait()
-	if passed.Load() != 10 || refused.Load() != 54 {
-		t.Errorf("%d of 64 concurrent hits passed and %d were refused, want 10 and 54", passed.Load(), refused.Load())
+	if late.Load() {
+		t.Fatal("the callers were never held together, so nothing is proved")
+	}
+	if passed.Load() != 10 || refused.Load() != callers-10 {
+		t.Errorf("%d of %d concurrent hits passed and %d were refused, want 10 and %d",
+			passed.Load(), callers, refused.Load(), callers-10)
 	}
 }
 
