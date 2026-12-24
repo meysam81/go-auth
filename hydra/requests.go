@@ -96,11 +96,15 @@ type ConsentRequest struct {
 	Client            OAuthClient `json:"client"`
 }
 
-// AcceptConsent is the application's grant.
+// AcceptConsent is the application's grant. GrantAudience becomes the token's
+// aud, which a resource server compares (oauthrs.RequireAudience). The
+// application decides it: choose it from its own resources, and never copy
+// ConsentRequest.RequestedAudience.
 type AcceptConsent struct {
-	GrantScope []string       `json:"grant_scope"`
-	Remember   bool           `json:"remember"`
-	Session    ConsentSession `json:"session"`
+	GrantScope    []string       `json:"grant_scope"`
+	GrantAudience []string       `json:"grant_access_token_audience,omitempty"` // the application's grant; nil grants none
+	Remember      bool           `json:"remember"`
+	Session       ConsentSession `json:"session"`
 }
 
 // ConsentSession carries claims into the tokens. AccessToken becomes the
@@ -119,8 +123,10 @@ type Reject struct {
 // LoginRequest reads the login request challenge names.
 func (c *Client) LoginRequest(ctx context.Context, challenge string) (LoginRequest, error) {
 	var out LoginRequest
-	err := c.onChallenge(ctx, http.MethodGet, loginPath, "login_challenge", challenge, nil, &out)
-	return out, err
+	if err := c.onChallenge(ctx, http.MethodGet, loginPath, "login_challenge", challenge, nil, &out); err != nil {
+		return LoginRequest{}, err // not what was decoded before the error
+	}
+	return out, nil
 }
 
 // AcceptLogin accepts a login request and returns where to send the browser.
@@ -142,8 +148,10 @@ func (c *Client) RejectLogin(ctx context.Context, challenge string, r Reject) (s
 // ConsentRequest reads the consent request challenge names.
 func (c *Client) ConsentRequest(ctx context.Context, challenge string) (ConsentRequest, error) {
 	var out ConsentRequest
-	err := c.onChallenge(ctx, http.MethodGet, consentPath, "consent_challenge", challenge, nil, &out)
-	return out, err
+	if err := c.onChallenge(ctx, http.MethodGet, consentPath, "consent_challenge", challenge, nil, &out); err != nil {
+		return ConsentRequest{}, err // not what was decoded before the error
+	}
+	return out, nil
 }
 
 // AcceptConsent grants a consent request and returns where to send the
