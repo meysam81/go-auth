@@ -1,6 +1,6 @@
 module github.com/meysam81/go-auth
 
-go 1.27.5
+go 1.26.12
 
 require (
 	github.com/coreos/go-oidc/v3 v3.22.0
