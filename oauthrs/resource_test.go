@@ -109,6 +109,20 @@ func TestNewResource_AcceptsLoopbackHTTPForDevelopment(t *testing.T) {
 	}
 }
 
+// RFC 6749 section 3.3 names the bytes of a scope token: %x21, %x23-5B and
+// %x5D-7E. Each one is accepted and every other byte is refused.
+func TestNewResource_ScopeTokenAlphabet(t *testing.T) {
+	t.Parallel()
+	for c := range 256 {
+		want := c == 0x21 || (0x23 <= c && c <= 0x5b) || (0x5d <= c && c <= 0x7e)
+		cfg := resourceConfig()
+		cfg.ScopesSupported = []string{string([]byte{byte(c)})}
+		if _, err := oauthrs.NewResource(cfg); (err == nil) != want {
+			t.Errorf("scope byte %#02x: err = %v, want accepted %v", c, err, want)
+		}
+	}
+}
+
 func TestResource_WriteChallenge(t *testing.T) {
 	t.Parallel()
 	const prm = `resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource/mcp"`

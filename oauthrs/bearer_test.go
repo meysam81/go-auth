@@ -38,6 +38,8 @@ func TestBearerToken(t *testing.T) {
 		{"query token with a broken escape", "/mcp?access_token=x%", nil, ""},
 		{"query token after a semicolon pair", "/mcp?a=1;access_token=x", []string{"Bearer tok"}, ""},
 		{"query token with an escaped key", "/mcp?access%5Ftoken=x", nil, ""},
+		{"query token with an escaped key beside a header", "/mcp?access%5Ftoken=x", []string{"Bearer tok"}, ""},
+		{"query token with a broken escape beside a header", "/mcp?access_token=x%", []string{"Bearer tok"}, ""},
 		{"query that merely mentions it in a value", "/mcp?q=access_token", []string{"Bearer tok"}, "tok"},
 		{"query token beside a header", "/mcp?access_token=tok", []string{"Bearer tok"}, ""},
 	}
@@ -143,6 +145,22 @@ func TestBearerToken_OneSpellingBounded(t *testing.T) {
 		}
 		if !tt.ok && (got != "" || !errors.Is(err, oauthrs.ErrInvalidToken)) {
 			t.Errorf("%s: BearerToken = %.20q, %v; want a refusal", name, got, err)
+		}
+	}
+}
+
+// RFC 6750 section 2.1 names the bytes of a b64token; each one is accepted and
+// every other byte is refused, "=" anywhere but at the end included.
+func TestBearerToken_Alphabet(t *testing.T) {
+	t.Parallel()
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/"
+	for c := range 256 {
+		token := "a" + string([]byte{byte(c)}) + "a"
+		r := httptest.NewRequest(http.MethodPost, "/mcp", http.NoBody)
+		r.Header["Authorization"] = []string{"Bearer " + token}
+		got, err := oauthrs.BearerToken(r)
+		if want := strings.IndexByte(alphabet, byte(c)) >= 0; (err == nil) != want || (want && got != token) {
+			t.Errorf("byte %#02x: BearerToken = %q, %v; want accepted %v", c, got, err, want)
 		}
 	}
 }
