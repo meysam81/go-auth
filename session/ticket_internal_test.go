@@ -58,6 +58,10 @@ func TestParseTicket_RefusesEveryOtherShape(t *testing.T) {
 			t.Errorf("%s parses as %+v", name, got)
 		}
 	}
+	last := keyring.Frame(version, eight, eight, since, []byte{2}, nil)
+	if got, ok := parseTicket(last); !ok || !bytes.Equal(got.encode(), last) {
+		t.Errorf("a ticket that ends in an empty part: %+v, %v", got, ok)
+	}
 	if got, ok := parseTicket(keyring.Frame(version, eight, eight, since)); !ok || len(got.added) != 0 {
 		t.Errorf("a ticket without an added proof: %+v, %v", got, ok)
 	}

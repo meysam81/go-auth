@@ -221,6 +221,26 @@ func TestReauth_TicketBoundToFamilyGenerationProofAndWindow(t *testing.T) {
 	}
 }
 
+// Recovery codes handed out with the passkey are no assertion of it, although the
+// ticket names both.
+func TestReauth_ByTokenNeedsTheAddedPasskey(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	i := w.mint()
+	sheet := amr.Proof{Kind: amr.RecoveryInput, ID: []byte("sheet")}
+	held := w.creds.of(w.subject)
+	w.creds.change(w.subject, func(s *amr.CredentialState) { s.Passkeys, s.Recovery = amr.Held(keyID), amr.Held(sheet.ID) })
+	ticket, err := w.m.ConfirmTicket(w.ctx, w.st, w.creds, session.RestampRequest{
+		Family: i.Session.Family, Subject: w.subject, Before: held, Added: []amr.Proof{{Kind: amr.PasskeyInput, ID: keyID}, sheet},
+	}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := w.confirm(i, ticket)
+	req.Methods, req.Proofs = []amr.Method{amr.PWD}, []amr.Proof{sheet}
+	w.refusedConfirm("a proof of the codes", req, base, audit.ReasonCredentialChanged)
+}
+
 func TestConfirmTicket_Refusals(t *testing.T) {
 	t.Parallel()
 	for why, tc := range map[string]struct {

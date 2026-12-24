@@ -96,6 +96,21 @@ func TestFingerprint_KnownAnswer(t *testing.T) {
 	}
 }
 
+// A kind with nothing held adds no part, not an empty one: the release that
+// offers a new kind would otherwise sign everybody out.
+func TestFingerprint_KindsWithNothingHeldAddNoPart(t *testing.T) {
+	t.Parallel()
+	secret := randomBytes(t, 32)
+	w := newWorld(t, func(c *session.Config) {
+		c.Ring = newRing(t, keyring.Key{ID: "k1", Secret: keyring.NewSecret(string(secret)), State: keyring.Active})
+	})
+	msg := framed([]byte(w.subject), []byte{0, 0, 0, 0, 0, 0, 0, 7}, framed([]byte{1}, w.pwd))
+	want := base64.RawURLEncoding.EncodeToString(digestOf(t, "k1", secret, "session.fingerprint", msg))
+	if got := w.since(); string(got) != want {
+		t.Error("the fingerprint of a password alone holds more than the password")
+	}
+}
+
 // The message is one-to-one on what can sign the subject in, and blind to
 // everything else.
 func TestFingerprint_MessageRules(t *testing.T) {
