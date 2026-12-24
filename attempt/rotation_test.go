@@ -69,6 +69,50 @@ func TestBegin_MarkSurvivesRollback(t *testing.T) {
 	}
 }
 
+// While a ring key is promoted, instances with either active key count one
+// identifier under two keys. A completed step-up frees it on all of them: with
+// the count under the other key left above the ceiling, the next attempt there
+// would mark the identifier again, for every instance.
+func TestLift_DuringKeyPromotionStaysLifted(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		liftOnNext bool // the step-up completes on an instance with the new active key
+	}{
+		{"lifted under the new key", true},
+		{"lifted under the old key", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newGuardRig(t)
+			lifter, other := r.instance(t, r.rings.phase1), r.instance(t, r.rings.phase2)
+			if tc.liftOnNext {
+				lifter, other = other, lifter
+			}
+			both := map[string]*attempt.PasswordGuard{"the lifting instance": lifter, "the other instance": other}
+			for name, g := range both {
+				for range 5 { // the pair of the owner's network is used up
+					r.beginOn(t, g, 0, future)
+				}
+				for i := range 6 { // and the identifier is one above the ceiling
+					r.beginOn(t, g, 1+i, future)
+				}
+				if d := r.beginOn(t, g, 0, future); d != attempt.Blocked {
+					t.Fatalf("%s before the lift: decision %d, want Blocked", name, d)
+				}
+			}
+			if err := lifter.Lift(t.Context(), r.store, r.store, who, source(0)); err != nil {
+				t.Fatal(err)
+			}
+			for name, g := range both {
+				if d := r.beginOn(t, g, 0, future); d != attempt.Proceed {
+					t.Errorf("%s after a completed Lift: decision %d, want Proceed", name, d)
+				}
+			}
+		})
+	}
+}
+
 // A promoted key makes new counter keys. While instances with either active key
 // run, a client has two budgets and never more; afterwards it has one.
 func TestGuard_PromotionResetsEachBudgetOnce(t *testing.T) {

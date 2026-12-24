@@ -371,8 +371,8 @@ func (g *PasswordGuard) Succeeded(ctx context.Context, c Counter, identifier str
 	return g.ident.reset(ctx, c, ident)
 }
 
-// Lift records StepUpLifted, removes the mark under every ring key and resets
-// the identifier count and, when client is valid, the pair count: after a
+// Lift records StepUpLifted, removes the mark and resets the identifier count
+// and, when client is valid, the pair count, each under every ring key: after a
 // completed step-up or a completed password reset. It stops at the first failure
 // and is safe to repeat.
 func (g *PasswordGuard) Lift(ctx context.Context, c Counter, m Marks, identifier string, client netip.Addr) error {
@@ -389,13 +389,19 @@ func (g *PasswordGuard) Lift(ctx context.Context, c Counter, m Marks, identifier
 	if err != nil {
 		return err
 	}
-	resets := []charge{{&g.ident, ident[0]}}
+	resets := make([]charge, 0, 2*len(ident))
+	for _, key := range ident {
+		resets = append(resets, charge{&g.ident, key})
+	}
 	if n := Network(client); n.Narrow.IsValid() { // an operator has no client
-		pair, err := g.pairKey(identifier, n)
+		narrow, _ := n.Strings()
+		pairs, err := g.pair.keys(identifier, narrow)
 		if err != nil {
 			return err
 		}
-		resets = append(resets, charge{&g.pair, pair})
+		for _, key := range pairs {
+			resets = append(resets, charge{&g.pair, key})
+		}
 	}
 	if err := audit.Record(ctx, g.log, audit.StepUpLifted{}); err != nil {
 		return err

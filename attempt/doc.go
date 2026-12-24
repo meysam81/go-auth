@@ -169,8 +169,11 @@
 //
 // Promoting a ring key changes every key of a counter: each budget resets once,
 // and is doubled while the promotion rolls out. A mark is read under every ring
-// key and written again under the active one at the next attempt. Removing a ring
-// key orphans the marks that are still under it.
+// key and written again under the active one at the next attempt. Lift also resets
+// the counts under every ring key, because one left above the ceiling would mark
+// the identifier again. Succeeded resets them under the active key alone: a count
+// under another key stands until its window closes. Removing a ring key orphans
+// the marks that are still under it.
 //
 // # Clocks
 //
