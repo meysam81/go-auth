@@ -116,7 +116,7 @@ func TestRequire(t *testing.T) {
 
 // The attack: a harness that is wired wrongly, run with a pattern that leaves
 // out the subtest which says so.
-func TestRequire_FilteredOutStillFails(t *testing.T) {
+func TestRequire_LeftOutStillFails(t *testing.T) {
 	t.Parallel()
 	if _, child := os.LookupEnv(envName); child {
 		Require(t, []string{"New is nil"})
@@ -127,8 +127,8 @@ func TestRequire_FilteredOutStillFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), bin, "-test.run=^TestRequire_FilteredOutStillFails$/^Other$") //nolint:gosec // G204: this test binary
-	cmd.Env = append(os.Environ(), envName+"=filtered")
+	cmd := exec.CommandContext(t.Context(), bin, "-test.run=^TestRequire_LeftOutStillFails$/^Other$") //nolint:gosec // G204: this test binary
+	cmd.Env = append(os.Environ(), envName+"=left_out")
 	if output, exit := cmd.CombinedOutput(); exit == nil || !strings.Contains(string(output), "New is nil") {
 		t.Fatalf("a suite with a problem passed under a -run pattern (%v):\n%s", exit, output)
 	}
