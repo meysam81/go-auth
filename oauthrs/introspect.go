@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -69,6 +70,9 @@ func (t Token) HasScopes(required ...string) bool {
 // token is only not valid yet; both count from the moment the request started.
 // A failure is never cached. Concurrent calls for one token share one request.
 func (in *Introspector) Verify(ctx context.Context, token string) (Token, error) {
+	if in == nil || in.client == nil {
+		return Token{}, errors.New("oauthrs: the Introspector was not built by NewIntrospector")
+	}
 	if !validToken(token) {
 		return Token{}, fail("token is not a b64token of at most 4096 bytes")
 	}

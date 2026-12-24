@@ -104,6 +104,9 @@ func (r *Resource) MetadataPath() string { return r.metadataPath }
 type ErrorCode string
 
 const (
+	// NoErrorCode is refused by WriteChallenge: a challenge without a code is
+	// WriteAuthRequired.
+	NoErrorCode ErrorCode = ""
 	// InvalidToken answers every failure of BearerToken and Verify (401).
 	InvalidToken ErrorCode = "invalid_token"
 	// InsufficientScope answers a verified token that lacks a scope (403).
@@ -138,6 +141,9 @@ func (r *Resource) WriteAuthRequired(w http.ResponseWriter, scopes ...string) er
 // writeChallenge writes a challenge whose attributes start with errorAttr
 // (empty, or `error="<code>", `), after checking every scope is supported.
 func (r *Resource) writeChallenge(w http.ResponseWriter, status int, errorAttr string, scopes []string) error {
+	if r == nil || r.document == nil {
+		return errors.New("oauthrs: the Resource was not built by NewResource")
+	}
 	if len(scopes) == 0 {
 		scopes = r.scopes
 	}
