@@ -48,20 +48,26 @@ func wantRefused(t *testing.T, name string, tok oauthrs.Token, err error) {
 	}
 }
 
-// member is the valid answer with one more member, raw; "" leaves it out.
+// member is the valid answer with one member replaced by raw; "" leaves it out.
 func member(name, raw string) string {
-	body := answer(func(a *answerJSON) {
-		if name == "token_use" {
-			a.TokenUse = ""
-		}
-		if name == "aud" {
-			a.Aud = nil
-		}
-	})
-	if raw == "" {
-		return body
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(answer(nil)), &members); err != nil {
+		panic(err)
 	}
-	return fmt.Sprintf(`%s,%q:%s}`, strings.TrimSuffix(body, "}"), name, raw)
+	delete(members, name)
+	rest, err := json.Marshal(members)
+	if err != nil {
+		panic(err)
+	}
+	if raw == "" {
+		return string(rest)
+	}
+	return with(string(rest), name, raw)
+}
+
+// with appends a member to a JSON object that has one, whatever it holds.
+func with(body, name, raw string) string {
+	return strings.TrimSuffix(body, "}") + `,"` + name + `":` + raw + "}"
 }
 
 // RFC 8707 and RFC 9068 section 4: a token granted for another resource must
@@ -292,6 +298,92 @@ func TestVerify_NonConformingAnswer(t *testing.T) {
 	for _, body := range []string{`{}`, `null`, `{"active":null}`} {
 		tok, err := judged(t, body, nil)
 		wantRefused(t, body, tok, err)
+	}
+}
+
+// respelled is one member under its exact name (left out when exact is "") and
+// then under another spelling that encoding/json takes for the same field.
+type respelled struct{ name, exact, spelling, raw string }
+
+func (r respelled) body() string { return with(member(r.name, r.exact), r.spelling, r.raw) }
+
+var respellings = []respelled{
+	{"active", `false`, "Active", `true`},
+	{"active", ``, "ACTIVE", `true`},
+	{"cnf", `{"jkt":"x"}`, "CNF", `null`},
+	{"cnf", ``, "CNF", `null`},
+	{"token_type", `"DPoP"`, "Token_Type", `"Bearer"`},
+	{"token_use", `"refresh_token"`, "TOKEN_USE", `"access_token"`},
+	{"token_use", `"refresh_token"`, "to\u212aen_use", `"access_token"`}, // the Kelvin sign folds to k
+	{"iss", `"https://other.example.test"`, "ISS", `"` + issuer + `"`},
+	{"sub", `"client-1"`, "Sub", `"person"`},
+	{"sub", `"subject-1"`, "\u017fub", `"admin"`}, // the long s folds to s
+	{"sub", `"subject-1"`, `\u017fub`, `"admin"`}, // the same, escaped in the JSON
+	{"client_id", `"subject-1"`, "Client_ID", `"client-1"`},
+	{"aud", `["other"]`, "AUD", `["` + resource + `"]`},
+	{"exp", `1`, "EXP", `32503680000`},
+	{"iat", `1`, "IAT", `2`},
+	{"nbf", `32503680000`, "NBF", `1`},
+	{"scope", `"read"`, "\u017fcope", `"read admin"`},
+	{"ext", `{"grant":"g1"}`, "Ext", `{"grant":"g2"}`},
+}
+
+// CWE-178, RFC 7519 section 4: member names are case-sensitive. Another
+// spelling of a member that is read, Unicode folding included, neither stands
+// in for it nor replaces it: the answer is unreadable.
+func TestVerify_MemberNamesAreExact(t *testing.T) {
+	t.Parallel()
+	required := func(c *oauthrs.IntrospectorConfig) { c.Audience = oauthrs.RequireAudience(resource) }
+	open := func(c *oauthrs.IntrospectorConfig) {
+		c.TokenUse, c.ClientTokens = oauthrs.TokenUseNotReported, oauthrs.AcceptSubjectIsClientID
+	}
+	for _, r := range respellings {
+		edit := open
+		if r.name == "aud" {
+			edit = required
+		}
+		tok, err := judged(t, r.body(), edit)
+		noSentinel(t, r.name+" beside "+r.spelling, tok, err)
+		if err != nil && (!strings.Contains(err.Error(), "only in case") || strings.Contains(err.Error(), r.raw)) {
+			t.Errorf("%s beside %s: err = %v; want one that names the cause and quotes no value", r.name, r.spelling, err)
+		}
+	}
+}
+
+// CWE-436, RFC 7519 section 4: of two members with one name another reader may
+// take the other one, so an answer that repeats a member that is read is
+// unreadable, even when both say the same.
+func TestVerify_RepeatedMemberUnreadable(t *testing.T) {
+	t.Parallel()
+	for name, raws := range map[string][2]string{
+		"active": {`false`, `true`}, "token_use": {`"refresh_token"`, `"access_token"`}, "token_type": {`"DPoP"`, `"Bearer"`},
+		"client_id": {`"subject-1"`, `"client-1"`}, "sub": {`"client-1"`, `"subject-1"`}, "iss": {`"x"`, `"` + issuer + `"`},
+		"scope": {`"read"`, `"admin"`}, "aud": {`[]`, `["a"]`}, "exp": {`1`, `32503680000`}, "iat": {`1`, `2`},
+		"nbf": {`32503680000`, `1`}, "cnf": {`{"jkt":"x"}`, `null`}, "ext": {`null`, `{"grant":"g1"}`},
+	} {
+		for _, first := range raws {
+			tok, err := judged(t, with(member(name, first), name, raws[1]), nil)
+			noSentinel(t, name+" "+first+" then "+raws[1], tok, err)
+			if err != nil && !strings.Contains(err.Error(), name+" appears twice") {
+				t.Errorf("%s: err = %v; want the repeated member named", name, err)
+			}
+		}
+	}
+}
+
+// RFC 7662 section 2.2 lets a server add members of its own: one that is not
+// read changes nothing, whatever it holds and however often it appears.
+func TestVerify_OtherMembersIgnored(t *testing.T) {
+	t.Parallel()
+	want, err := judged(t, answer(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"username", "subject", "sub ", "", "extra", "jti"} {
+		body := with(with(answer(nil), name, `{"sub":"admin","Sub":1,"active":false}`), name, `[1e400]`)
+		if got, err := judged(t, body, nil); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: Verify = %+v, %v; want %+v", name, got, err, want)
+		}
 	}
 }
 

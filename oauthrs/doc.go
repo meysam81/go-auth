@@ -48,7 +48,9 @@
 //     fails at once and never queues. The slot is held until the request
 //     ends, also when every caller has gone; the client's Timeout bounds it.
 //  5. One POST carries the token and the credential. At most 64 KiB of the
-//     answer is read, and a redirect is never followed.
+//     answer is read, and a redirect is never followed. Members are read by
+//     their exact names: an answer that repeats one of them, or spells it in
+//     another case, is unreadable.
 //  6. The answer is refused, in this order, when it is not active; when it has
 //     a cnf member that is not null, or the token_type DPoP in any case (a
 //     token bound to a key, whose proof this package cannot check: RFC 9449,

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -53,34 +54,61 @@ func FuzzBearerToken(f *testing.F) {
 	})
 }
 
-// cnfMembers returns the raw values of every top-level member of body that
-// encoding/json reads as cnf, which it matches without case.
-func cnfMembers(body []byte) []string {
+// topLevel returns the raw values of every top-level member of body by its
+// name, each spelling and each repetition apart.
+func topLevel(t *testing.T, body []byte) map[string][]string {
+	t.Helper()
 	d := json.NewDecoder(bytes.NewReader(body))
 	if open, err := d.Token(); err != nil || open != json.Delim('{') {
-		return nil
+		t.Fatalf("accepted an answer that is no object: %v, %v", open, err)
 	}
-	var found []string
+	found := map[string][]string{}
 	for d.More() {
 		name, err := d.Token()
 		if err != nil {
-			return nil
+			t.Fatalf("accepted an answer that does not parse: %v", err)
 		}
 		var raw json.RawMessage
 		if err := d.Decode(&raw); err != nil {
-			return nil
+			t.Fatalf("accepted an answer that does not parse: %v", err)
 		}
-		if s, isName := name.(string); isName && strings.EqualFold(s, "cnf") {
-			found = append(found, string(raw))
-		}
+		s := fmt.Sprint(name)
+		found[s] = append(found[s], string(raw))
 	}
 	return found
 }
 
+// saysWhatTheAnswerSays fails unless tok holds what the members of exactly
+// those names say, each of them there once and in no other spelling.
+func saysWhatTheAnswerSays(t *testing.T, tok *oauthrs.Token, body []byte) {
+	t.Helper()
+	found := topLevel(t, body)
+	for _, name := range []string{"active", "token_use", "token_type", "client_id", "sub", "iss", "scope", "aud", "exp", "iat", "nbf", "cnf", "ext"} {
+		for got, raws := range found {
+			if strings.EqualFold(got, name) && (got != name || len(raws) != 1) {
+				t.Fatalf("accepted an answer with %q %d times for %s", got, len(raws), name)
+			}
+		}
+	}
+	if a := found["active"]; len(a) != 1 || a[0] != "true" {
+		t.Fatalf("accepted active %q", a)
+	}
+	if c := found["cnf"]; len(c) == 1 && c[0] != "null" {
+		t.Fatalf("accepted a token bound to %s", c[0])
+	}
+	for name, got := range map[string]string{"sub": tok.Subject, "iss": tok.Issuer, "client_id": tok.ClientID} {
+		var want string
+		if raws := found[name]; len(raws) != 1 || json.Unmarshal([]byte(raws[0]), &want) != nil || got != want {
+			t.Fatalf("%s = %q; the answer says %q", name, got, raws)
+		}
+	}
+}
+
 // FuzzVerify_IntrospectionAnswer feeds Verify any answer under the strictest
 // and the most open choices. Whatever the server says, an error comes with the
-// zero Token and does not name the token, a pass meets every rule, and the
-// cache gives back what the endpoint gave.
+// zero Token and does not name the token, a pass meets every rule and says what
+// the exactly named members say, and the cache gives back what the endpoint
+// gave.
 func FuzzVerify_IntrospectionAnswer(f *testing.F) {
 	const token = "tok-under-test"
 	seed := func(body string) {
@@ -103,6 +131,10 @@ func FuzzVerify_IntrospectionAnswer(f *testing.F) {
 		{"nbf", `null`}, {"nbf", `1e400`}, {"exp", `1.5`}, {"scope", `["read"]`}, {"ext", `null`}, {"ext", `{"token":"tok-under-test"}`},
 	} {
 		seed(member(m[0], m[1]))
+	}
+	for _, r := range respellings {
+		seed(r.body())
+		seed(with(member(r.name, r.exact), r.name, r.raw))
 	}
 	f.Fuzz(func(t *testing.T, body []byte, strict bool) {
 		cfg := validConfig(plainEndpoint)
@@ -138,8 +170,6 @@ func FuzzVerify_IntrospectionAnswer(f *testing.F) {
 		if strict && (!slices.Contains(tok.Audience, resource) || tok.Subject == tok.ClientID) {
 			t.Fatalf("the strict choices accepted %+v", tok)
 		}
-		if c := cnfMembers(body); len(c) == 1 && c[0] != "null" {
-			t.Fatalf("accepted a token bound to %s", c[0])
-		}
+		saysWhatTheAnswerSays(t, &tok, body)
 	})
 }

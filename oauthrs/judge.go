@@ -1,7 +1,9 @@
 package oauthrs
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,22 +14,71 @@ import (
 const maxEntryBytes = 8 << 10
 
 // introspection is the part of an RFC 7662 answer the rules read. A member of
-// another JSON type than the one named here makes the answer unreadable, which
-// is a server failure and never a refusal.
+// another JSON type than its field makes the answer unreadable, which is a
+// server failure and never a refusal.
 type introspection struct {
-	Active    bool            `json:"active"`
-	TokenUse  *string         `json:"token_use"` // nil when absent or null
-	TokenType string          `json:"token_type"`
-	ClientID  string          `json:"client_id"`
-	Subject   string          `json:"sub"`
-	Issuer    string          `json:"iss"`
-	Scope     string          `json:"scope"`
-	Audience  audience        `json:"aud"`
-	Exp       int64           `json:"exp"`
-	Iat       int64           `json:"iat"`
-	Nbf       int64           `json:"nbf"`
-	Cnf       json.RawMessage `json:"cnf"`
-	Ext       json.RawMessage `json:"ext"`
+	Active    bool
+	TokenUse  *string // nil when absent or null
+	TokenType string
+	ClientID  string
+	Subject   string
+	Issuer    string
+	Scope     string
+	Audience  audience
+	Exp       int64
+	Iat       int64
+	Nbf       int64
+	Cnf       json.RawMessage
+	Ext       json.RawMessage
+}
+
+// UnmarshalJSON reads each member once and by its exact name. encoding/json
+// alone matches a struct field without regard to case or Unicode folding and
+// lets the last one win, so "Sub" or "\u017fub" would replace sub. JSON member
+// names are case-sensitive (RFC 7519 section 4): an answer that spells a member
+// read here in another way, or repeats it, is unreadable.
+func (ir *introspection) UnmarshalJSON(b []byte) error {
+	members := map[string]any{ // nil once read
+		"active": &ir.Active, "token_use": &ir.TokenUse, "token_type": &ir.TokenType, "client_id": &ir.ClientID,
+		"sub": &ir.Subject, "iss": &ir.Issuer, "scope": &ir.Scope, "aud": &ir.Audience,
+		"exp": &ir.Exp, "iat": &ir.Iat, "nbf": &ir.Nbf, "cnf": &ir.Cnf, "ext": &ir.Ext,
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	open, err := d.Token()
+	if err != nil || open == nil { // null has no member, so it is not active
+		return err
+	}
+	if open != json.Delim('{') {
+		return errors.New("not a JSON object")
+	}
+	for d.More() {
+		t, err := d.Token()
+		if err != nil {
+			return err
+		}
+		name := fmt.Sprint(t) // a string: the decoder yields nothing else here
+		dst, read := members[name]
+		switch {
+		case !read:
+			for m := range members {
+				if strings.EqualFold(name, m) {
+					return fmt.Errorf("a member differs from %s only in case", m)
+				}
+			}
+			dst = new(json.RawMessage)
+		case dst == nil:
+			return fmt.Errorf("%s appears twice", name)
+		default:
+			members[name] = nil
+		}
+		if err := d.Decode(dst); err != nil {
+			if read {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 // audience is the aud member: one string or an array of them.
