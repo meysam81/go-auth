@@ -289,22 +289,25 @@ func TestVerify_RefusalCacheBounded(t *testing.T) {
 	}
 }
 
-// CacheTTL 0 is no cache, so a revoked token stops working at once.
+// CacheTTL 0 is no cache, so a revoked token stops working at once, also when
+// the clock steps back between the two calls.
 func TestVerify_ZeroCacheTTLAsksEveryTime(t *testing.T) {
 	t.Parallel()
 	for _, refusals := range []time.Duration{oauthrs.NoRefusalCache, 10 * time.Second} {
 		var hits atomic.Int32
-		in := introspector(t, plainEndpoint, func(c *oauthrs.IntrospectorConfig) {
-			c.CacheTTL, c.RefusalCacheTTL = 0, refusals
-			c.HTTPClient = scripted(&hits, constant(answer(nil)))
+		c := newClock()
+		in := introspector(t, plainEndpoint, func(cfg *oauthrs.IntrospectorConfig) {
+			cfg.Now, cfg.CacheTTL, cfg.RefusalCacheTTL = c.now, 0, refusals
+			cfg.HTTPClient = scripted(&hits, constant(answer(nil)))
 		})
-		for range 2 {
+		for _, step := range []time.Duration{0, 0, -time.Second} {
+			c.add(step)
 			if _, err := in.Verify(t.Context(), "tok"); err != nil {
 				t.Fatalf("Verify: %v", err)
 			}
 		}
-		if hits.Load() != 2 {
-			t.Errorf("RefusalCacheTTL %s: %d requests, want 2", refusals, hits.Load())
+		if hits.Load() != 3 {
+			t.Errorf("RefusalCacheTTL %s: %d requests, want 3", refusals, hits.Load())
 		}
 	}
 }

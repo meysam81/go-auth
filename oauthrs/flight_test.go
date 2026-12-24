@@ -98,14 +98,28 @@ func TestVerify_InFlightBounded(t *testing.T) {
 // request ends, whatever the answer, and not when the caller leaves.
 func TestVerify_SlotFreedWhenRequestEnds(t *testing.T) {
 	t.Parallel()
-	for name, body := range map[string]string{"verified": answer(nil), "refused": `{"active":false}`, "unreadable": `<html>`} {
+	for name, end := range map[string]struct {
+		status int
+		body   string
+	}{
+		"verified": {http.StatusOK, answer(nil)}, "refused": {http.StatusOK, `{"active":false}`},
+		"unreadable": {http.StatusOK, `<html>`}, "a 500": {http.StatusInternalServerError, answer(nil)},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				entered, release := make(chan struct{}, 8), make(chan struct{})
-				in := introspector(t, plainEndpoint, func(c *oauthrs.IntrospectorConfig) {
-					c.HTTPClient, c.MaxConcurrent = stalled(entered, release, body), 1
+				client := stalled(entered, release, end.body)
+				inner := client.Transport
+				client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+					resp, err := inner.RoundTrip(r)
+					if err != nil {
+						return nil, err
+					}
+					resp.StatusCode = end.status
+					return resp, nil
 				})
+				in := introspector(t, plainEndpoint, func(c *oauthrs.IntrospectorConfig) { c.HTTPClient, c.MaxConcurrent = client, 1 })
 				caller, hangUp := context.WithCancel(t.Context())
 				gone := make(chan error, 1)
 				go func() {

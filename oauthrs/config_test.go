@@ -102,6 +102,11 @@ func TestNewIntrospector_ChoiceBoundaries(t *testing.T) {
 			t.Errorf("%s: NewIntrospector = %v, %v; want accepted %v", tt.name, in, err, tt.ok)
 		}
 	}
+	for name, d := range map[string]time.Duration{"NoRefusalCache": oauthrs.NoRefusalCache, "NoLeeway": oauthrs.NoLeeway} {
+		if d != -1 {
+			t.Errorf("%s = %d, want -1", name, d)
+		}
+	}
 	for d, ok := range map[time.Duration]bool{-2: false, -1: true, 0: false, 1: true, time.Minute: true, time.Minute + 1: false} {
 		if _, err := build(func(c *config) { c.RefusalCacheTTL = d }); (err == nil) != ok {
 			t.Errorf("RefusalCacheTTL %s: err = %v, want accepted %v", d, err, ok)
