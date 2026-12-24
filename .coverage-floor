@@ -33,6 +33,7 @@ hydra 93
 internal/mutant 86
 internal/outbound 90
 internal/roundtrip 88
+jwtx 97
 keyring 93
 oauthrs 96
 store 94
