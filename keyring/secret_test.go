@@ -134,11 +134,18 @@ func TestSecret_NeverPrints(t *testing.T) {
 
 	search := needles(printed)
 	secret := keyring.NewSecret(printed)
+	k := keyring.Key{ID: "k1", Secret: secret, State: keyring.Active}
+	ring := mustRing(t, k)
 	values := map[string]map[string]any{
 		"Secret":            holders(secret),
 		"*Secret":           holders(&secret),
 		"[]Secret":          holders([]keyring.Secret{secret}),
 		"map[string]Secret": holders(map[string]keyring.Secret{"k": secret}),
+		"Key":               holders(k),
+		"*Key":              holders(&k),
+		"[]Key":             holders([]keyring.Key{k}),
+		"Ring":              holders(*ring),
+		"*Ring":             holders(ring),
 	}
 	for name, held := range values {
 		t.Run(name, func(t *testing.T) {
@@ -298,7 +305,7 @@ func TestSecret_EmptyIsZero(t *testing.T) {
 func TestSecret_NotComparable(t *testing.T) {
 	t.Parallel()
 
-	for _, typ := range []reflect.Type{reflect.TypeFor[keyring.Secret]()} {
+	for _, typ := range []reflect.Type{reflect.TypeFor[keyring.Secret](), reflect.TypeFor[keyring.Key]()} {
 		if typ.Comparable() {
 			t.Errorf("%v is comparable", typ)
 		}

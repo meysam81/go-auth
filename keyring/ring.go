@@ -1,0 +1,179 @@
+package keyring
+
+import (
+	"crypto/hmac"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+const (
+	maxKeys     = 4
+	maxIDLen    = 32
+	minSecret   = 32
+	minDistinct = 8
+)
+
+// State of a key.
+type State uint8
+
+const (
+	// StateUnset is the zero value; New refuses it.
+	StateUnset State = iota
+	// Active makes digests and seals. Exactly one key per ring is active.
+	Active
+	// VerifyOnly only verifies and opens.
+	VerifyOnly
+)
+
+// Key is one master secret under a stable id.
+type Key struct {
+	// ID is required: 1 to 32 of letters, digits, '.', '_', '-'. It is stored in
+	// every digest and sealed value and it is not a secret.
+	ID string
+	// Secret is required: NewSecret over at least 32 bytes from a cryptographic
+	// random source.
+	Secret Secret
+	// State is required.
+	State State
+}
+
+// Ring holds one to four keys and is immutable and safe for concurrent use.
+//
+// A nil or zero Ring refuses everything: Digest, Candidates and Seal return an
+// error, Verify and VerifyTag false, Open ErrOpen and ActiveID "".
+type Ring struct {
+	// For a verb that does not fit a value, fmt follows one pointer to a struct,
+	// slice, array or map and prints what is there. It never follows two.
+	s **ringState
+}
+
+// ringState holds the active key first, then the others in the order given.
+type ringState struct{ keys []masterKey }
+
+type masterKey struct {
+	id     string
+	active bool
+	secret []byte
+}
+
+// New copies the keys and refuses a ring that could not rotate or protect anything.
+//
+// It returns an error, and no ring, for no key or more than four; a state other
+// than Active or VerifyOnly; not exactly one Active key; an id outside its
+// grammar or used twice; a secret under 32 bytes, used by two keys, or holding
+// fewer than 8 distinct byte values. The last rule is a tripwire for a
+// placeholder, not a measure of entropy. The error names the key id and the
+// rule, never the secret.
+func New(keys ...Key) (*Ring, error) {
+	if len(keys) == 0 || len(keys) > maxKeys {
+		return nil, fmt.Errorf("keyring: a ring holds 1 to %d keys, not %d", maxKeys, len(keys))
+	}
+	checked := make([]masterKey, 0, len(keys))
+	for _, k := range keys {
+		next, err := newMasterKey(k)
+		if err != nil {
+			return nil, err
+		}
+		for i := range checked {
+			if err := next.conflict(&checked[i]); err != nil {
+				return nil, err
+			}
+		}
+		if next.active {
+			checked = slices.Insert(checked, 0, next)
+		} else {
+			checked = append(checked, next)
+		}
+	}
+	if !checked[0].active {
+		return nil, errors.New("keyring: no active key; a ring needs exactly one")
+	}
+	state := &ringState{keys: checked}
+	return &Ring{s: &state}, nil
+}
+
+// newMasterKey checks what one key can break alone.
+func newMasterKey(k Key) (masterKey, error) {
+	if !validID(k.ID) {
+		return masterKey{}, fmt.Errorf("keyring: key id %q is not 1 to %d of letters, digits, '.', '_', '-'", k.ID, maxIDLen)
+	}
+	if k.State != Active && k.State != VerifyOnly {
+		return masterKey{}, fmt.Errorf("keyring: key %q has a state that is neither Active nor VerifyOnly", k.ID)
+	}
+	secret := []byte(k.Secret.Reveal())
+	if len(secret) < minSecret {
+		return masterKey{}, fmt.Errorf("keyring: the secret of key %q is under %d bytes", k.ID, minSecret)
+	}
+	distinct := make(map[byte]struct{}, minDistinct)
+	for _, b := range secret {
+		distinct[b] = struct{}{}
+	}
+	if len(distinct) < minDistinct {
+		return masterKey{}, fmt.Errorf("keyring: the secret of key %q has fewer than %d distinct byte values; it is not random", k.ID, minDistinct)
+	}
+	return masterKey{id: k.ID, active: k.State == Active, secret: secret}, nil
+}
+
+// conflict checks what k can break beside an earlier key.
+func (k *masterKey) conflict(earlier *masterKey) error {
+	switch {
+	case k.id == earlier.id:
+		return fmt.Errorf("keyring: key id %q is used twice", k.id)
+	case k.active && earlier.active:
+		return fmt.Errorf("keyring: keys %q and %q are both active; a ring needs exactly one", earlier.id, k.id)
+	case hmac.Equal(k.secret, earlier.secret):
+		return fmt.Errorf("keyring: keys %q and %q hold the same secret; a rotation between them would rotate nothing", earlier.id, k.id)
+	default:
+		return nil
+	}
+}
+
+func validID(id string) bool {
+	if id == "" || len(id) > maxIDLen {
+		return false
+	}
+	for i := range len(id) {
+		if c := id[i]; !lowerAlnum(c) && (c < 'A' || c > 'Z') && !punct(c) {
+			return false
+		}
+	}
+	return true
+}
+
+func lowerAlnum(c byte) bool { return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' }
+
+func punct(c byte) bool { return c == '.' || c == '_' || c == '-' }
+
+// load returns nil for a nil or zero ring.
+func (r *Ring) load() *ringState {
+	if r == nil || r.s == nil {
+		return nil
+	}
+	return *r.s
+}
+
+// ActiveID returns the id of the active key.
+func (r *Ring) ActiveID() string {
+	state := r.load()
+	if state == nil {
+		return ""
+	}
+	return state.keys[0].id
+}
+
+// Format prints the key ids and states, never key material.
+func (r Ring) Format(f fmt.State, verb rune) {
+	var keys []string
+	if state := r.load(); state != nil {
+		for i := range state.keys {
+			name := ":verify-only"
+			if state.keys[i].active {
+				name = ":active"
+			}
+			keys = append(keys, state.keys[i].id+name)
+		}
+	}
+	write(f, "keyring.Ring["+strings.Join(keys, " ")+"]")
+}
