@@ -46,11 +46,14 @@ func NewSlog(l *slog.Logger) (*Slog, error) {
 // is not enabled at the event's level, the event is dropped, counted, and Log
 // returns nil.
 //
-// An event that is not one of this package's structs, passed by value, is an
-// error.
+// A nil event, a pointer, or a type that is not one of this package's structs is
+// an error whatever the level: it is a programming error, not a dropped event.
 func (s *Slog) Log(ctx context.Context, e Event) error {
 	if s.handler == nil {
 		return errors.New("audit: the zero Slog records nothing; use NewSlog")
+	}
+	if t := reflect.TypeOf(e); t == nil || t.PkgPath() != reflect.TypeFor[Slog]().PkgPath() {
+		return fmt.Errorf("audit: %v is not an event of this package, passed by value", t)
 	}
 	level := slog.LevelInfo
 	if e.Refusal() {
@@ -75,15 +78,11 @@ func (s *Slog) Log(ctx context.Context, e Event) error {
 // Dropped is the number of events dropped since construction.
 func (s *Slog) Dropped() uint64 { return s.dropped.Load() }
 
-// fieldAttrs returns the fields of e to write, in declaration order. It accepts
-// only the structs of this package, whose field types a test keeps to the ones
-// named here.
+// fieldAttrs returns the fields of e, a struct of this package, to write, in
+// declaration order. A test keeps their types to the ones named here.
 func fieldAttrs(e Event) ([]slog.Attr, error) {
 	v := reflect.ValueOf(e)
 	t := v.Type()
-	if t.PkgPath() != reflect.TypeFor[Slog]().PkgPath() {
-		return nil, fmt.Errorf("audit: %s is not an event of this package", t)
-	}
 	attrs := make([]slog.Attr, 0, t.NumField())
 	for i := range t.NumField() {
 		name := snakeCase(t.Field(i).Name)

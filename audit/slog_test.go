@@ -351,6 +351,38 @@ func TestSlog_RefusesForeignEvent(t *testing.T) {
 	}
 }
 
+// An event that is not there is an error, as any other unusable event is, and
+// not a panic on a security path (CWE-476). The level does not matter.
+func TestSlog_NilEventIsAnError(t *testing.T) {
+	t.Parallel()
+	for name, e := range map[string]audit.Event{
+		"nil":         nil,
+		"nil pointer": (*audit.SessionRevoked)(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := &stubHandler{level: slog.LevelInfo}
+			s := newSlog(t, h)
+			if err := s.Log(t.Context(), e); err == nil || len(h.records) != 0 {
+				t.Errorf("Log = %v with %d records, want an error and none", err, len(h.records))
+			}
+		})
+	}
+}
+
+// What is not one of the package's structs is refused whatever the handler's
+// level is at that moment: it is a programming error, not a dropped event.
+func TestSlog_RefusesForeignEventAtADisabledLevel(t *testing.T) {
+	t.Parallel()
+	level := new(slog.LevelVar)
+	s := newSlog(t, &stubHandler{level: level})
+	level.Set(slog.LevelError)
+	err := s.Log(t.Context(), &audit.SessionRevoked{Subject: "sub-1"})
+	if err == nil || s.Dropped() != 0 {
+		t.Errorf("Log = %v with %d dropped, want an error and 0", err, s.Dropped())
+	}
+}
+
 func TestSlog_ConcurrentDropsAreCounted(t *testing.T) {
 	t.Parallel()
 	const workers, each = 32, 200
