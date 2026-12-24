@@ -242,16 +242,18 @@ it proves nothing: `webauthn.FingerprintInputs` answers it as suspended. Set it 
 `Confirmed` in your store only after a step-up and an assertion of that same
 passkey.
 
-`ErrCloneSuspected` is a `*webauthn.CloneSuspectedError` (`errors.As`). It is for
-a key bound to one device, whose signature counter went back or stood still. A
-synced passkey is copied between devices by design, so it is never marked for its
-counter; the audit event says when that counter did not advance. When
-its `New` is true, that ceremony marked the credential: tell its `Subject`
-that the key may have been cloned. Two concurrent ceremonies can both report
-`New`, so deduplicate the notices by `CredentialID`. `Subject` and
-`CredentialID` stay on the server: answer the refused client exactly as any
-failed sign-in. A marked credential is refused until you clear its
-`CloneSuspectedAt` in your store after the owner confirms, or delete it.
+`ErrCloneSuspected` is a `*webauthn.CloneSuspectedError` (`errors.As`). It is
+for a key bound to one device, whose signature counter went back or stood
+still. A synced passkey is copied between devices by design, so it is never
+marked for its counter; the audit event says when that counter did not advance.
+The exception is one imported from v1 with a non-zero counter, which stays
+judged as bound to its device. When its `New` is true, that ceremony marked the
+credential: tell its `Subject` that the key may have been cloned. Two
+concurrent ceremonies can both report `New`, so deduplicate the notices by
+`CredentialID`. `Subject` and `CredentialID` stay on the server: answer the
+refused client exactly as any failed sign-in. A marked credential is refused
+until you clear its `CloneSuspectedAt` in your store after the owner confirms,
+or delete it.
 
 Decide whether a subject needs a second factor from your own records, never
 from `BeginSecondFactor`'s error: its `ErrInvalidCredentials` means the

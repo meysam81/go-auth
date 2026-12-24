@@ -1271,9 +1271,16 @@ addition:
      The reason: a key registered without a PIN and then stolen can be given one by the thief.
 4. **Signature counter.** A backup-eligible credential is never marked for its counter, because synced
    passkeys copy it; the stored value keeps the higher of the two. A device-bound credential whose
-   counter does not advance past a non-zero stored one is marked. Backup eligibility comes from the
-   stored credential; an imported credential with a non-zero counter is judged device-bound whatever the
-   assertion says, so that a clone cannot exempt itself. A marked credential stays refused.
+   counter does not advance past a non-zero stored one is marked. A marked credential stays refused.
+   Backup eligibility comes from the stored credential.
+   - For an imported credential it was never recorded. An assertion records it and adopts the credential,
+     unless the stored counter is not zero and the assertion claims backup eligibility: then only the
+     counter is recorded, and the credential keeps its imported version and its stored backup flags.
+   - Until it is adopted, an imported credential with a non-zero counter is judged device-bound, whatever
+     its row or the assertion says. So a copy of its key cannot exempt itself, and the real key is not
+     refused for what the copy claimed.
+   - The cost: a genuinely synced passkey that was imported with a non-zero counter stays judged
+     device-bound.
 5. **PRF results, `hmacGetSecret` output and every unrequested extension output are refused.**
 6. **A registration proves nothing about the session.** No signature of the new key is checked, so an
    application adds no method for it; it asserts the new credential.
@@ -1312,7 +1319,10 @@ addition:
     credential's proof, or end the session. A password alone never removes the only passkey. A removal never leaves only suspended second-factor
     entries: a migration placeholder is cleared with it, and a removal that would leave only a marked or
     unconfirmed passkey is refused.
-12. **Clone marks.** The owner is notified of a new mark. The mark survives a rolled-back request (the transaction commits on
+12. **Clone marks.** The owner is notified of a new mark. A client that hangs up cannot lose it:
+    `MarkCloneSuspected` is called with the request's values, without its cancellation, and with ten
+    seconds of its own. A store that does not answer in that time is an infrastructure error, and no event
+    is recorded. The mark survives a rolled-back request (the transaction commits on
     `ErrCloneSuspected`, or the mark is written again). A new mark raises the epoch, so every session of
     the subject ends at its next request. To clear one: step up with something else, revoke every
     family, and clear only if that succeeded, raising the epoch.
@@ -1342,8 +1352,10 @@ addition:
 - `Insert`: a credential id is held by at most one subject; `store.ErrDuplicate` means that and nothing else.
 - `List`: a read of the writer, never a replica.
 - `RecordAssertion`: compare-and-set on the counter, counting matched rows; only ever raises
-  `UVInitialized`; never writes the clone mark.
-- `MarkCloneSuspected`: one update; `store.ErrNotFound` when no row matches.
+  `UVInitialized`; writes the version it is given, which is not always the current one; never writes the
+  clone mark.
+- `MarkCloneSuspected`: one update; `store.ErrNotFound` when no row matches. Its context is not ended by
+  the request (rule 12).
 - `HandleStore.Ensure`: create-if-absent; a handle held by another subject is an error and is never moved.
 - `HandleStore.Subject`: exact byte comparison.
 
@@ -1400,11 +1412,12 @@ come with the complete example (`examples/complete`), which is not yet built
 `TestEnrolPasskey_ConfirmSetupFailureStillReturnsCodes`).
 
 The package's own attack tests cover every attestation shape, the counter and user-verification rules (conditional create
-included), weak and oversized keys, every spelling of an origin and of a base64url member that is not the
+included), an imported credential's clone that claims backup eligibility, a request canceled before and during
+the mark, weak and oversized keys, every spelling of an origin and of a base64url member that is not the
 canonical one, the negative table of WebAuthn Level 3 sections 7.1 and 7.2 for all three
 ceremonies, the W3C section 16 vectors, the flow rules, the proof id and each audit row with a failing
 logger. Fuzz targets cover the three `Finish` paths, the key-material guard, the strict base64url check and the
-assertion behind a known challenge. `authtest/webauthntest` fails mutant stores for read-then-write assertion recording, a cleared mark, a lowered `UVInitialized`, a written or dropped `Confirmation`, per-subject uniqueness, a moved handle, a collated handle
+assertion behind a known challenge. `authtest/webauthntest` fails mutant stores for read-then-write assertion recording, a cleared mark, the current version written whatever the update says, a lowered `UVInitialized`, a written or dropped `Confirmation`, per-subject uniqueness, a moved handle, a collated handle
 comparison and a silent mark of no row.
 
 ### 6.17 `oauthrs`: protected resource

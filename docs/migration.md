@@ -19,7 +19,12 @@ In your credential store:
   traffic. Write the field in `Insert`, read it in `List`, and never write it in `RecordAssertion`.
 - In `RecordAssertion`, add `uv_initialized = CASE WHEN :uv = 1 THEN 1 ELSE uv_initialized END`. Never
   assign the value: a later assertion would undo an earlier one.
-- Run `webauthntest.Suite`: it checks both.
+- `RecordAssertion` writes `u.Version` as it is given. It is no longer always `CurrentVersion`, so a
+  store that writes that by itself must stop: an imported credential (`ImportedVersion`) with a non-zero
+  counter keeps its version when an assertion claims backup eligibility.
+- `MarkCloneSuspected` gets a context that the end of the request does not cancel and that ends after ten
+  seconds. Pass it to your database.
+- Run `webauthntest.Suite`: it checks the first three.
 
 What changes without a compile error:
 
@@ -32,7 +37,8 @@ What changes without a compile error:
   `Confirmation` from your store before you accept its sign-in (`Verified` does not carry it), and set it
   to `Confirmed` only after a step-up and an assertion of that same passkey.
 - A backup-eligible credential is no longer marked for its counter. A mark already set stays until you
-  clear it.
+  clear it. A synced passkey imported with a non-zero counter stays judged as bound to its device, so it
+  can still be marked.
 - A registration with any attestation but `none` is refused, except packed self attestation with a zero
   AAGUID. An RSA key under 2048 bits is refused at registration.
 - Origins are compared byte for byte. `New` refuses one that no browser sends, so remove a default port
