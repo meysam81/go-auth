@@ -68,6 +68,9 @@ func TestLimiter_ExceededWithoutAnEventStaysExceeded(t *testing.T) {
 		if !errors.Is(tc.err, attempt.ErrExceeded) || !errors.Is(tc.err, audit.ErrNotRecorded) {
 			t.Errorf("%s: error = %v, want ErrExceeded and audit.ErrNotRecorded", tc.method, tc.err)
 		}
+		if tc.err != nil && (!strings.Contains(tc.err.Error(), "mail") || !strings.Contains(tc.err.Error(), errSink.Error())) {
+			t.Errorf("%s: error %q does not name its budget and the error of the sink", tc.method, tc.err)
+		}
 		if want := (attempt.Count{N: tc.n, ResetAt: future.Add(time.Hour)}); tc.got != want {
 			t.Errorf("%s: Count = %+v, want %+v", tc.method, tc.got, want)
 		}

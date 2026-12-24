@@ -62,8 +62,12 @@ func stored(t *testing.T, l *attempt.Limiter, k attempt.Key) string {
 func TestKey_FormatIsPinned(t *testing.T) {
 	t.Parallel()
 	rs := newRings(t)
+	const shortest = "k" // its keys would need padding
 	longest := strings.Repeat("k", 32)
 	secret := randomSecret(t)
+	alone := func(id string) *keyring.Ring {
+		return ringOf(t, keyring.Key{ID: id, Secret: keyring.NewSecret(secret), State: keyring.Active})
+	}
 	for _, tc := range []struct {
 		id, secret string
 		ring       *keyring.Ring
@@ -72,18 +76,22 @@ func TestKey_FormatIsPinned(t *testing.T) {
 	}{
 		{"k1", rs.k1, rs.phase1, "mail", []string{"owner@example.com"}},
 		{"k2", rs.k2, rs.phase2, "requests", []string{"192.0.2.1/32", "/login"}},
-		{longest, secret, ringOf(t, keyring.Key{ID: longest, Secret: keyring.NewSecret(secret), State: keyring.Active}), strings.Repeat("n", 48), []string{"\x00\xff", strings.Repeat("p", 1000)}},
+		{shortest, secret, alone(shortest), "n", []string{"a", "b", "c"}},
+		{longest, secret, alone(longest), strings.Repeat("n", 48), []string{"\x00\xff", strings.Repeat("p", 1000)}},
 	} {
 		l := newLimiter(t, attempt.Config{Ring: tc.ring, Audit: audit.Discard(), Name: tc.name, Limit: attempt.Limit{Max: 1, Window: time.Hour}})
-		got := stored(t, l, keyOf(t, l, tc.parts...))
-		if want := refKey(tc.secret, tc.id, "attempt.limit."+tc.name, tc.parts...); got != want {
-			t.Errorf("the key of %.40q under %s differs from the format", tc.parts, tc.id)
-		}
-		if !regexp.MustCompile(`^v1\.[A-Za-z0-9_-]+$`).MatchString(got) {
-			t.Errorf("the key holds something else than v1. and unpadded base64url: %q", got)
-		}
-		if tc.id == longest && len(got) != 91 {
-			t.Errorf("the longest key is %d bytes, want 91", len(got))
+		for i := range 16 { // enough digests to hold every letter of the alphabet
+			parts := append([]string{fmt.Sprint(i)}, tc.parts...)
+			got := stored(t, l, keyOf(t, l, parts...))
+			if want := refKey(tc.secret, tc.id, "attempt.limit."+tc.name, parts...); got != want {
+				t.Errorf("the key of %.40q under %s differs from the format", parts, tc.id)
+			}
+			if !regexp.MustCompile(`^v1\.[A-Za-z0-9_-]+$`).MatchString(got) {
+				t.Errorf("the key holds something else than v1. and unpadded base64url: %q", got)
+			}
+			if tc.id == longest && len(got) != 91 {
+				t.Errorf("the longest key is %d bytes, want 91", len(got))
+			}
 		}
 	}
 }

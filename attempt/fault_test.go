@@ -108,14 +108,24 @@ func TestBegin_EveryErrorGivesZeroGate(t *testing.T) {
 
 func TestBegin_MarksErrorRefuses(t *testing.T) {
 	t.Parallel()
-	for _, method := range []string{"Marked", "Mark"} {
-		t.Run(method, func(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		marked bool // before, under a key that is about to go
+	}{{"Marked", false}, {"Mark", false}, {"Marked", true}, {"Mark", true}} {
+		t.Run(fmt.Sprintf("%s, marked before %v", tc.method, tc.marked), func(t *testing.T) {
 			t.Parallel()
 			r := newGuardRig(t)
+			r.PasswordGuard = newGuard(t, passwordConfig(r.rings.phase1, r.log))
 			r.fill(t, r.keyOf("ident", who), 10, future.Add(time.Hour))
+			if tc.marked {
+				old := refKey(r.rings.k2, "k2", "attempt.guard.sign-in.ident", who)
+				if err := r.store.MemoryStore.Mark(t.Context(), old, past); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for _, broken := range []error{errStore, fmt.Errorf("row 7: %w", attempt.ErrExceeded)} {
 				r.store.fail = func(_ int, c call) error {
-					if c.method == method {
+					if c.method == tc.method {
 						return broken
 					}
 					return nil
@@ -129,7 +139,7 @@ func TestBegin_MarksErrorRefuses(t *testing.T) {
 					t.Errorf("Gate beside the error = %+v, want the zero Gate", gate)
 				}
 				if r.isMarked(t, r.keyOf("ident", who)) {
-					t.Error("the identifier is marked although the store failed")
+					t.Error("the identifier is marked under the active key although the store failed")
 				}
 				r.log.want(t, "a mark that could not be read or written")
 			}

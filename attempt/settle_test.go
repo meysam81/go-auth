@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -404,6 +405,10 @@ func TestSettle_RefusesWithoutTouchingStorage(t *testing.T) {
 		"Lift without marks":              r.Lift(ctx, r.store, nil, who, four),
 	} {
 		requirePlain(t, name, err)
+		_, missing, _ := strings.Cut(name, "without ")
+		requireNames(t, err, map[string]string{
+			"an identifier": "identifier", "a client": "client", "a store": "store", "a counter": "store", "marks": "store",
+		}[missing])
 	}
 	if calls := r.store.made(); len(calls) != 0 {
 		t.Errorf("the store was called: %+v", calls)

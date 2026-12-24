@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -273,5 +274,13 @@ func requirePlain(t *testing.T, what string, err error) {
 	t.Helper()
 	if err == nil || errors.Is(err, attempt.ErrExceeded) || errors.Is(err, audit.ErrNotRecorded) {
 		t.Errorf("%s: error = %v, want one that matches no sentinel", what, err)
+	}
+}
+
+// requireNames fails unless the text of err says what is missing.
+func requireNames(t *testing.T, err error, missing string) {
+	t.Helper()
+	if err != nil && !strings.Contains(err.Error(), missing) {
+		t.Errorf("error %q does not name what is missing: %s", err, missing)
 	}
 }

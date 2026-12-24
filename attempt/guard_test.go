@@ -584,11 +584,12 @@ func TestBegin_RefusesWithoutTouchingStorage(t *testing.T) {
 		"an invalid client": func(ctx context.Context) (attempt.Gate, error) {
 			return r.Begin(ctx, r.store, r.store, who, netip.Addr{}, future)
 		},
-		"no counter": func(ctx context.Context) (attempt.Gate, error) { return r.Begin(ctx, nil, r.store, who, four, future) },
-		"no marks":   func(ctx context.Context) (attempt.Gate, error) { return r.Begin(ctx, r.store, nil, who, four, future) },
+		"no counter, which is a store":   func(ctx context.Context) (attempt.Gate, error) { return r.Begin(ctx, nil, r.store, who, four, future) },
+		"no marks, which are in a store": func(ctx context.Context) (attempt.Gate, error) { return r.Begin(ctx, r.store, nil, who, four, future) },
 	} {
 		gate, err := begin(t.Context())
 		requirePlain(t, name, err)
+		requireNames(t, err, name[strings.LastIndex(name, " ")+1:])
 		requireGate(t, name, gate, attempt.DecisionUnset, time.Time{})
 	}
 	if calls := r.store.made(); len(calls) != 0 {
@@ -603,6 +604,7 @@ func TestGuard_UnusableRefuses(t *testing.T) {
 	for name, g := range map[string]*attempt.PasswordGuard{"nil": nil, "zero": {}} {
 		gate, err := g.Begin(t.Context(), r.store, r.store, who, four, future)
 		requirePlain(t, "Begin of a "+name+" guard", err)
+		requireNames(t, err, "NewPasswordGuard")
 		requireGate(t, name, gate, attempt.DecisionUnset, time.Time{})
 		requirePlain(t, "ChargeSources of a "+name+" guard", g.ChargeSources(t.Context(), r.store, four, attempt.Proceed, false, future))
 		requirePlain(t, "Succeeded of a "+name+" guard", g.Succeeded(t.Context(), r.store, who, four))

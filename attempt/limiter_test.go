@@ -311,6 +311,7 @@ func TestLimiter_UnusableRefuses(t *testing.T) {
 	for name, l := range map[string]*attempt.Limiter{"nil": nil, "zero": {}} {
 		k, err := l.Key("subject")
 		requirePlain(t, "Key of a "+name+" limiter", err)
+		requireNames(t, err, "use New")
 		if k != (attempt.Key{}) {
 			t.Errorf("Key of a %s limiter returned a key beside its error", name)
 		}
