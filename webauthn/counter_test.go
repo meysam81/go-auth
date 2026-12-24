@@ -5,11 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/go-webauthn/webauthn/protocol"
+
+	"github.com/meysam81/go-auth/v2/amr"
 	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/webauthn"
@@ -122,7 +127,8 @@ func TestAssert_BackupEligibleRegressionIsLogged(t *testing.T) {
 // The attack: the backup eligibility of an imported credential was never recorded,
 // so the clone of a device-bound key sets BE to be exempt from the counter, and
 // leaves the real key refused. With a counter it is judged as bound to its device,
-// whatever the assertion or the row says.
+// whatever the assertion or the row says, and an assertion that sets BE records its
+// counter and nothing that would change that judgment.
 func TestAssert_ImportedWithCounterIsDeviceBound(t *testing.T) {
 	t.Parallel()
 	for _, kind := range assertions {
@@ -130,7 +136,7 @@ func TestAssert_ImportedWithCounterIsDeviceBound(t *testing.T) {
 			for _, tc := range []struct {
 				stored, received uint32
 				marked           bool
-			}{{10, 10, true}, {10, 5, true}, {10, 0, true}, {10, 11, false}, {0, 0, false}, {0, 7, false}} {
+			}{{10, 10, true}, {10, 5, true}, {10, 0, true}, {10, 11, false}, {1, 2, false}, {0, 0, false}, {0, 7, false}} {
 				t.Run(fmt.Sprintf("%s/row says BE %v/stored %d received %d", name(kind), storedBE, tc.stored, tc.received), func(t *testing.T) {
 					t.Parallel()
 					r := counting(t, kind, true, tc.stored) // the assertion claims BE
@@ -151,11 +157,122 @@ func TestAssert_ImportedWithCounterIsDeviceBound(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if c.Version != webauthn.CurrentVersion || !c.BackupEligible || c.SignCount != tc.received {
-						t.Errorf("Version %d, BE %v, SignCount %d; want %d, true, %d", c.Version, c.BackupEligible, c.SignCount, webauthn.CurrentVersion, tc.received)
+					want := before
+					want.SignCount, want.LastUsedAt = tc.received, r.h.clock.Now()
+					if tc.stored == 0 { // no counter to protect: adopted
+						want.Version, want.BackupEligible, want.BackupState = webauthn.CurrentVersion, true, true
+					}
+					if !reflect.DeepEqual(c, want) {
+						t.Errorf("credential = %+v, want %+v", c, want)
+					}
+					// What the assertion signed is reported as it is: swk claims less than hwk.
+					if v := r.verified; !v.BackupEligible || !v.BackupState || !slices.Equal(v.Methods, []amr.Method{amr.SWK, amr.MFA}) {
+						t.Errorf("Verified BE %v, BS %v, Methods %v; want true, true, [swk mfa]", v.BackupEligible, v.BackupState, v.Methods)
 					}
 				})
 			}
+		}
+	}
+}
+
+// importedCounting is counting for a credential imported without its backup flags.
+func importedCounting(t *testing.T, kind string, be bool, stored uint32) *trial {
+	t.Helper()
+	r := counting(t, kind, be, stored)
+	r.h.rewrite(t, alice, func(c *webauthn.Credential) {
+		c.Version, c.BackupEligible, c.BackupState = webauthn.ImportedVersion, false, false
+	})
+	return r
+}
+
+// A cloned authenticator switching off clone detection (CWE-287). The clone of an
+// imported device-bound key signs first, its counter ahead and BE set. It must not
+// become exempt from the counter rule, nor leave the real key refused.
+func TestAssert_ImportedCloneCannotSwitchOffDetection(t *testing.T) {
+	t.Parallel()
+	asClone := setFlag(protocol.FlagBackupEligible)
+	for _, kind := range assertions {
+		t.Run(name(kind)+"/the clone's counter falls behind", func(t *testing.T) {
+			t.Parallel()
+			r := importedCounting(t, kind, false, 10)
+			if err := r.asserting(t, 11, asClone); err != nil {
+				t.Fatalf("the clone, ahead: %v", err)
+			}
+			r.h.clock.Advance(time.Minute)
+			requireCloneSuspected(t, r.asserting(t, 11, asClone), alice, r.a.CredentialID(), true)
+			if c := r.h.only(t, alice); !c.CloneSuspectedAt.Equal(r.h.clock.Now()) {
+				t.Errorf("CloneSuspectedAt = %v, want %v", c.CloneSuspectedAt, r.h.clock.Now())
+			}
+		})
+		t.Run(name(kind)+"/the real key falls behind", func(t *testing.T) {
+			t.Parallel()
+			r := importedCounting(t, kind, false, 10)
+			if err := r.asserting(t, 50, asClone); err != nil {
+				t.Fatalf("the clone, ahead: %v", err)
+			}
+			requireCloneSuspected(t, r.asserting(t, 11), alice, r.a.CredentialID(), true)
+		})
+		t.Run(name(kind)+"/the real key still signs", func(t *testing.T) {
+			t.Parallel()
+			r := importedCounting(t, kind, false, 10)
+			if err := r.asserting(t, 11, asClone); err != nil {
+				t.Fatalf("the clone, ahead: %v", err)
+			}
+			if err := r.asserting(t, 12); err != nil {
+				t.Fatalf("the real key after the clone: %v", err)
+			}
+			if c := r.h.only(t, alice); c.Version != webauthn.CurrentVersion || c.BackupEligible {
+				t.Errorf("Version %d, BE %v; want the real key to be adopted as bound to its device", c.Version, c.BackupEligible)
+			}
+			requireOnly(t, r.asserting(t, 13, asClone), webauthn.ErrInvalidCredentials)
+			requireCloneSuspected(t, r.asserting(t, 3), alice, r.a.CredentialID(), true)
+		})
+	}
+}
+
+// A synced passkey that was imported with a counter pays for that rule: it keeps
+// signing in while its counter advances, is never adopted, and is marked when the
+// counter stands still.
+func TestAssert_ImportedSyncedPasskeyStaysDeviceBound(t *testing.T) {
+	t.Parallel()
+	for _, kind := range assertions {
+		t.Run(name(kind), func(t *testing.T) {
+			t.Parallel()
+			r := importedCounting(t, kind, true, 10)
+			for _, received := range []uint32{11, 12, 13} {
+				r.h.clock.Advance(time.Minute)
+				if err := r.asserting(t, received); err != nil {
+					t.Fatalf("received %d: %v", received, err)
+				}
+				if c := r.h.only(t, alice); c.Version != webauthn.ImportedVersion || c.BackupEligible || c.BackupState || c.SignCount != received {
+					t.Errorf("received %d: Version %d, BE %v, BS %v, SignCount %d; want it still imported, without flags, and the counter recorded",
+						received, c.Version, c.BackupEligible, c.BackupState, c.SignCount)
+				}
+			}
+			requireCloneSuspected(t, r.asserting(t, 13), alice, r.a.CredentialID(), true)
+		})
+	}
+}
+
+// Only a claim of backup eligibility holds an imported credential back: a key that
+// makes none is adopted as what it was judged to be.
+func TestAssert_ImportedWithoutBackupEligibilityIsAdopted(t *testing.T) {
+	t.Parallel()
+	for _, kind := range assertions {
+		for _, storedBE := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/row says BE %v", name(kind), storedBE), func(t *testing.T) {
+				t.Parallel()
+				r := counting(t, kind, false, 10)
+				r.h.rewrite(t, alice, func(c *webauthn.Credential) {
+					c.Version, c.BackupEligible = webauthn.ImportedVersion, storedBE
+				})
+				if err := r.asserting(t, 11); err != nil {
+					t.Fatal(err)
+				}
+				if c := r.h.only(t, alice); c.Version != webauthn.CurrentVersion || c.BackupEligible || c.SignCount != 11 {
+					t.Errorf("Version %d, BE %v, SignCount %d; want %d, false, 11", c.Version, c.BackupEligible, c.SignCount, webauthn.CurrentVersion)
+				}
+			})
 		}
 	}
 }

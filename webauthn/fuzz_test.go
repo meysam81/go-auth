@@ -321,6 +321,8 @@ func FuzzFinish_SignedAssertion(f *testing.F) {
 	f.Add(byte(0x05), uint32(10), byte(2), uint32(9), false, uint16(2), true, byte(2), true, false, true)
 	f.Add(byte(0x15), uint32(1), byte(0), uint32(0), false, uint16(3), true, byte(0), false, false, false)
 	f.Add(byte(0x05), uint32(1), byte(0), uint32(0), false, uint16(2), false, byte(1), false, true, true)
+	f.Add(byte(0x1d), uint32(11), byte(0), uint32(10), false, uint16(1), true, byte(1), false, false, false)
+	f.Add(byte(0x0d), uint32(11), byte(1), uint32(10), true, uint16(1), true, byte(1), false, true, true)
 	f.Fuzz(func(t *testing.T, flags byte, counter uint32, handle byte, storedCounter uint32, be bool, version uint16, uv bool, confirmation byte, marked, trust, second bool) {
 		log := &events{}
 		r := newFuzzRig(t, a)
@@ -396,6 +398,9 @@ func FuzzFinish_SignedAssertion(f *testing.F) {
 				t.Errorf("Confirmation changed from %d to %d", before.Confirmation, after.Confirmation)
 			case !after.CloneSuspectedAt.IsZero() && !marked && before.BackupEligible && before.Version != webauthn.ImportedVersion:
 				t.Error("a synced credential was marked")
+			case before.Version == webauthn.ImportedVersion && storedCounter != 0 && flags&0x08 != 0 &&
+				(after.Version != before.Version || after.BackupEligible != before.BackupEligible || after.BackupState != before.BackupState):
+				t.Errorf("an imported credential with a counter was adopted by an assertion that claims backup eligibility: %+v", after)
 			}
 		}
 		if n := len(log.all()); n != 1 {

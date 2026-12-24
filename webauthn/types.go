@@ -50,8 +50,11 @@ const (
 // CurrentVersion is a store fault.
 const (
 	// ImportedVersion marks a credential imported from v1, whose backup flags
-	// were never recorded: its first assertion records them and moves it to
-	// CurrentVersion.
+	// were never recorded: an assertion records them and moves it to
+	// CurrentVersion, except one that claims backup eligibility for a credential
+	// whose stored counter is not zero. That one records its counter only: a copy
+	// of a key bound to its device could otherwise exempt itself from the counter
+	// rule.
 	ImportedVersion uint16 = 1
 	// CurrentVersion is the credential schema version the library writes.
 	CurrentVersion uint16 = 2
@@ -68,7 +71,7 @@ type Credential struct {
 	AAGUID           [16]byte // kept for naming even when unattested
 	Transports       []string // self-reported; a hint, never evidence. nil and empty alike mean none reported
 	SignCount        uint32
-	BackupEligible   bool // fixed at creation; set once by the first assertion of an ImportedVersion credential
+	BackupEligible   bool // fixed at creation; set once by the assertion that adopts an ImportedVersion credential
 	BackupState      bool
 	UVInitialized    bool         // mfa counts only once this is true; see FinishSecondFactor
 	Confirmation     Confirmation // Unconfirmed after a conditional create, until the owner confirms it
@@ -87,7 +90,7 @@ type AssertionUpdate struct {
 	BackupEligible bool // equals the stored value except when adopting an ImportedVersion credential
 	BackupState    bool
 	UVInitialized  bool      // true sets the stored value, false leaves it as it is; it never lowers
-	Version        uint16    // CurrentVersion after any assertion
+	Version        uint16    // as given: ImportedVersion while the credential is not adopted, else CurrentVersion
 	At             time.Time // becomes the credential's last_used_at
 }
 
@@ -118,7 +121,9 @@ type CredentialStore interface {
 	// the earlier. (CASE, because OR over an integer column is an error on
 	// PostgreSQL.) It never writes the clone mark or the confirmation: a cleared
 	// mark lets a clone sign in again, and a written confirmation vouches for a
-	// key nobody asked for.
+	// key nobody asked for. It writes the version it is given: CurrentVersion
+	// written by the store itself vouches for backup flags nobody recorded, which
+	// exempts a clone from the counter rule or refuses the owner's key.
 	//
 	// applied=false means no row matched (a concurrent assertion won); the
 	// caller fails. A matched row is applied=true even when no value changes

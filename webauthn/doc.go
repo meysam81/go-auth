@@ -77,6 +77,13 @@
 // devices by design and is never marked; its counter never falls in the store, and
 // the event says that it did not advance.
 //
+// The backup eligibility of an [ImportedVersion] credential was never recorded. An
+// assertion records it and adopts the credential, but not when the stored counter
+// is not zero and the assertion claims backup eligibility: then only the counter is
+// recorded, and the credential keeps its version and its stored flags and is judged
+// as bound to its device, so that a copy of its key cannot exempt itself. The cost:
+// a synced passkey that was imported with a non-zero counter stays judged so.
+//
 // # Events
 //
 // Every ceremony that is decided leaves one event with the [audit.Logger] New

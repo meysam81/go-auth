@@ -18,8 +18,9 @@ import (
 // assertion whose authenticator data carries flags. go-webauthn refuses an
 // assertion whose BE differs from the credential's, so a credential
 // keeps its stored BE, which is fixed at creation. An ImportedVersion
-// credential has no recorded BE: it takes BE and BS from this assertion, and
-// settle records them. BE=0 with BS=1 is refused by go-webauthn either way.
+// credential has no recorded BE: it is verified with BE and BS of this assertion,
+// and settle decides whether to record them. BE=0 with BS=1 is refused by
+// go-webauthn either way.
 func assertionCredential(stored *Credential, flags protocol.AuthenticatorFlags) gowebauthn.Credential {
 	c := *stored
 	if c.Version == ImportedVersion {
@@ -87,7 +88,7 @@ func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credenti
 
 	flags := asserted.Flags
 	be, bs := flags.HasBackupEligible(), flags.HasBackupState()
-	applied, err := creds.RecordAssertion(ctx, AssertionUpdate{
+	update := AssertionUpdate{
 		Subject:        stored.Subject,
 		CredentialID:   stored.ID,
 		PrevSignCount:  stored.SignCount,
@@ -97,7 +98,16 @@ func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credenti
 		UVInitialized:  trustUV && flags.HasUserVerified() && stored.Confirmation == Confirmed,
 		Version:        CurrentVersion,
 		At:             now,
-	})
+	}
+	// An imported credential that counts and claims BE is not adopted: a clone
+	// would make itself exempt from the counter rule and leave the real key refused.
+	// Only its counter is news; it stays imported, so judged as bound to its device,
+	// until an assertion without BE adopts it.
+	if stored.Version == ImportedVersion && stored.SignCount != 0 && be {
+		update.Version = ImportedVersion
+		update.BackupEligible, update.BackupState = stored.BackupEligible, stored.BackupState
+	}
+	applied, err := creds.RecordAssertion(ctx, update)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonUnknown, "credential removed during the ceremony", nil)
