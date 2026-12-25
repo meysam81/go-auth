@@ -212,6 +212,7 @@ func newTestTokenManager(t *testing.T, user *storage.User) *jwt.TokenManager {
 	}
 
 	tm, err := jwt.NewTokenManager(jwt.Config{
+		//nolint:staticcheck // SA1019: UserStore remains required in v1; v2 removes it.
 		UserStore:  userStore,
 		TokenStore: storage.NewInMemoryTokenStore(),
 		SigningKey: testSigningKey(),
@@ -317,6 +318,7 @@ func TestTokenManagerWrapper_GenerateTokenPair(t *testing.T) {
 	tokenStore := storage.NewInMemoryTokenStore()
 
 	tm, err := jwt.NewTokenManager(jwt.Config{
+		//nolint:staticcheck // SA1019: UserStore remains required in v1; v2 removes it.
 		UserStore:      userStore,
 		TokenStore:     tokenStore,
 		SigningKey:     testSigningKey(),
@@ -357,6 +359,7 @@ func TestTokenManagerWrapper_ValidateToken(t *testing.T) {
 	tokenStore := storage.NewInMemoryTokenStore()
 
 	tm, err := jwt.NewTokenManager(jwt.Config{
+		//nolint:staticcheck // SA1019: UserStore remains required in v1; v2 removes it.
 		UserStore:  userStore,
 		TokenStore: tokenStore,
 		SigningKey: testSigningKey(),

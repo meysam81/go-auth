@@ -286,6 +286,7 @@ func (w *CookieWriter) Clear(rw http.ResponseWriter) {
 // cookie builds the cookie shared by Write and Clear so the attribute sets
 // cannot drift apart.
 func (w *CookieWriter) cookie(value string, maxAge int, expires time.Time) *http.Cookie {
+	//nolint:gosec // G124: Secure, HttpOnly and SameSite are the caller's configuration here; NewSecureCookieWriter is the constructor that fixes them.
 	return &http.Cookie{
 		Name:     w.CookieName,
 		Value:    value,

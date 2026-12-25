@@ -42,6 +42,7 @@ func newAdversarialJWT(t *testing.T) (*authjwt.TokenManager, *storage.User) {
 	}
 
 	manager, err := authjwt.NewTokenManager(authjwt.Config{
+		//nolint:staticcheck // SA1019: UserStore remains required in v1; v2 removes it.
 		UserStore:  userStore,
 		TokenStore: storage.NewInMemoryTokenStore(),
 		SigningKey: adversarialSigningKey,

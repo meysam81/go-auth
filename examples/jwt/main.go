@@ -152,6 +152,7 @@ func run() error {
 	// membership and internal identifier the directory released (finding F-21,
 	// CWE-200). Naming keys here is the opt-in.
 	tokenManager, err := jwt.NewTokenManager(jwt.Config{
+		//nolint:staticcheck // SA1019: UserStore remains required in v1; v2 removes it.
 		UserStore:       userStore,
 		TokenStore:      tokenStore,
 		SigningKey:      signingKey,
