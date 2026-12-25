@@ -11,7 +11,7 @@ import (
 func TestDeclaredAtomic_IsRaced(t *testing.T) {
 	t.Parallel()
 	declared := func(name, fails string, b *broken) mutant.Mutant {
-		b.undeclared = true
+		b.undeclared, b.fails = true, fails
 		return mutant.Mutant{Name: name, Fails: fails, Suite: b.suite()}
 	}
 	mutant.Run(t,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,6 +44,7 @@ type brokenStore struct {
 	write   writeFunc
 	swap    swapFunc
 	between func()
+	race    *overlap // nil but in the subtest an undeclared store must fail
 }
 
 func (s *brokenStore) rightWrite(subject string, version uint64, encoded string) (bool, error) {
@@ -62,7 +64,7 @@ func (s *brokenStore) Add(ctx context.Context, subject string) error {
 
 func (s *brokenStore) Write(_ context.Context, subject string, version uint64, encoded string) (bool, error) {
 	if s.write == nil {
-		return s.rightWrite(subject, version, encoded)
+		return s.race.change(version, func() (bool, error) { return s.rightWrite(subject, version, encoded) })
 	}
 	return s.write(s, subject, version, encoded)
 }
@@ -85,14 +87,15 @@ type broken struct {
 }
 
 func (b *broken) suite() func(*testing.T) {
-	open := func(between func()) Store {
+	open := func(between func()) *brokenStore {
 		return &brokenStore{add: b.add, write: b.write, swap: b.swap, between: between}
 	}
-	h := Harness{NewSubject: newSubject, Atomic: bothAtomic, New: func(*testing.T) Store {
-		if b.undeclared {
-			return open(pause)
+	h := Harness{NewSubject: newSubject, Atomic: bothAtomic, New: func(t *testing.T) Store {
+		s := open(func() {})
+		if b.undeclared && strings.HasSuffix(t.Name(), "/"+b.fails) {
+			s.race = newOverlap(b.write == nil && b.fails == "ConcurrentSwapAndWrite_NewPasswordStands")
 		}
-		return open(func() {})
+		return s
 	}}
 	if b.seam != "" {
 		h.Seam = func(_ *testing.T, between func()) Store { return open(between) }
@@ -101,8 +104,63 @@ func (b *broken) suite() func(*testing.T) {
 	return Suite(h)
 }
 
-// pause gives another caller time to read or write before this one writes.
-func pause() { time.Sleep(2 * time.Millisecond) }
+// overlapLimit ends a child whose calls never overlapped.
+const overlapLimit = time.Minute
+
+// overlap holds the first call of a race after its first access until the call it
+// races has made its own access, so that a store that reads and then writes is
+// caught whatever the scheduler does. The calls after those two run free.
+type overlap struct {
+	reads   atomic.Int32
+	read    chan struct{} // closed when a call has read
+	rival   chan struct{} // closed when the call it races has read, or has written
+	changes bool          // the rival is a Write, not a call of the same method
+}
+
+func newOverlap(changes bool) *overlap {
+	return &overlap{read: make(chan struct{}), rival: make(chan struct{}), changes: changes}
+}
+
+// await panics past the limit: a failed subtest would pass for a mutant caught.
+func await(c <-chan struct{}, what string) {
+	select {
+	case <-c:
+	case <-time.After(overlapLimit):
+		panic("the calls did not overlap: " + what)
+	}
+}
+
+// hold is what a call does between its two accesses.
+func (o *overlap) hold() {
+	switch o.reads.Add(1) {
+	case 1:
+		close(o.read)
+		await(o.rival, "no other call came")
+	case 2:
+		if !o.changes {
+			close(o.rival)
+		}
+	}
+}
+
+// change makes a right Write. The one that races a Swap lands between the two
+// accesses of the Swap; a first password, at version 0, is a fixture.
+func (o *overlap) change(version uint64, write func() (bool, error)) (bool, error) {
+	if o == nil || !o.changes || version == 0 {
+		return write()
+	}
+	await(o.read, "no Swap has read")
+	defer close(o.rival)
+	return write()
+}
+
+// gap runs between the two accesses of a call that read r.
+func (s *brokenStore) gap(r memoryRow) {
+	if s.race != nil && r.version > 0 { // version 0 is a fixture
+		s.race.hold()
+	}
+	s.between()
+}
 
 // swapInSteps compares, runs the seam, and then writes what next returns from
 // the row that was read and the one that is there by then.
@@ -112,7 +170,7 @@ func swapInSteps(next func(read, now memoryRow, encoded string) memoryRow) swapF
 		if !ok || old == "" || read.encoded != old {
 			return false, nil
 		}
-		s.between()
+		s.gap(read)
 		now, _ := s.held(subject)
 		s.put(subject, next(read, now, encoded))
 		return true, nil
@@ -137,7 +195,7 @@ func swapLosesToSwapsOnly(s *brokenStore, subject, old, encoded string) (bool, e
 	if !ok || old == "" || read.encoded != old {
 		return false, nil
 	}
-	s.between()
+	s.gap(read)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.rows[subject]
@@ -153,7 +211,7 @@ func writeReadThenWrite(s *brokenStore, subject string, version uint64, encoded 
 	if !ok || read.version != version {
 		return false, nil
 	}
-	s.between()
+	s.gap(read)
 	s.put(subject, memoryRow{encoded: encoded, version: version + 1})
 	return true, nil
 }
@@ -347,7 +405,7 @@ func brokenStores() []broken {
 			return true, err
 		}},
 
-		// Read, then write. Declared atomic, only real concurrency can catch it.
+		// Read, then write. Declared atomic, only calls that really race show it.
 		{name: "SwapRacesUndeclared", fails: "ConcurrentSwap_OneWinner", swap: swapReadThenWrite, undeclared: true},
 		{name: "WriteRacesUndeclared", fails: "ConcurrentWrite_OneWinner", write: writeReadThenWrite, undeclared: true},
 		{name: "SwapRacesAWrite", fails: "ConcurrentSwapAndWrite_NewPasswordStands", swap: swapLosesToSwapsOnly, undeclared: true},
@@ -359,7 +417,7 @@ func brokenStores() []broken {
 			if !ok || read.version != version {
 				return false, nil
 			}
-			s.between()
+			s.gap(read)
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			if s.rows[subject] != read { // the predicate is the string as well
