@@ -30,9 +30,12 @@
       "dependencyDashboardApproval": true
     },
     {
-      "description": "examples/sqlitestore requires this module and replaces it with the tree it sits in; the version in its require line is never used, so it is not updated.",
+      "description": "examples/complete (main) and examples/sqlitestore (v2) require this module and replace it with the tree they sit in; the version in their require line is never used, so it is not updated.",
       "matchManagers": ["gomod"],
-      "matchPackageNames": ["github.com/meysam81/go-auth/v2"],
+      "matchPackageNames": [
+        "github.com/meysam81/go-auth",
+        "github.com/meysam81/go-auth/v2"
+      ],
       "enabled": false
     }
   ],
