@@ -127,6 +127,16 @@ linters:
             - $gostd
             - golang.org/x/crypto/chacha20poly1305$
 
+        attempt:
+          files:
+            - "${base-path}/attempt/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/audit$
+
         jwtx:
           files:
             - "${base-path}/jwtx/*.go"
@@ -213,6 +223,17 @@ linters:
             - github.com/meysam81/go-auth/v2/internal/mutant$
             - github.com/meysam81/go-auth/v2/internal/roundtrip$
 
+        authtest/attempttest:
+          files:
+            - "${base-path}/authtest/attempttest/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/attempt$
+            - github.com/meysam81/go-auth/v2/internal/mutant$
+            - github.com/meysam81/go-auth/v2/internal/roundtrip$
+
         authtest/webauthntest:
           files:
             - "${base-path}/authtest/webauthntest/*.go"
@@ -273,6 +294,7 @@ linters:
             - "!${base-path}/store/*.go"
             - "!${base-path}/audit/*.go"
             - "!${base-path}/keyring/*.go"
+            - "!${base-path}/attempt/*.go"
             - "!${base-path}/jwtx/*.go"
             - "!${base-path}/webauthn/*.go"
             - "!${base-path}/session/*.go"
@@ -282,6 +304,7 @@ linters:
             - "!${base-path}/internal/mutant/*.go"
             - "!${base-path}/internal/roundtrip/*.go"
             - "!${base-path}/authtest/*.go"
+            - "!${base-path}/authtest/attempttest/*.go"
             - "!${base-path}/authtest/flowtest/*.go"
             - "!${base-path}/authtest/webauthntest/*.go"
             - "!${base-path}/authtest/sessiontest/*.go"

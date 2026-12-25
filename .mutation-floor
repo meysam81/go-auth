@@ -26,6 +26,7 @@
 #
 # Format: <package path relative to the module root> <floor percent | none>
 amr 98
+attempt 96.2
 audit 98
 hydra 96.6
 internal/outbound 98
@@ -36,6 +37,7 @@ session 97.3
 store 98
 webauthn 96.8
 authtest none
+authtest/attempttest none
 authtest/flowtest none
 authtest/sessiontest none
 authtest/webauthntest none

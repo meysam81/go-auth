@@ -4,6 +4,16 @@
 # `.github/dependency-footprint.sh > .dependency-footprint` and review the
 # diff: every added line is code a consumer of that package now builds.
 # A package absent from this list compiles nothing outside the standard library.
+attempt golang.org/x/crypto/chacha20
+attempt golang.org/x/crypto/chacha20poly1305
+attempt golang.org/x/crypto/internal/alias
+attempt golang.org/x/crypto/internal/poly1305
+attempt golang.org/x/sys/cpu
+authtest/attempttest golang.org/x/crypto/chacha20
+authtest/attempttest golang.org/x/crypto/chacha20poly1305
+authtest/attempttest golang.org/x/crypto/internal/alias
+authtest/attempttest golang.org/x/crypto/internal/poly1305
+authtest/attempttest golang.org/x/sys/cpu
 authtest/sessiontest golang.org/x/crypto/chacha20
 authtest/sessiontest golang.org/x/crypto/chacha20poly1305
 authtest/sessiontest golang.org/x/crypto/internal/alias
