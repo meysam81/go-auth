@@ -44,21 +44,23 @@ What that means in practice:
 The module is `github.com/meysam81/go-auth/v2`. This is what it contains today; more packages
 are planned and described in [`docs/design.md`](docs/design.md).
 
-| Package                                                                  | What it does                                                                                                                                            |
-| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`webauthn`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/webauthn) | Registration, passkey sign-in and second-factor ceremonies over [go-webauthn](https://github.com/go-webauthn/webauthn), with extra checks.              |
-| [`amr`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/amr)           | Authentication methods (RFC 8176), factor classes, a policy for multi-factor and phishing-resistant sets, and a subject's credential state.             |
-| [`store`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/store)       | The single-use `FlowStore` for short-lived ceremony state, the flow id grammar, `TakeFirst`, and the shared `ErrNotFound` and `ErrDuplicate` sentinels. |
-| [`audit`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/audit)       | The closed vocabulary of security events, the `Logger` that receives them, and an adapter for `log/slog`.                                               |
-| [`keyring`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/keyring)   | One ring of keys for keyed digests and sealed values, a subkey per use, two-phase rotation, and a `Secret` type that never prints.                      |
-| [`jwtx`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/jwtx)         | JSON Web Tokens, one typed issuer and verifier per token family: the key decides the algorithm, every claim is required, a maximum lifetime.            |
-| [`oauthrs`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/oauthrs)   | The protected-resource side of OAuth 2.0: bearer tokens (RFC 6750), token introspection (RFC 7662), resource metadata (RFC 9728), challenges.           |
-| [`hydra`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/hydra)       | A client for the Ory Hydra admin API: login and consent answers, session revocation, registered clients.                                                |
-| [`authtest`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/authtest) | Test support, one sub-package per contract: conformance suites for your stores, in-memory stores, a software authenticator. Use it in tests only.       |
+| Package                                                                    | What it does                                                                                                                                             |
+| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`webauthn`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/webauthn)   | Registration, passkey sign-in and second-factor ceremonies over [go-webauthn](https://github.com/go-webauthn/webauthn), with extra checks.               |
+| [`amr`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/amr)             | Authentication methods (RFC 8176), factor classes, a policy for multi-factor and phishing-resistant sets, and a subject's credential state.              |
+| [`store`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/store)         | The single-use `FlowStore` for short-lived ceremony state, the flow id grammar, `TakeFirst`, and the shared `ErrNotFound` and `ErrDuplicate` sentinels.  |
+| [`audit`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/audit)         | The closed vocabulary of security events, the `Logger` that receives them, and an adapter for `log/slog`.                                                |
+| [`keyring`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/keyring)     | One ring of keys for keyed digests and sealed values, a subkey per use, two-phase rotation, and a `Secret` type that never prints.                       |
+| [`jwtx`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/jwtx)           | JSON Web Tokens, one typed issuer and verifier per token family: the key decides the algorithm, every claim is required, a maximum lifetime.             |
+| [`challenge`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/challenge) | The second step of a sign-in, a step-up for one action, a recovery: an opaque token, attempts spent before the compare, budgets per subject and session. |
+| [`oauthrs`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/oauthrs)     | The protected-resource side of OAuth 2.0: bearer tokens (RFC 6750), token introspection (RFC 7662), resource metadata (RFC 9728), challenges.            |
+| [`hydra`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/hydra)         | A client for the Ory Hydra admin API: login and consent answers, session revocation, registered clients.                                                 |
+| [`authtest`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/authtest)   | Test support, one sub-package per contract: conformance suites for your stores, in-memory stores, a software authenticator. Use it in tests only.        |
 
 `amr`, `store`, `audit`, `oauthrs` and `hydra` import the standard library and this module only;
-`keyring` and `jwtx` also build `golang.org/x/crypto/chacha20poly1305`; `webauthn` and
-`authtest/webauthntest` also build go-webauthn and its dependencies (`.dependency-footprint` lists them).
+`keyring`, `jwtx`, `challenge` and `authtest/challengetest` also build
+`golang.org/x/crypto/chacha20poly1305`; `webauthn` and `authtest/webauthntest` also build go-webauthn and
+its dependencies (`.dependency-footprint` lists them).
 
 ## Install
 
