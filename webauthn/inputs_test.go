@@ -152,12 +152,12 @@ func TestFingerprintInputs_UnconfirmedBacksNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 		creds := stateWith(webauthn.FingerprintInputs(r.h.list(t, alice)))
-		creds.TOTP = amr.Held([]byte("secret-1"))
+		creds.TOTP = amr.Held([]byte{1})
 		if !creds.Complete() {
 			t.Fatal("the state is incomplete: nothing it refuses would show anything")
 		}
-		password := amr.Proof{Kind: amr.PasswordInput, ID: amr.PasswordVersion(1)}
-		code := amr.Proof{Kind: amr.TOTPInput, ID: []byte("secret-1")}
+		known := amr.Proof{Kind: amr.PasswordInput, ID: amr.PasswordVersion(1)}
+		code := amr.Proof{Kind: amr.TOTPInput, ID: []byte{1}}
 		for _, tc := range []struct {
 			methods []amr.Method
 			proofs  []amr.Proof
@@ -165,9 +165,9 @@ func TestFingerprintInputs_UnconfirmedBacksNothing(t *testing.T) {
 			{[]amr.Method{amr.HWK}, nil},
 			{[]amr.Method{amr.SWK}, nil},
 			{[]amr.Method{amr.HWK, amr.MFA}, nil},
-			{[]amr.Method{amr.PWD, amr.HWK}, []amr.Proof{password}},
+			{[]amr.Method{amr.PWD, amr.HWK}, []amr.Proof{known}},
 			{[]amr.Method{amr.OTP, amr.HWK}, []amr.Proof{code}},
-			{[]amr.Method{amr.PWD, amr.OTP, amr.HWK}, []amr.Proof{password, code}},
+			{[]amr.Method{amr.PWD, amr.OTP, amr.HWK}, []amr.Proof{known, code}},
 		} {
 			got := amr.Standard().Backed(tc.methods, append(tc.proofs, r.verified.Proof), creds)
 			if want := state == webauthn.Confirmed; got != want {
