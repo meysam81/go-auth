@@ -183,7 +183,7 @@ jobs:
         run: |
           want=$(.github/dependency-footprint.sh)
           if ! diff -u .dependency-footprint <(printf '%s\n' "$want"); then
-            echo "::error::the packages this module compiles in changed; run \`.github/dependency-footprint.sh > .dependency-footprint\` and review the added lines"
+            echo "::error::the packages this module compiles in changed; run \`.github/dependency-footprint.sh -w\` and review the added lines"
             exit 1
           fi
       - name: Run go fmt
