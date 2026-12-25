@@ -5,6 +5,8 @@
 //   - flowtest: a conformance suite for a store.FlowStore, and one in memory.
 //   - hashtest: a conformance suite for the two password writes of an
 //     application, and a store in memory.
+//   - totptest: a conformance suite for a totp.Store, one in memory, and the
+//     codes an authenticator app shows.
 //   - webauthntest: a conformance suite for the two WebAuthn stores, both in
 //     memory, and a software authenticator.
 //   - sessiontest: a conformance suite for a session.Store and its optional

@@ -132,8 +132,8 @@ what its row lists, beside the standard library.
 | `attempt`                                                               | built                   | attempt budgets: fixed-window counters, keyed budget keys, the password sign-in guard, its step-up marks, client network buckets                                      | `keyring`, `audit`                                                                        | none                                                                      |
 | `jwtx`                                                                  | built                   | typed JWT issue and verify, one issuer and verifier per token family                                                                                                  | `keyring`, `amr`                                                                          | none                                                                      |
 | `session`                                                               | built                   | server-side session families: keyed token digests, minting against a credential fingerprint, rotation with reuse detection, re-authentication, revocation, attributes | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
-| `totp`                                                                  | designed                | RFC 6238 enrolment and verification, sealed secrets, durable replay guard, failure cap                                                                                | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
-| `recovery`                                                              | built                   | single-use codes, keyed subject-bound digests, atomic spend                                                                                                           | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
+| `totp`                                                                  | built                   | RFC 6238 enrolment and verification, sealed secrets, durable replay guard, failure cap                                                                                | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
+| `recovery`                                                              | designed                | single-use codes, keyed subject-bound digests, atomic spend                                                                                                           | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `challenge`                                                             | designed                | typed second-step and step-up store, opaque hand-off token, per-class budgets, the step-up rule                                                                       | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `webauthn`                                                              | built                   | registration, second-factor and passkey ceremonies                                                                                                                    | `store`, `amr`, `audit`                                                                   | `github.com/go-webauthn/webauthn`                                         |
 | `oidcrp`                                                                | designed                | relying party for OpenID Connect and plain OAuth 2.0; presets as data: handshake in, verified facts out                                                               | `keyring`, `audit`, `store`, `httpx`                                                      | `github.com/coreos/go-oidc/v3` (with `go-jose/v4`), `golang.org/x/oauth2` |
@@ -2646,140 +2646,203 @@ Designed; not yet built. Its contract is published with the package.
 
 ### 6.14 `totp`: RFC 6238 with a durable replay guard
 
-Designed; not yet built. Its contract is published with the package.
-
-### 6.15 `recovery`: single-use codes
-
-`recovery` generates a sheet of single-use codes, keeps only keyed digests bound to their subject and
-spends a code atomically. It does not deliver codes or decide what a spent code entitles anybody to.
+`totp` enrols an authenticator app and verifies its codes: a secret is pending until a code proves
+possession, each time step is accepted once, and consecutive failures disable the secret. It draws no QR
+code, stores nothing but sealed secrets and never decides who may enrol or remove one.
 
 #### Surface
 
 ```go
-type Sheet struct { // Subject, ID (new per generation), Digests []keyring.Digest, CreatedAt
-}
+type State uint8
 
-type Status struct { // SheetID, Remaining, CreatedAt
-}
+const (
+	StateUnset State = iota // refused
+	Pending                 // not usable until a code proves possession
+	Enabled
+	Disabled // too many consecutive failures: still held; enrol again
+)
 
-// Store holds one sheet per subject.
+// Record is one secret of one subject.
+type Record struct {
+	Subject     string
+	ID          string // new for every enrolment: the fingerprint input
+	Secret      keyring.Sealed
+	State       State
+	LastStep    uint64 // the highest time step accepted
+	Failures    int    // consecutive attempts not yet cleared by a success
+	CreatedAt   time.Time
+	ConfirmedAt time.Time // zero while pending
+	ExpiresAt   time.Time // pending only
+}
+// The sealed secret authenticates pending against confirmed; Disabled, Failures and LastStep are
+// plain fields the store is trusted with.
+
+// Store holds per subject at most one pending and one current (enabled or disabled) record.
+// CountAttempt and AdvanceStep are committed when they return; a store bound to a caller's
+// transaction refuses AdvanceStep, and CountAttempt on an enabled record.
 type Store interface {
-	Replace(ctx context.Context, s Sheet, now time.Time) error
-	Find(ctx context.Context, subject string, digests []keyring.Digest, now time.Time) (Status, error)
-	Spend(ctx context.Context, subject string, digests []keyring.Digest, now time.Time) (Status, error)
-	Status(ctx context.Context, subject string) (Status, error)
+	PutPending(ctx context.Context, r Record, now time.Time) error
+	Pending(ctx context.Context, subject string, now time.Time) (Record, error)
+	Current(ctx context.Context, subject string) (Record, error)
+	CountAttempt(ctx context.Context, subject, id string, max int, now time.Time) (failures int, counted bool, err error)
+	AdvanceStep(ctx context.Context, subject, id string, step uint64, now time.Time) (bool, error)
+	Enable(ctx context.Context, subject, id string, secret keyring.Sealed, step uint64, now time.Time) (bool, error)
+	Reseal(ctx context.Context, subject, id string, old, sealed keyring.Sealed, now time.Time) (bool, error)
 	Delete(ctx context.Context, subject string, now time.Time) error
 }
 
+// Importer is the capability of a store that can take a secret enrolled elsewhere. Insert writes
+// only when the subject has no current record, else store.ErrDuplicate.
+type Importer interface {
+	Insert(ctx context.Context, r Record, now time.Time) error
+}
+
 type Config struct {
-	Ring   *keyring.Ring
-	Audit  audit.Logger
-	Count  int        // codes per sheet, 8 to 20
-	Method amr.Method // the application's name for a spent code; none of the library's own
+	Ring        *keyring.Ring
+	Audit       audit.Logger
+	Issuer      string        // 1 to 64 bytes, no colon
+	PendingTTL  time.Duration // 1 to 30 minutes
+	MaxFailures int           // 5 to 100 consecutive
 }
 
 func New(cfg Config) (*Manager, error)
-func (m *Manager) Generate(ctx context.Context, st Store, subject string, now time.Time) (Generated, error) // replaces the sheet; codes shown once
-func (m *Manager) Check(ctx context.Context, st Store, subject, code string, now time.Time) error           // spends nothing
-func (m *Manager) Spend(ctx context.Context, st Store, subject, code string, now time.Time) (Verified, error)
+func (m *Manager) Enrol(ctx context.Context, st Store, subject, account string, now time.Time) (Enrolment, error)
+func (m *Manager) Confirm(ctx context.Context, st Store, subject, code string, now time.Time) (Verified, error)
+func (m *Manager) Verify(ctx context.Context, st Store, subject, code string, now time.Time) (Verified, error)
 func (m *Manager) Remove(ctx context.Context, st Store, subject string, now time.Time) error
-func Normalise(code string) (string, bool)
-func FingerprintInputs(current ...Status) amr.Inputs
+func (m *Manager) Reseal(ctx context.Context, st Store, subject string, now time.Time) error
+func (m *Manager) Import(ctx context.Context, st Importer, subject string, secret keyring.Secret, lastStep uint64, now time.Time) (Record, error)
+func FingerprintInputs(current ...Record) amr.Inputs
 
-var ErrInvalidCode error // wrong, spent, malformed or unenrolled alike
+var (
+	ErrInvalidCode error // wrong, replayed, malformed or unenrolled alike
+	ErrLocked      error // no attempt left; reachable only after a first factor
+)
 ```
 
-`Verified` carries subject, method, proof (`RecoveryInput`, the sheet id), remaining and instant.
+`Enrolment` (id, base32 secret, `otpauth` URI, expiry) is shown once. `Verified` carries subject, method
+`otp`, proof (`TOTPInput`, the record id) and instant.
 
 #### Behaviour
 
-**Codes** are 80 bits from `crypto/rand`, 16 Crockford Base32 characters shown in four groups.
-**`Normalise`** refuses input over 256 bytes; maps full-width forms to ASCII, drops white space, format
-characters and dashes, upper-cases, maps `O` to `0` and `I`, `L` to `1`; anything else, or a length other
-than 16, is false. It uses no Unicode normalisation library and is exported so an application with an older
-format can give it the same input.
+**The profile is fixed** (RFC 4226, RFC 6238): HMAC-SHA-1, 6 digits, 30-second steps from the Unix epoch,
+the current step and one either side; an instant before the epoch matches nothing. A configurable profile is a way to enrol a secret that never
+verifies. All three candidates are compared in constant time with no early exit and the highest match
+wins, so the guard retires every step the code could stand for. `account` is 1 to 256 bytes, no colon.
 
-**`FingerprintInputs` answers the sheet, not the codes left.** Spending a code changes no id, so it ends no
-session, and a sign-in with the last code still completes. Every new sheet has a new id, so every session
-minted while the old sheet was held stops verifying; the application re-authenticates the acting one if it
-is to go on. An empty sheet id leaves the kind unanswered.
+**Code input** is at most 64 bytes; spaces and format characters are removed and six ASCII digits remain.
+The replay guard is keyed on the time step, never the string.
+
+**Order inside `Verify`:**
+
+1. A malformed code is refused and writes nothing.
+2. Read `Current`. None: `ErrInvalidCode`. `Disabled` or `Failures` at `MaxFailures`: `ErrLocked`.
+3. Open the secret; one that does not open or is outside 16 to 64 bytes is a store fault.
+4. `CountAttempt`, before any comparison, so concurrent guesses cannot pass the cap.
+5. Compare. No match: `ErrInvalidCode`, or `ErrLocked` on the last allowed attempt.
+6. `AdvanceStep`; false (step used or record changed): `ErrInvalidCode`.
+
+A success clears the count. `Confirm` follows the same order on the pending record, reseals it as
+`Enabled` and calls `Enable` with the matched step, so the confirming code cannot be used again. Failures
+on a pending record never touch the current one. `totp_disabled` is logged whenever this call's count
+reached `MaxFailures` and the call did not clear it, so a replayed code sent last cannot disable silently.
+A record that another `Confirm` has just promoted is the current one, and a late attempt at it counts there:
+a `Confirm` whose attempt took the last place and did not succeed therefore reads `Current` once more,
+detached from the request's cancellation, to learn whether it disabled that record.
+
+**Disabled is not absent and not suspended.** `FingerprintInputs` answers a disabled record as held, so the
+floor stays at two factors; no new proof can be made from it; sessions it already proved continue, because
+guesses show that someone is guessing and not that the secret is known, and ending sessions would let a
+password holder sign the owner out. It can be enrolled over. Every enrolment gets a new id, so once a
+confirmed enrolment replaces a secret, every session minted while the old one was held stops verifying. An
+unset or empty record leaves the kind unanswered.
+
+`Import` takes base32, 16 to 64 bytes decoded, and a last step at most one past now's. It logs nothing:
+it moves an existing enrolment, and `totp_confirmed` would claim a proof nobody gave.
 
 #### Atomic store methods
 
-| Method    | Guarantee                                                                                               |
-| --------- | ------------------------------------------------------------------------------------------------------- |
-| `Replace` | the subject ends with exactly the given sheet, however many callers race (subject lock, then sheet row) |
-| `Find`    | status if an unused code of the current sheet matches; writes nothing                                   |
-| `Spend`   | marks one matching unused code; one winner per code (subject lock, then sheet row)                      |
-| `Status`  | the sheet, else not-found                                                                               |
-| `Delete`  | removes sheet and codes                                                                                 |
-
-Without the subject's lock, two overlapping `Replace` transactions leave both sheets valid only when the
-codes are deleted before the sheet row is written. Writing the row first does not replace the lock: a
-removal that overlaps a subject's first sheet can still delete its codes and leave the sheet. Both were
-measured on PostgreSQL 17.12 at READ COMMITTED.
-
-The subject's lock is taken first because a caller may run `Spend` and `challenge`'s `Advance` in one
-transaction. `Spend` rides the store it is given; the attempt budget is in `challenge` and commits on its
-own.
+| Method               | Guarantee                                                                                                                                                                                 |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PutPending`         | replaces the pending record, never the current one                                                                                                                                        |
+| `Pending`, `Current` | the unexpired pending record; the enabled or disabled one; an error is never "none"                                                                                                       |
+| `CountAttempt`       | adds a failure only below `max`, on a live pending or enabled record; an enabled one reaching `max` is disabled in the same statement                                                     |
+| `AdvanceStep`        | only a step greater than `LastStep`, on enabled or disabled; sets enabled, zero failures (a disabled record is reached only by an attempt counted before a later one took the last place) |
+| `Enable`             | promotes that pending id over the current record, all or nothing, one winner                                                                                                              |
+| `Reseal`             | replaces the sealed bytes only while they equal the old ones                                                                                                                              |
+| `Delete`             | removes both slots                                                                                                                                                                        |
+| `Insert`             | writes the current slot only when empty                                                                                                                                                   |
 
 #### Persisted formats
 
-The stored value is the `keyring.Digest`, purpose `recovery.code`, of `Frame(subject, canonical code)`, so
-a digest copied to another subject matches nothing. Codes are looked up under every ring key; dropping a
-key voids its sheets and there is no re-keying, so keep it until they are regenerated. Sheet id: 16 random
-bytes.
-
-The digest is keyed, not a password hash: ASVS 6.5.2 and NIST SP 800-63B-4 section 3.1.2.2 ask for a
-salted password hash below 112 bits against a database reader, who here also needs a key that is not in
-the database; a work-factor hash would cost one derivation per code per attempt. Two further departures
-from NIST SP 800-63B-4: only the windowed budgets of `challenge` throttle codes (section 4.2.1.1 would add
-a consecutive cap, which would let a password holder destroy the sheet, while 80 bits cannot be guessed),
-and no new code is issued when one is used (a new sheet needs a fresh proof, and issuing on use would hand
-the next code to whoever used it).
+The sealed secret is a `keyring.Sealed` under `totp.secret` with associated data `Frame(subject, record id,
+state byte)`: `Pending` (1) for the pending record, `Enabled` (2) for the current one, disabled included.
+State numbers are 1, 2, 3 and never change. Record id: 16 random bytes. New secrets are 20 bytes; 16 to 64
+are accepted. `LastStep` is Unix seconds divided by 30. The URI is
+`otpauth://totp/{issuer}:{account}?secret=...&issuer={issuer}&algorithm=SHA1&digits=6&period=30`,
+percent-encoded. A secret copied to another subject or record does
+not open. Dropping a ring key loses the enrolments under it, so `Reseal` first; a new key reaches every
+instance before it becomes active.
 
 #### Order of operations
 
-1. **Generating and removing a sheet require a fresh proof:** a password alone must not obtain new codes.
-   On an account with no second factor, generating one also requires a proof of the mailbox, since a sheet
-   planted by a password holder survives a reset. Both are credential changes under the `amr` credential-state contract.
-2. **Spend a `challenge` attempt before `Check` or `Spend`.**
-3. **Where a message must be queued before a code is burned,** `Check`, queue, `Spend`.
-4. **Show the codes once,** without caching or logging the response.
-5. **Tell the owner when a code is used and when a sheet is replaced,** and have them generate a new one
-   after a use.
-6. **A recovery code is not a floor:** it never raises what a sign-in requires.
+1. **Enrolling, replacing and removing each require a fresh proof,** since a stolen session must not plant
+   or drop a factor. Adding the first second factor to an account with none also requires a proof of the
+   mailbox, or a password holder plants a factor that a reset does not remove and locks the owner out.
+2. **Spend a `challenge` attempt before `Verify`:** the cap here is per secret and permanent, the budget
+   there per window.
+3. **`Enrol` returns the secret once;** that response is not cached or logged.
+4. **`Confirm` and `Remove` are credential changes** under the `amr` credential-state contract: do what
+   it asks in the same unit, revoke the other sessions, move the acting one with `session.Reauthenticate`.
+   So is `Import`, whose caller runs one unit that locks the subject, requires the source value unconsumed,
+   imports, consumes it and raises the epoch, or a secret since replaced or removed comes back.
+5. **A store error is never "not enrolled";** the credential reader returns it.
+6. **After `Remove`** with no second factor left, the application decides about the recovery sheet and
+   treats sessions as in 4. A removal never leaves only suspended second-factor entries: a migration
+   placeholder is cleared with it, and a removal that would leave only a marked or unconfirmed passkey is
+   refused.
+7. **On `totp_disabled` tell the owner:** someone holds the first factor. The event is lost if the process
+   dies between count and comparison, so the settings page also shows a `Disabled` state from `Current`.
+8. **The first enrolment leaves a recovery sheet;** without one, a disabled secret and no passkey leaves no
+   way in.
+
+`CountAttempt` and `AdvanceStep` are committed whatever happens to the request, so `Verify` gets a store
+outside the request transaction. `Confirm` counts too: give it such a store, or commit on `ErrInvalidCode`
+and `ErrLocked`.
 
 #### Audit, dependencies, limits
 
-Events: `recovery_generated`, `recovery_used`, `recovery_refused` (`malformed`, `unknown`),
-`recovery_removed`, through `audit.Record`. A refusal keeps `ErrInvalidCode` and also matches
-`ErrNotRecorded`; a removal stands. Otherwise a logging failure fails the call: `Generate` returns no code
-(the old ones are void, so generate again) and `Spend` no fact, the code staying spent unless the caller's
-transaction rolls it back.
-
-A store that fails is never an answer about a code: its error comes back wrapped. One that happens to match
-`ErrInvalidCode` or `audit.ErrNotRecorded` is kept as text only and matches neither, nor anything else it
-wraps, so a store cannot forge a verification answer or pass its failure off as a lost event.
+Events: `totp_enrolled`, `totp_confirmed`, `totp_verified`, `totp_refused` (`malformed`, `unknown`,
+`replayed`, `locked`), `totp_disabled` (`too_many_failures`), `totp_removed`, through `audit.Record`. A
+refusal keeps its sentinel and also matches `ErrNotRecorded`; a disable stands. When the last read of
+`Confirm` fails, the refusal, or the error of a failed `Enable`, also matches `ErrNotRecorded`. Otherwise a logging failure
+fails the call: `Enrol` returns no secret and `Verify` no fact. `Confirm` returns no fact but the
+enrolment stands (undoing it would leave no factor or restore a replaced secret) unless the caller's
+transaction rolls back. A removal stands; in a caller's transaction the caller commits it.
 
 Dependencies: the standard library; `keyring`, `audit`, `store`, `amr`.
 
-Out: verifiers for older formats (an application keeps its own beside `Normalise`); delivery and printing.
-Residual: an unused sheet found with a lost device stays valid until replaced.
+Out: QR rendering; SHA-256, eight digits or other periods (uneven authenticator support); recovery.
+Residuals: a code is usable for up to 90 seconds (RFC 6238 section 5.2 permits one step; ASVS 6.5.5 asks
+30 seconds). A first-factor holder can disable the secret (NIST SP 800-63B-4 section 3.2.2 requires
+disabling); a subject with no passkey or recovery code then needs an operator to verify them and `Remove`.
+A session alone cannot disable when order 7 of `challenge` is kept: no code is verified before the
+password, and an account without a password is not stepped up on a code. A change of the record that races
+the count of a `Confirm` can leave a disabling unlogged, or logged twice. TOTP is not phishing-resistant.
 
 #### How it is proven
 
-Tests for single and concurrent spend, subject binding, sheet replacement, an old key, the last code and
-normalisation. `authtest/recoverytest` round-trips every field, races `Spend` and `Replace`, and fails
-mutant stores (select then update, unbound to the subject, `Replace` keeping old codes or unlocked, among
-others). Fuzz: `FuzzNormalise`.
+The RFC 4226 appendix D and RFC 6238 appendix B vectors; tests for single use, the respaced replay, the
+concurrent cap, the disabled floor, copied and pending seals, import and re-enrolment.
+`authtest/totptest` round-trips every field, computes codes with its own implementation, races
+`CountAttempt`, `AdvanceStep`, `Enable`, `Reseal` and `Insert`, checks that the harness's `Importer`
+declaration matches the store, and fails mutant stores (read then write, an equal step accepted, a cap
+that never disables, among others). Fuzz: `FuzzCode`, `FuzzImportSecret`, the URI, the store's answers, and
+a Manager beside a plain model of this contract.
 
-With a seam the suite also runs a new sheet inside the three methods that are not raced:
-`RemovalWithReplaceInside` and `RemovalWithFirstReplaceInside` for `Delete`, `StatusWithReplaceInside` and
-`FindWithReplaceInside`. Without a seam these four do not run, and such a method in two accesses can pass.
+### 6.15 `recovery`: single-use codes
 
-Built today: the package and `recoverytest`. The tests on real databases arrive with `sqlstore`, those of
-the application's order with the complete example.
+Designed; not yet built. Its contract is published with the package.
 
 ### 6.16 `webauthn`: ceremonies
 
@@ -3424,8 +3487,8 @@ example in CI, because only a browser shows that what `toJSON()` sends is what
 the library accepts, and the suites run against a reference SQLite store
 (`examples/sqlitestore`).
 
-Built today: `flowtest`, `webauthntest`, `tokentest`, `sessiontest`, `attempttest`, `hashtest` and `recoverytest`;
-every other suite arrives with its package.
+Built today: `flowtest`, `webauthntest`, `tokentest`, `sessiontest`, `attempttest`, `hashtest` and `totptest`; every other suite arrives with its
+package.
 
 ### 6.22 Examples
 
