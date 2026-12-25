@@ -30,6 +30,7 @@ audit 96
 authtest/flowtest 91
 authtest/sessiontest 91
 authtest/webauthntest 88
+httpmw 97
 hydra 96
 internal/mutant 86
 internal/outbound 90

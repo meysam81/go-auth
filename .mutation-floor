@@ -27,6 +27,7 @@
 # Format: <package path relative to the module root> <floor percent | none>
 amr 98
 audit 98
+httpmw 97
 hydra 96.6
 internal/outbound 98
 jwtx 98
