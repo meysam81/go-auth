@@ -32,10 +32,12 @@ internal/outbound 98
 jwtx 98
 keyring 92
 oauthrs 97.3
+recovery 94.6
 store 98
 webauthn 96.8
 authtest none
 authtest/flowtest none
+authtest/recoverytest none
 authtest/webauthntest none
 examples/passkeys none
 internal/mutant none

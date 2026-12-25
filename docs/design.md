@@ -133,7 +133,7 @@ what its row lists, beside the standard library.
 | `jwtx`                                                                  | built                   | typed JWT issue and verify, one issuer and verifier per token family                                                                                                  | `keyring`, `amr`                                                                          | none                                                                      |
 | `session`                                                               | designed                | server-side session families: keyed token digests, minting against a credential fingerprint, rotation with reuse detection, re-authentication, revocation, attributes | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `totp`                                                                  | designed                | RFC 6238 enrolment and verification, sealed secrets, durable replay guard, failure cap                                                                                | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
-| `recovery`                                                              | designed                | single-use codes, keyed subject-bound digests, atomic spend                                                                                                           | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
+| `recovery`                                                              | built                   | single-use codes, keyed subject-bound digests, atomic spend                                                                                                           | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `challenge`                                                             | designed                | typed second-step and step-up store, opaque hand-off token, per-class budgets, the step-up rule                                                                       | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `webauthn`                                                              | built, changes designed | registration, second-factor and passkey ceremonies                                                                                                                    | `store`, `amr`, `audit`                                                                   | `github.com/go-webauthn/webauthn`                                         |
 | `oidcrp`                                                                | designed                | relying party for OpenID Connect and plain OAuth 2.0; presets as data: handshake in, verified facts out                                                               | `keyring`, `audit`, `store`, `httpx`                                                      | `github.com/coreos/go-oidc/v3` (with `go-jose/v4`), `golang.org/x/oauth2` |
@@ -1171,7 +1171,136 @@ Designed; not yet built. Its contract is published with the package.
 
 ### 6.15 `recovery`: single-use codes
 
-Designed; not yet built. Its contract is published with the package.
+`recovery` generates a sheet of single-use codes, keeps only keyed digests bound to their subject and
+spends a code atomically. It does not deliver codes or decide what a spent code entitles anybody to.
+
+#### Surface
+
+```go
+type Sheet struct { // Subject, ID (new per generation), Digests []keyring.Digest, CreatedAt
+}
+
+type Status struct { // SheetID, Remaining, CreatedAt
+}
+
+// Store holds one sheet per subject.
+type Store interface {
+	Replace(ctx context.Context, s Sheet, now time.Time) error
+	Find(ctx context.Context, subject string, digests []keyring.Digest, now time.Time) (Status, error)
+	Spend(ctx context.Context, subject string, digests []keyring.Digest, now time.Time) (Status, error)
+	Status(ctx context.Context, subject string) (Status, error)
+	Delete(ctx context.Context, subject string, now time.Time) error
+}
+
+type Config struct {
+	Ring   *keyring.Ring
+	Audit  audit.Logger
+	Count  int        // codes per sheet, 8 to 20
+	Method amr.Method // the application's name for a spent code; none of the library's own
+}
+
+func New(cfg Config) (*Manager, error)
+func (m *Manager) Generate(ctx context.Context, st Store, subject string, now time.Time) (Generated, error) // replaces the sheet; codes shown once
+func (m *Manager) Check(ctx context.Context, st Store, subject, code string, now time.Time) error           // spends nothing
+func (m *Manager) Spend(ctx context.Context, st Store, subject, code string, now time.Time) (Verified, error)
+func (m *Manager) Remove(ctx context.Context, st Store, subject string, now time.Time) error
+func Normalise(code string) (string, bool)
+func FingerprintInputs(current ...Status) amr.Inputs
+
+var ErrInvalidCode error // wrong, spent, malformed or unenrolled alike
+```
+
+`Verified` carries subject, method, proof (`RecoveryInput`, the sheet id), remaining and instant.
+
+#### Behaviour
+
+**Codes** are 80 bits from `crypto/rand`, 16 Crockford Base32 characters shown in four groups.
+**`Normalise`** refuses input over 256 bytes; maps full-width forms to ASCII, drops white space, format
+characters and dashes, upper-cases, maps `O` to `0` and `I`, `L` to `1`; anything else, or a length other
+than 16, is false. It uses no Unicode normalisation library and is exported so an application with an older
+format can give it the same input.
+
+**`FingerprintInputs` answers the sheet, not the codes left.** Spending a code changes no id, so it ends no
+session, and a sign-in with the last code still completes. Every new sheet has a new id, so every session
+minted while the old sheet was held stops verifying; the application re-authenticates the acting one if it
+is to go on. An empty sheet id leaves the kind unanswered.
+
+#### Atomic store methods
+
+| Method    | Guarantee                                                                                               |
+| --------- | ------------------------------------------------------------------------------------------------------- |
+| `Replace` | the subject ends with exactly the given sheet, however many callers race (subject lock, then sheet row) |
+| `Find`    | status if an unused code of the current sheet matches; writes nothing                                   |
+| `Spend`   | marks one matching unused code; one winner per code (subject lock, then sheet row)                      |
+| `Status`  | the sheet, else not-found                                                                               |
+| `Delete`  | removes sheet and codes                                                                                 |
+
+Without the subject's lock, two overlapping `Replace` transactions leave both sheets valid only when the
+codes are deleted before the sheet row is written. Writing the row first does not replace the lock: a
+removal that overlaps a subject's first sheet can still delete its codes and leave the sheet. Both were
+measured on PostgreSQL 17.12 at READ COMMITTED.
+
+The subject's lock is taken first because a caller may run `Spend` and `challenge`'s `Advance` in one
+transaction. `Spend` rides the store it is given; the attempt budget is in `challenge` and commits on its
+own.
+
+#### Persisted formats
+
+The stored value is the `keyring.Digest`, purpose `recovery.code`, of `Frame(subject, canonical code)`, so
+a digest copied to another subject matches nothing. Codes are looked up under every ring key; dropping a
+key voids its sheets and there is no re-keying, so keep it until they are regenerated. Sheet id: 16 random
+bytes.
+
+The digest is keyed, not a password hash: ASVS 6.5.2 and NIST SP 800-63B-4 section 3.1.2.2 ask for a
+salted password hash below 112 bits against a database reader, who here also needs a key that is not in
+the database; a work-factor hash would cost one derivation per code per attempt. Two further departures
+from NIST SP 800-63B-4: only the windowed budgets of `challenge` throttle codes (section 4.2.1.1 would add
+a consecutive cap, which would let a password holder destroy the sheet, while 80 bits cannot be guessed),
+and no new code is issued when one is used (a new sheet needs a fresh proof, and issuing on use would hand
+the next code to whoever used it).
+
+#### Order of operations
+
+1. **Generating and removing a sheet require a fresh proof:** a password alone must not obtain new codes.
+   On an account with no second factor, generating one also requires a proof of the mailbox, since a sheet
+   planted by a password holder survives a reset. Both are credential changes under the `amr` credential-state contract.
+2. **Spend a `challenge` attempt before `Check` or `Spend`.**
+3. **Where a message must be queued before a code is burned,** `Check`, queue, `Spend`.
+4. **Show the codes once,** without caching or logging the response.
+5. **Tell the owner when a code is used and when a sheet is replaced,** and have them generate a new one
+   after a use.
+6. **A recovery code is not a floor:** it never raises what a sign-in requires.
+
+#### Audit, dependencies, limits
+
+Events: `recovery_generated`, `recovery_used`, `recovery_refused` (`malformed`, `unknown`),
+`recovery_removed`, through `audit.Record`. A refusal keeps `ErrInvalidCode` and also matches
+`ErrNotRecorded`; a removal stands. Otherwise a logging failure fails the call: `Generate` returns no code
+(the old ones are void, so generate again) and `Spend` no fact, the code staying spent unless the caller's
+transaction rolls it back.
+
+A store that fails is never an answer about a code: its error comes back wrapped. One that happens to match
+`ErrInvalidCode` or `audit.ErrNotRecorded` is kept as text only and matches neither, nor anything else it
+wraps, so a store cannot forge a verification answer or pass its failure off as a lost event.
+
+Dependencies: the standard library; `keyring`, `audit`, `store`, `amr`.
+
+Out: verifiers for older formats (an application keeps its own beside `Normalise`); delivery and printing.
+Residual: an unused sheet found with a lost device stays valid until replaced.
+
+#### How it is proven
+
+Tests for single and concurrent spend, subject binding, sheet replacement, an old key, the last code and
+normalisation. `authtest/recoverytest` round-trips every field, races `Spend` and `Replace`, and fails
+mutant stores (select then update, unbound to the subject, `Replace` keeping old codes or unlocked, among
+others). Fuzz: `FuzzNormalise`.
+
+With a seam the suite also runs a new sheet inside the three methods that are not raced:
+`RemovalWithReplaceInside` and `RemovalWithFirstReplaceInside` for `Delete`, `StatusWithReplaceInside` and
+`FindWithReplaceInside`. Without a seam these four do not run, and such a method in two accesses can pass.
+
+Built today: the package and `recoverytest`. The tests on real databases arrive with `sqlstore`, those of
+the application's order with the complete example.
 
 ### 6.16 `webauthn`: ceremonies
 
@@ -1576,7 +1705,7 @@ example in CI, because only a browser shows that what `toJSON()` sends is what
 the library accepts, and the suites run against a reference SQLite store
 (`examples/sqlitestore`).
 
-Built today: `flowtest` and `webauthntest`; every other suite arrives with its package, and the broken
+Built today: `flowtest`, `recoverytest` and `webauthntest`; every other suite arrives with its package, and the broken
 stores for `Confirmation` and `UVInitialized` with the change that adds the fields they need.
 
 ### 6.22 Examples
