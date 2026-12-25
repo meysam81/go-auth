@@ -2,6 +2,7 @@ package webauthn
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,9 +12,15 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 )
 
-// keyOutput is 32 bytes, base64url: the size of a PRF result and of an
+// KeyOutput is the bytes 0 to 31, base64url: the size of a PRF result and of an
 // hmac-secret output.
-const keyOutput = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+var KeyOutput = func() string {
+	b := make([]byte, 32)
+	for i := range b {
+		b[i] = byte(i)
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}()
 
 // staticResponse is shaped like an assertion response, for the tests that call
 // the guard directly. It answers no flow and carries no valid signature.
@@ -46,24 +53,24 @@ type KeyMaterialCase struct {
 // and in duplicates the decoder merges or overwrites, every response that
 // repeats clientExtensionResults, and the members the guard must pass.
 var KeyMaterialCases = []KeyMaterialCase{
-	{"prf results", `"clientExtensionResults":{"prf":{"enabled":true,"results":{"first":"` + keyOutput + `"}}}`, true},
-	{"prf in capitals", `"clientExtensionResults":{"PRF":{"results":{"first":"` + keyOutput + `"}}}`, true},
-	{"results capitalized", `"clientExtensionResults":{"prf":{"Results":{"first":"` + keyOutput + `"}}}`, true},
-	{"prf escaped", `"clientExtensionResults":{"\u0070rf":{"results":{"first":"` + keyOutput + `"}}}`, true},
-	{"results escaped", `"clientExtensionResults":{"prf":{"re\u0073ults":{"first":"` + keyOutput + `"}}}`, true},
-	{"hmacGetSecret escaped", `"clientExtensionResults":{"hmacGet\u0053ecret":{"output1":"` + keyOutput + `"}}`, true},
-	{"clientExtensionResults escaped", `"\u0063lientExtensionResults":{"prf":{"results":{"first":"` + keyOutput + `"}}}`, true},
-	{"results with a long s", `"clientExtensionResults":{"prf":{"reſults":{"first":"` + keyOutput + `"}}}`, true},
+	{"prf results", `"clientExtensionResults":{"prf":{"enabled":true,"results":{"first":"` + KeyOutput + `"}}}`, true},
+	{"prf in capitals", `"clientExtensionResults":{"PRF":{"results":{"first":"` + KeyOutput + `"}}}`, true},
+	{"results capitalized", `"clientExtensionResults":{"prf":{"Results":{"first":"` + KeyOutput + `"}}}`, true},
+	{"prf escaped", `"clientExtensionResults":{"\u0070rf":{"results":{"first":"` + KeyOutput + `"}}}`, true},
+	{"results escaped", `"clientExtensionResults":{"prf":{"re\u0073ults":{"first":"` + KeyOutput + `"}}}`, true},
+	{"hmacGetSecret escaped", `"clientExtensionResults":{"hmacGet\u0053ecret":{"output1":"` + KeyOutput + `"}}`, true},
+	{"clientExtensionResults escaped", `"\u0063lientExtensionResults":{"prf":{"results":{"first":"` + KeyOutput + `"}}}`, true},
+	{"results with a long s", `"clientExtensionResults":{"prf":{"reſults":{"first":"` + KeyOutput + `"}}}`, true},
 	{"results present and empty", `"clientExtensionResults":{"prf":{"results":{}}}`, true},
-	{"prf twice, results in the first", `"clientExtensionResults":{"prf":{"results":{"first":"` + keyOutput + `"}},"prf":{"enabled":true}}`, true},
-	{"results twice, the last null", `"clientExtensionResults":{"prf":{"results":{"first":"` + keyOutput + `"},"results":null}}`, true},
-	{"hmacGetSecret output", `"clientExtensionResults":{"hmacGetSecret":{"output1":"` + keyOutput + `"}}`, true},
-	{"hmacGetSecret in capitals", `"clientExtensionResults":{"HMACGETSECRET":{"output1":"` + keyOutput + `"}}`, true},
-	{"hmacGetSecret with a long s", `"clientExtensionResults":{"hmacGetſecret":{"output1":"` + keyOutput + `"}}`, true},
+	{"prf twice, results in the first", `"clientExtensionResults":{"prf":{"results":{"first":"` + KeyOutput + `"}},"prf":{"enabled":true}}`, true},
+	{"results twice, the last null", `"clientExtensionResults":{"prf":{"results":{"first":"` + KeyOutput + `"},"results":null}}`, true},
+	{"hmacGetSecret output", `"clientExtensionResults":{"hmacGetSecret":{"output1":"` + KeyOutput + `"}}`, true},
+	{"hmacGetSecret in capitals", `"clientExtensionResults":{"HMACGETSECRET":{"output1":"` + KeyOutput + `"}}`, true},
+	{"hmacGetSecret with a long s", `"clientExtensionResults":{"hmacGetſecret":{"output1":"` + KeyOutput + `"}}`, true},
 	{"hmacGetSecret present and empty", `"clientExtensionResults":{"hmacGetSecret":{}}`, true},
-	{"clientExtensionResults capitalized", `"ClientExtensionResults":{"prf":{"results":{"first":"` + keyOutput + `"}}}`, true},
-	{"clientExtensionResults twice, key material in the last", `"clientExtensionResults":{},"clientExtensionResults":{"prf":{"results":{"first":"` + keyOutput + `"}}}`, true},
-	{"clientExtensionResults twice, key material in the first", `"clientExtensionResults":{"hmacGetSecret":{"output1":"` + keyOutput + `"}},"clientExtensionResults":{}`, true},
+	{"clientExtensionResults capitalized", `"ClientExtensionResults":{"prf":{"results":{"first":"` + KeyOutput + `"}}}`, true},
+	{"clientExtensionResults twice, key material in the last", `"clientExtensionResults":{},"clientExtensionResults":{"prf":{"results":{"first":"` + KeyOutput + `"}}}`, true},
+	{"clientExtensionResults twice, key material in the first", `"clientExtensionResults":{"hmacGetSecret":{"output1":"` + KeyOutput + `"}},"clientExtensionResults":{}`, true},
 	{"clientExtensionResults twice, both empty", `"clientExtensionResults":{},"clientExtensionResults":{}`, true},
 	{"clientExtensionResults twice, a prf member in the first, null last", `"clientExtensionResults":{"prf":{"enabled":true}},"ClientExtensionResults":null`, true},
 
@@ -98,6 +105,7 @@ var unreadableResponses = []struct{ name, in string }{
 	{"whitespace", " \n\t "},
 	{"null", `null`},
 	{"an array", `[{"clientExtensionResults":{"prf":{"results":{"first":"AA"}}}}]`},
+	{"an array that pairs a name with a value", `["clientExtensionResults",{}]`},
 	{"a string", `"clientExtensionResults"`},
 	{"truncated inside results", `{"id":"AQ","clientExtensionResults":{"prf":{"results":{"first":"AA`},
 	{"truncated after results", `{"clientExtensionResults":{"prf":{"results":`},
@@ -195,13 +203,16 @@ func TestRefuseKeyMaterial_ErrorTextCarriesNoInput(t *testing.T) {
 	}
 }
 
-// An empty value is never read as null, so it can never answer "no key
+// An empty value is never read as null or as an object, so it can never answer "no key
 // material".
 func TestRefuseKeyMaterial_EmptyValueIsNotNull(t *testing.T) {
 	t.Parallel()
 	for _, v := range []string{"", " ", "\t\r\n"} {
 		if isNull(json.RawMessage(v)) {
 			t.Errorf("isNull(%q) = true, want false", v)
+		}
+		if isObject(json.RawMessage(v)) {
+			t.Errorf("isObject(%q) = true, want false", v)
 		}
 	}
 	for _, v := range []string{"null", " null\n"} {

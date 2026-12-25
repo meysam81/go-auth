@@ -1,6 +1,10 @@
 package webauthn
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/meysam81/go-auth/v2/audit"
+)
 
 var (
 	// ErrInvalidCredentials is returned for every verification failure except
@@ -15,9 +19,9 @@ var (
 	// missed; it is for logs only, never for a client.
 	ErrUnknownCredential = errors.New("webauthn: unknown credential")
 
-	// ErrCloneSuspected is returned when a valid signature carried a counter
-	// that did not advance past a non-zero stored counter (equal or lower),
-	// and for every later valid signature of a credential so marked. The error
+	// ErrCloneSuspected is returned when a valid signature of a credential that
+	// is not backup eligible carried a counter that did not advance past a
+	// non-zero stored counter (equal or lower), and for every later valid signature of a credential so marked. The error
 	// is a *CloneSuspectedError. A failure matches exactly one sentinel.
 	ErrCloneSuspected = errors.New("webauthn: clone suspected")
 )
@@ -55,6 +59,7 @@ func (e *CloneSuspectedError) Is(target error) bool { return target == ErrCloneS
 // reason for logs and wraps the underlying cause, never shown to a client.
 type failure struct {
 	sentinel error
+	why      audit.Reason // what the event of the refusal says
 	reason   string
 	cause    error
 }
@@ -62,18 +67,22 @@ type failure struct {
 // fail builds a failure that satisfies errors.Is for sentinel and for no other
 // sentinel. It panics unless sentinel is ErrInvalidCredentials or
 // ErrUnknownCredential: an ErrCloneSuspected failure is a
-// *CloneSuspectedError. A cause whose chain carries a sentinel is flattened to
-// its text so the result stays exclusive; any other cause stays reachable
-// through errors.As.
-func fail(sentinel error, reason string, cause error) error {
+// *CloneSuspectedError. It panics without a reason too, so a refusal that no
+// event can describe cannot be written. A cause whose chain carries a sentinel
+// is flattened to its text so the result stays exclusive; any other cause stays
+// reachable through errors.As.
+func fail(sentinel error, why audit.Reason, reason string, cause error) error {
 	if sentinel != ErrInvalidCredentials && sentinel != ErrUnknownCredential { //nolint:errorlint // identity of the sentinels
 		panic("webauthn: fail called with an error other than ErrInvalidCredentials or ErrUnknownCredential")
+	}
+	if why == audit.NoReason {
+		panic("webauthn: fail called without a reason")
 	}
 	if cause != nil && (errors.Is(cause, ErrInvalidCredentials) ||
 		errors.Is(cause, ErrUnknownCredential) || errors.Is(cause, ErrCloneSuspected)) {
 		cause = errors.New(cause.Error())
 	}
-	return &failure{sentinel: sentinel, reason: reason, cause: cause}
+	return &failure{sentinel: sentinel, why: why, reason: reason, cause: cause}
 }
 
 func (f *failure) Error() string {

@@ -384,7 +384,7 @@ func (s requestingFlows) Take(ctx context.Context, id, kind string, now time.Tim
 func TestFinish_StoreSuppliedRequestedExtensionsCannotAdmitPRFMember(t *testing.T) {
 	t.Parallel()
 	for _, p := range finishPaths {
-		for _, prf := range []string{`{"enabled":true}`, `{"enabled":true,"results":{"first":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"}}`} {
+		for _, prf := range []string{`{"enabled":true}`, `{"enabled":true,"results":{"first":"` + webauthn.KeyOutput + `"}}`} {
 			t.Run(p.name+"/"+prf, func(t *testing.T) {
 				t.Parallel()
 				h := newHarness(t, nil)

@@ -45,7 +45,7 @@ const (
 func TestPasskeyInChrome(t *testing.T) {
 	chrome := chromePath(t)
 	bin := buildExample(t)
-	startExample(t, bin)
+	logs := startExample(t, bin)
 
 	// A device-bound key (BE=0) and a synced passkey (BE=1, BS=1): the library
 	// stores and checks the backup flags, and the two must both work.
@@ -107,6 +107,14 @@ func TestPasskeyInChrome(t *testing.T) {
 			}
 		})
 	}
+	for _, event := range []string{"passkey_registered", "passkey_signed_in"} {
+		if !strings.Contains(logs.String(), "event="+event) {
+			t.Errorf("the example logged no %s event", event)
+		}
+	}
+	if strings.Contains(logs.String(), "event=webauthn_refused") {
+		t.Error("the example logged a refusal")
+	}
 }
 
 // chromePath names the browser to drive, or skips the test when there is none
@@ -146,8 +154,9 @@ func buildExample(t *testing.T) string {
 
 // startExample runs the example until the test ends and waits for it to serve.
 // It refuses to start when the address is taken: the test would otherwise
-// drive whatever already listens there, not the tree under test.
-func startExample(t *testing.T, bin string) {
+// drive whatever already listens there, not the tree under test. It returns what
+// the example writes.
+func startExample(t *testing.T, bin string) *lockedBuffer {
 	t.Helper()
 	ln, err := net.Listen("tcp", exampleAddr)
 	if err != nil {
@@ -208,7 +217,7 @@ func startExample(t *testing.T, bin string) {
 				t.Fatal(cerr)
 			}
 			if res.StatusCode == http.StatusOK {
-				return
+				return logs
 			}
 		}
 		if time.Now().After(deadline) {
@@ -238,10 +247,11 @@ func (l *lockedBuffer) String() string {
 }
 
 // newBrowser starts a headless browser for one subtest.
-func newBrowser(t *testing.T, chrome string) context.Context {
+func newBrowser(t *testing.T, chrome string, extra ...chromedp.ExecAllocatorOption) context.Context {
 	t.Helper()
 	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
 	opts = append(opts, chromedp.ExecPath(chrome))
+	opts = append(opts, extra...)
 	allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(), opts...)
 	ctx, cancelCtx := chromedp.NewContext(allocCtx)
 	ctx, cancelTimeout := context.WithTimeout(ctx, 60*time.Second)

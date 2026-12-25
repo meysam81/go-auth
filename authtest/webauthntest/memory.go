@@ -73,7 +73,8 @@ func (m *MemoryStore) find(subject string, id []byte) int {
 }
 
 // RecordAssertion applies u only while the stored counter still equals
-// u.PrevSignCount. It refuses a zero u.At.
+// u.PrevSignCount. It raises UVInitialized and never lowers it, and leaves the
+// clone mark and the confirmation alone. It refuses a zero u.At.
 func (m *MemoryStore) RecordAssertion(_ context.Context, u webauthn.AssertionUpdate) (bool, error) {
 	if u.At.IsZero() {
 		return false, errors.New("webauthntest: record assertion: zero time")
@@ -89,6 +90,7 @@ func (m *MemoryStore) RecordAssertion(_ context.Context, u webauthn.AssertionUpd
 	c.BackupEligible = u.BackupEligible
 	c.BackupState = u.BackupState
 	c.Version = u.Version
+	c.UVInitialized = c.UVInitialized || u.UVInitialized
 	c.LastUsedAt = u.At
 	return true, nil
 }

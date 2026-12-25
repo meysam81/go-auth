@@ -9,7 +9,10 @@
 # Needs gremlins, at the version ci.yml pins, and jq on PATH.
 set -euo pipefail
 
-export GOWORK=off
+# gremlins hands GOFLAGS to the tests of each mutant. -short leaves out the
+# tests that compare durations: they take minutes, and what else runs decides
+# them when several mutants run at once.
+export GOWORK=off GOFLAGS=-short
 cd "$(dirname "$0")/.."
 floors=.mutation-floor
 

@@ -127,6 +127,16 @@ linters:
             - $gostd
             - golang.org/x/crypto/chacha20poly1305$
 
+        attempt:
+          files:
+            - "${base-path}/attempt/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/audit$
+
         jwtx:
           files:
             - "${base-path}/jwtx/*.go"
@@ -145,6 +155,16 @@ linters:
           allow:
             - $gostd
             - github.com/meysam81/go-auth/v2/internal/outbound$
+
+        hash:
+          files:
+            - "${base-path}/hash/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - golang.org/x/crypto/argon2$
+            - golang.org/x/crypto/bcrypt$
 
         hydra:
           files:
@@ -204,6 +224,18 @@ linters:
           allow:
             - $gostd
 
+        session:
+          files:
+            - "${base-path}/session/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/amr$
+            - github.com/meysam81/go-auth/v2/audit$
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/store$
+
         # The root of authtest holds no code. Each suite may import the package
         # whose contract it tests, what that package's types need, and the two
         # internal helpers; none imports another suite.
@@ -215,6 +247,16 @@ linters:
           allow:
             - $gostd
 
+        authtest/hashtest:
+          files:
+            - "${base-path}/authtest/hashtest/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/internal/mutant$
+            - github.com/meysam81/go-auth/v2/internal/roundtrip$
+
         authtest/flowtest:
           files:
             - "${base-path}/authtest/flowtest/*.go"
@@ -223,6 +265,17 @@ linters:
           allow:
             - $gostd
             - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/internal/mutant$
+            - github.com/meysam81/go-auth/v2/internal/roundtrip$
+
+        authtest/attempttest:
+          files:
+            - "${base-path}/authtest/attempttest/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/attempt$
             - github.com/meysam81/go-auth/v2/internal/mutant$
             - github.com/meysam81/go-auth/v2/internal/roundtrip$
 
@@ -238,6 +291,20 @@ linters:
             - github.com/meysam81/go-auth/v2/internal/mutant$
             - github.com/meysam81/go-auth/v2/internal/roundtrip$
             - github.com/go-webauthn/webauthn/
+
+        authtest/sessiontest:
+          files:
+            - "${base-path}/authtest/sessiontest/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/session$
+            - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/amr$
+            - github.com/meysam81/go-auth/v2/internal/mutant$
+            - github.com/meysam81/go-auth/v2/internal/roundtrip$
 
         # An example shows how the packages fit together, so it may import any of
         # them. No package may import an example.
@@ -272,18 +339,24 @@ linters:
             - "!${base-path}/store/*.go"
             - "!${base-path}/audit/*.go"
             - "!${base-path}/keyring/*.go"
+            - "!${base-path}/attempt/*.go"
             - "!${base-path}/jwtx/*.go"
             - "!${base-path}/webauthn/*.go"
+            - "!${base-path}/session/*.go"
             - "!${base-path}/oauthrs/*.go"
             - "!${base-path}/hydra/*.go"
+            - "!${base-path}/hash/*.go"
             - "!${base-path}/internal/outbound/*.go"
             - "!${base-path}/internal/mutant/*.go"
             - "!${base-path}/recovery/*.go"
             - "!${base-path}/authtest/recoverytest/*.go"
             - "!${base-path}/internal/roundtrip/*.go"
             - "!${base-path}/authtest/*.go"
+            - "!${base-path}/authtest/attempttest/*.go"
             - "!${base-path}/authtest/flowtest/*.go"
+            - "!${base-path}/authtest/hashtest/*.go"
             - "!${base-path}/authtest/webauthntest/*.go"
+            - "!${base-path}/authtest/sessiontest/*.go"
             - "!${base-path}/examples/**/*.go"
           list-mode: strict
           allow:
