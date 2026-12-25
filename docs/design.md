@@ -128,7 +128,7 @@ what its row lists, beside the standard library.
 | `keyring`                                                               | built                   | key ids and states, per-purpose subkeys, self-describing digests and sealed values, two-phase rotation, the `Secret` type                                             | none                                                                                      | `golang.org/x/crypto`                                                     |
 | `httpx`                                                                 | designed                | outbound clients                                                                                                                                                      | none                                                                                      | none                                                                      |
 | `hash`                                                                  | built                   | password hashing: argon2id written, bcrypt imported, parameter bounds, a concurrency limiter, equal-cost verification                                                 | none                                                                                      | `golang.org/x/crypto` (`argon2`, `bcrypt`)                                |
-| `token`                                                                 | designed                | one-time secrets: mint, keyed digest, check, single-winner consume, invalidation per subject                                                                          | `keyring`, `audit`, `store`                                                               | none                                                                      |
+| `token`                                                                 | built                   | one-time secrets: mint, keyed digest, check, single-winner consume, invalidation per subject                                                                          | `keyring`, `audit`, `store`                                                               | none                                                                      |
 | `attempt`                                                               | built                   | attempt budgets: fixed-window counters, keyed budget keys, the password sign-in guard, its step-up marks, client network buckets                                      | `keyring`, `audit`                                                                        | none                                                                      |
 | `jwtx`                                                                  | built                   | typed JWT issue and verify, one issuer and verifier per token family                                                                                                  | `keyring`, `amr`                                                                          | none                                                                      |
 | `session`                                                               | built                   | server-side session families: keyed token digests, minting against a credential fingerprint, rotation with reuse detection, re-authentication, revocation, attributes | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
@@ -1300,7 +1300,245 @@ races, the decoy, the epoch) become named tests of the complete example.
 
 ### 6.6 `token`: one-time secrets
 
-Designed; not yet built. Its contract is published with the package.
+`token` issues the secrets behind password reset, address verification, invitations and
+similar links, returns each plaintext once, and hands a store only their keyed digests
+(F-05). It never looks up or changes an account, never sends a message and never performs
+the action a token permits.
+
+```go
+package token
+
+type Purpose string // 1 to 48 lowercase letters, digits, '.', '-', '_', letter first
+
+type Older uint8
+
+const (
+	OlderUnset  Older = iota // refused
+	RevokeOlder              // each Issue leaves one live token per subject
+	KeepOlder                // tokens live beside each other
+)
+
+type Config struct {
+	Ring    *keyring.Ring // required
+	Audit   audit.Logger  // required
+	Purpose Purpose       // required
+	TTL     time.Duration // required, 1 minute to 30 days
+	Older   Older         // required
+	Prefix  string        // at most 32 of letters, digits, '_', '-'; "" is none
+}
+
+type Record struct {
+	Digest    keyring.Digest
+	Purpose   Purpose
+	Subject   string
+	Binding   []byte // application bytes bound to the token, at most 1 KiB
+	IssuedAt  time.Time
+	ExpiresAt time.Time
+	UsedAt    time.Time // zero while unused
+}
+
+type Store interface {
+	Insert(ctx context.Context, r Record, now time.Time) error
+	Replace(ctx context.Context, r Record, now time.Time) error
+	Consume(ctx context.Context, p Purpose, digests []keyring.Digest, now time.Time) (Record, error)
+	Invalidate(ctx context.Context, p Purpose, subject string, now time.Time) (int, error)
+}
+
+type Importer interface {
+	Import(ctx context.Context, r Record, digests []keyring.Digest, now time.Time) error
+}
+
+type Finder interface {
+	Find(ctx context.Context, p Purpose, digests []keyring.Digest, now time.Time) (Record, error)
+}
+
+type Manager struct{ /* one purpose */ }
+
+func New(cfg Config) (*Manager, error)
+
+func (m *Manager) Issue(ctx context.Context, st Store, req IssueRequest, now time.Time) (Issued, error)
+func (m *Manager) Consume(ctx context.Context, st Store, t keyring.Secret, now time.Time) (Grant, error)
+func (m *Manager) Check(ctx context.Context, f Finder, t keyring.Secret, now time.Time) (Grant, error)
+func (m *Manager) Invalidate(ctx context.Context, st Store, subject string, now time.Time) (int, error)
+// Import moves a secret the application still holds in plaintext into the store, once.
+func (m *Manager) Import(ctx context.Context, st Importer, req ImportRequest, now time.Time) error
+
+type Grant struct {
+	Subject  string
+	Binding  []byte
+	IssuedAt time.Time
+}
+
+var ErrInvalidToken = errors.New("token: invalid token")
+```
+
+`IssueRequest` carries a subject and a binding and `Issued` the plaintext, as a
+`keyring.Secret`, with its expiry. `ImportRequest` carries the secret, subject, binding and
+both instants: issued before expiry, expiry after now and at most 30 days after it.
+
+#### Behaviour
+
+1. **Required means required.** Every `Config` field but `Prefix` has no default; a zero
+   `Older` is refused, so whether a new link kills the last one is a written choice. A nil
+   or zero `Manager` refuses every call.
+2. **Refused before the store is called**, with a plain error: a zero `now` (every expired
+   token would pass as live, and a `used_at` of zero spends nothing), and in `Issue`,
+   `Import` and `Invalidate` a subject that is empty, over 255 bytes, not valid UTF-8 or
+   holding a NUL. An invalidation of nobody would report success and leave the links alive;
+   PostgreSQL text refuses what SQLite accepts, and one rule keeps a database movable. An
+   over-long binding is refused the same way.
+3. **The token** is `Prefix` followed by 32 random bytes in unpadded base64url. The digest
+   covers the whole string under `token.<Purpose>`, so a reset token is never a
+   verification token, even in one table. A keyed digest permits no precomputation; a
+   password KDF on a random value would only be a denial-of-service lever.
+4. **A presented token** is digested only if it is 22 to 256 printable ASCII bytes starting
+   with `Prefix`; anything else is `ErrInvalidToken` without a store call. The bound is
+   wider than what `Issue` mints so that imported secrets verify; 22 is the shortest
+   spelling of 128 bits.
+5. **`Issue`** calls `Replace` or `Insert` as `Older` says, then logs, and returns the
+   plaintext only if both succeed.
+6. **`Consume` and `Check`** compute one digest per ring key and require the returned record
+   to carry one of them, this purpose, a non-empty subject, a non-zero `IssuedAt` and an
+   unexpired `ExpiresAt` (`Check` also an unused record). A record that fails is a store
+   fault, never a pass. Unknown, used and expired are one answer, because the difference
+   tells a stranger that a link existed. **A secret with more than one live record is
+   refused the same way**: a faulty move can leave two, for two subjects, and picking one
+   would let the holder into an account that may not be theirs (a confused deputy, CWE-441).
+   A refused `Consume` spends them all, so none is granted later, when the others are gone;
+   in a caller's transaction that lasts only if the caller commits.
+7. **Events go through `audit.Record`**, which detaches the context. A grant whose event
+   cannot be recorded is not handed out: the error matches `audit.ErrNotRecorded` and no
+   sentinel of this package. On a store that commits on its own, a consumed token stays
+   spent, and so do the links `RevokeOlder` spent. A spend that rides the caller's
+   transaction rolls back with it: nothing was granted and nothing changed. A refusal stays
+   a refusal, matching `ErrInvalidToken` and also `audit.ErrNotRecorded`, so a broken sink
+   changes no answer. A transaction can still roll back after `token_consumed`: the event
+   says the token was accepted, not that the action committed.
+8. **`Import`** applies the presented-string rule, digests under every ring key and hands all
+   the digests to the store, which refuses if any is held, spent or not. A digest names its
+   key, so a second run after a rotation would otherwise revive a spent secret. It logs
+   nothing. **No ring key is removed while a moved secret's plaintext source can still be
+   read again.** **One secret is moved in for exactly one subject**, a duty of the caller:
+   the lock is per subject, so two moves of one secret at once, for two subjects and under
+   two active keys, do not see each other (measured on PostgreSQL 17.12, READ COMMITTED: two
+   live records). Neither is granted while both are live and the ring holds both keys; once
+   only one is left to see, it is. After an `Import` a subject can have two live tokens, also
+   under `RevokeOlder`, until the next `Issue`.
+9. **`Check` is for an action that grants nothing and may be repeated**: showing a form,
+   picking the password rule before the KDF, or setting a flag that may stay set (mail
+   scanners open links first). A sign-in, session, password, address or credential change
+   `Consume`s.
+10. **A `Check`-gated effect is conditional on the value compared.** `Check` takes no lock,
+    so the value in `Binding` can change between comparison and write, and `Invalidate`
+    comes too late (CWE-367). The action writes in one statement that names the compared
+    value, or reads, compares and writes in a transaction whose first statement locks the
+    account row. A write that finds no row because the value changed is a refused link; a
+    second opening with an unchanged value succeeds.
+
+#### Store methods
+
+Records are keyed by digest under a unique index. Times are kept to the microsecond; a
+token is live while `used_at` is zero and `expires_at > now`. A nil and an empty `Binding`
+are one value.
+
+| Method       | Guarantee                                                                                                                                                                                                          |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Insert`     | adds one record; `store.ErrDuplicate` on a held digest                                                                                                                                                             |
+| `Replace`    | afterwards `r` is the only unused record of (purpose, subject); a duplicate changes nothing                                                                                                                        |
+| `Consume`    | one winner among concurrent callers; marks every live match and returns the only one; missing, used, expired, another purpose and more than one match are `store.ErrNotFound`, and in the last case the marks stay |
+| `Invalidate` | every record unused when it runs is used afterwards; returns how many had not expired                                                                                                                              |
+| `Import`     | adds `r` only if none of the digests is held, used or not, else `store.ErrDuplicate`                                                                                                                               |
+| `Find`       | returns the only live match, else `store.ErrNotFound`, also for more than one; writes nothing                                                                                                                      |
+
+Every writing method is one transaction, or a savepoint inside the caller's, that **first
+writes one lock row for the record's subject** and holds it to the end:
+
+- without it two issues under READ COMMITTED leave two live tokens;
+- it is a row write, not an advisory lock or `SELECT ... FOR UPDATE`: at a stricter level a
+  transaction keeps its old snapshot after waiting, and a row write fails it instead;
+- `Consume`, which knows digests and not the subject, takes the lock by digest before it
+  touches the token row, or a reset that spends and then invalidates deadlocks against
+  `Replace`. A record that an `Import` commits between that lock and the update is spent
+  without the lock of its subject, and a transaction that then writes for the subject can
+  still deadlock (measured on PostgreSQL 17.12): the database ends one, an infrastructure
+  error that grants nothing, and the caller may repeat it;
+- it is per subject, not per purpose, so invalidating several purposes takes one lock. A
+  transaction that handles several subjects can still deadlock with another; the database
+  ends one and it is repeated.
+
+A database with one writer serialises these methods, and the lock statement is still first.
+On Redis each method is one script and the keys of a purpose share a hash tag. Used and
+expired records are garbage that the application sweeps.
+
+**Persisted:** the stored digest is a `keyring.Digest` under `token.<Purpose>`, so dropping
+its key voids the links in flight. The plaintext is never stored; changing `Prefix` voids
+links in flight unless a second `Manager` with the old prefix still verifies them. A release
+that stops writing this format cannot verify the links it issued: they are requested again.
+
+#### Invariants an application keeps
+
+1. **One `Manager` per purpose.** Two actions under one purpose let either link do the other.
+2. The subject is what the application invalidates by (the account, or an invitation's own
+   id), an opaque identifier and never an address.
+3. **Issuing, completing the action and changing what it guards all invalidate**, in the
+   same transaction. Otherwise a link mailed before a change still works after it.
+4. **Read the delivery address after `Issue` returns, in the same transaction, and compare
+   it again at the spend.** A store bound to the caller's transaction holds the subject lock
+   to commit, so an address change waits and invalidates the link, or has committed and is
+   read; a store that commits each method releases it inside `Issue`, and no order is safe
+   there. A mailed link carries the address in `Binding`, and the effect is conditional on
+   the value compared (behaviour rule 10).
+5. **Password reset order:** `Check` (garbage costs no KDF, and the subject decides the
+   rule); check the password against policy and hash it; then in one transaction lock the
+   account row, `Consume`, write, `Invalidate` the other reset tokens and revoke the sessions. A refused
+   password does not burn the link and the KDF never runs under a write lock. **Reset
+   requires a store with `Finder`**: without `Check` the minimum length and banned words are
+   unknown before the hash.
+6. With split stores, consume first: a crash leaves a dead link, the other order a reusable
+   one.
+7. A link carries its token in the URL fragment and a `POST` after a user action spends it,
+   so a mail scanner spends nothing and the token stays out of logs, history and `Referer`.
+8. A link is built from a configured origin, never from `Host` or forwarding headers: a
+   forged header would mail the owner a link that delivers their token to a stranger.
+9. A request for a link is answered alike, in alike time, whether or not the address has an
+   account: issue and send off the request path, because a difference in status, body or
+   latency lists the accounts.
+10. **Budget the sending, not the guessing**: an `attempt` budget per address in front of
+    `Issue`, so a refused request spends no earlier link.
+11. A queued message holding a token is a secret for as long as the token lives: a queue or
+    archive that keeps bodies longer keeps them without the token.
+12. A record is data about its subject. `Store` has no delete: `sqlstore.DeleteSubject`
+    removes a subject's tokens, and another store deletes its own rows. Personal data in
+    `Binding` is held as a keyed digest under an `app.` purpose.
+
+`Consume` rides the caller's transaction, unlike a flow `Take`: a rolled-back action leaves
+the link good. A deadlock with the application's own row locks is an infrastructure
+failure; repeat the request.
+
+**Audit events:** `token_issued` and `token_consumed` (purpose, subject), `token_refused`
+(purpose, reason `malformed` or `unknown`). `Check` logs only refusals; `Import` and
+`Invalidate` log nothing, because the change that caused an invalidation is the event and
+the application records it. No event carries a token, digest or binding.
+
+**Dependencies:** `keyring`, `audit`, `store` and the standard library.
+
+**Out:** sending and routing; a verifier for another digest format (plaintext secrets move
+in with `Import`, others expire); API keys and long-lived credentials (they need scopes and
+revocation records); short typed codes (`challenge` and `attempt`); a Redis store.
+
+**Residual:** whoever can write the token table can change a subject or binding. The store
+is trusted as the credential store is.
+
+**Proof.** `authtest/tokentest` races every writing method, checks isolation, exact expiry
+and field round-trips, and with a caller's transaction proves the lock is held to its end.
+Broken stores must fail it (a select-then-update `Consume`, a writer without the subject
+lock, a purpose- or subject-blind method, one that picks one of two live records of a secret
+and others). PostgreSQL tests cover deadlock, strict isolation and two moves of one secret at
+once, package tests the refusals and audit failures, examples the application's
+order, and a fuzz target the presented string.
+
+Built today: the package and `tokentest`. The PostgreSQL tests and `DeleteSubject` arrive with
+`sqlstore`, the tests of the application's order with the complete example.
 
 ### 6.7 `attempt`: budgets for failed attempts
 
@@ -3057,7 +3295,7 @@ example in CI, because only a browser shows that what `toJSON()` sends is what
 the library accepts, and the suites run against a reference SQLite store
 (`examples/sqlitestore`).
 
-Built today: `flowtest`, `webauthntest`, `sessiontest`, `attempttest` and `hashtest`; every other suite arrives with its
+Built today: `flowtest`, `webauthntest`, `tokentest`, `sessiontest`, `attempttest` and `hashtest`; every other suite arrives with its
 package.
 
 ### 6.22 Examples
