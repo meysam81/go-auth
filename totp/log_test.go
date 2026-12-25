@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/meysam81/go-auth/v2/audit"
@@ -250,6 +252,41 @@ func TestConfirmLogFailureLeavesEnrolment(t *testing.T) {
 	}
 }
 
+// pointer is how %#v prints a pointer inside a value: (*errors.joinError)(0xc000012345).
+var pointer = regexp.MustCompile(`(\(\*[\w.]+\))\(0x[0-9a-f]+\)`)
+
+// printed is err under the verbs a log uses, without the addresses: one address
+// in four holds six decimal digits in a row, which read as a code.
+func printed(err error) string {
+	return pointer.ReplaceAllString(fmt.Sprintf("%v %+v %#v", err, err, err), "$1(pointer)")
+}
+
+// The search takes no address for a code, and still finds a code next to one.
+func TestPrinted_DropsOnlyAddresses(t *testing.T) {
+	t.Parallel()
+	const code = "000000"
+	forbidden := []string{code}
+	const address = "&totp.failure{unrecorded:(*errors.joinError)(0xc000000000)}"
+	if holding(address, forbidden) == "" {
+		t.Error("the address no longer holds the code: this test proves nothing")
+	}
+	if text := printed(errors.New(address)); holding(text, forbidden) != "" {
+		t.Errorf("an address is taken for a code: %s", text)
+	}
+	if text := printed(fmt.Errorf("refused: %w", errors.New("down"))); strings.Contains(text, "0x") || !strings.Contains(text, "(pointer)") {
+		t.Errorf("the address of a wrapped error is still printed: %s", text)
+	}
+	for _, given := range []string{
+		code, "refused " + code, address + code, "(*errors.joinError)(0xc000012345)" + code, "0x" + code, "0xc000012345 " + code, "(0x" + code + ")",
+	} {
+		for _, err := range []error{errors.New(given), fmt.Errorf("%s: %w", given, errors.New("down"))} {
+			if text := printed(err); holding(text, forbidden) != code {
+				t.Errorf("the search misses the code in %s", text)
+			}
+		}
+	}
+}
+
 // The attack: read secrets and codes in the logs (CWE-532).
 func TestErrorsAndEvents_HoldNoSecret(t *testing.T) {
 	t.Parallel()
@@ -259,7 +296,7 @@ func TestErrorsAndEvents_HoldNoSecret(t *testing.T) {
 		t.Helper()
 		if err != nil {
 			seen++
-			if found := holding(fmt.Sprintf("%v %+v %#v", err, err, err), append(forbidden, who, account)); found != "" {
+			if found := holding(printed(err), append(forbidden, who, account)); found != "" {
 				t.Errorf("%s: the error holds %q", what, found)
 			}
 		}
