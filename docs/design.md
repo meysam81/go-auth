@@ -128,10 +128,10 @@ what its row lists, beside the standard library.
 | `keyring`                                                               | built                   | key ids and states, per-purpose subkeys, self-describing digests and sealed values, two-phase rotation, the `Secret` type                                             | none                                                                                      | `golang.org/x/crypto`                                                     |
 | `httpx`                                                                 | designed                | outbound clients                                                                                                                                                      | none                                                                                      | none                                                                      |
 | `hash`                                                                  | designed                | password hashing: argon2id written, bcrypt imported, parameter bounds, a concurrency limiter, equal-cost verification                                                 | none                                                                                      | `golang.org/x/crypto` (`argon2`, `bcrypt`)                                |
-| `token`                                                                 | built                   | one-time secrets: mint, keyed digest, check, single-winner consume, invalidation per subject                                                                          | `keyring`, `audit`, `store`                                                               | none                                                                      |
-| `attempt`                                                               | designed                | attempt budgets: fixed-window counters, keyed budget keys, the password sign-in guard, its step-up marks, client network buckets                                      | `keyring`, `audit`                                                                        | none                                                                      |
-| `jwtx`                                                                  | designed                | typed JWT issue and verify, one issuer and verifier per token family                                                                                                  | `keyring`, `amr`                                                                          | none                                                                      |
-| `session`                                                               | designed                | server-side session families: keyed token digests, minting against a credential fingerprint, rotation with reuse detection, re-authentication, revocation, attributes | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
+| `token`                                                                 | designed                | one-time secrets: mint, keyed digest, check, single-winner consume, invalidation per subject                                                                          | `keyring`, `audit`, `store`                                                               | none                                                                      |
+| `attempt`                                                               | built                   | attempt budgets: fixed-window counters, keyed budget keys, the password sign-in guard, its step-up marks, client network buckets                                      | `keyring`, `audit`                                                                        | none                                                                      |
+| `jwtx`                                                                  | built                   | typed JWT issue and verify, one issuer and verifier per token family                                                                                                  | `keyring`, `amr`                                                                          | none                                                                      |
+| `session`                                                               | built                   | server-side session families: keyed token digests, minting against a credential fingerprint, rotation with reuse detection, re-authentication, revocation, attributes | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `totp`                                                                  | designed                | RFC 6238 enrolment and verification, sealed secrets, durable replay guard, failure cap                                                                                | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `recovery`                                                              | designed                | single-use codes, keyed subject-bound digests, atomic spend                                                                                                           | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `challenge`                                                             | designed                | typed second-step and step-up store, opaque hand-off token, per-class budgets, the step-up rule                                                                       | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
@@ -139,7 +139,7 @@ what its row lists, beside the standard library.
 | `oidcrp`                                                                | designed                | relying party for OpenID Connect and plain OAuth 2.0; presets as data: handshake in, verified facts out                                                               | `keyring`, `audit`, `store`, `httpx`                                                      | `github.com/coreos/go-oidc/v3` (with `go-jose/v4`), `golang.org/x/oauth2` |
 | `httpmw`                                                                | designed                | the session cookie, origin guards, client address, credential extraction, session and access-token middleware                                                         | `keyring`, `audit`, `amr`, `session`, `jwtx`                                              | none                                                                      |
 | `oauthrs`                                                               | built                   | bearer extraction, introspection under required choices, protected-resource metadata, challenges                                                                      | `internal/outbound`                                                                       | none                                                                      |
-| `hydra`                                                                 | built, changes designed | Ory Hydra admin client: login and consent answers with audience, revocation, clients                                                                                  | `internal/outbound`                                                                       | none                                                                      |
+| `hydra`                                                                 | built                   | Ory Hydra admin client: login and consent answers with audience, revocation, clients                                                                                  | `internal/outbound`                                                                       | none                                                                      |
 | `sqlstore`                                                              | designed                | the typed stores and the flow store on SQLite and PostgreSQL                                                                                                          | `store`, `keyring`, `amr`, `session`, `token`, `attempt`, `challenge`, `totp`, `recovery` | none, no driver; PostgreSQL 15+ and SQLite 3.37+                          |
 | `sqlstore/webauthnstore`                                                | designed                | the WebAuthn stores on the same schema                                                                                                                                | `sqlstore`, `store`, `webauthn`                                                           | none                                                                      |
 | `authtest/...`                                                          | built, changes designed | one conformance suite per contract, memory stores, a virtual authenticator, a mock identity provider                                                                  | the package under test and its row, and the internal test helpers                         | the package's own                                                         |
@@ -1026,249 +1026,247 @@ Designed; not yet built. Its contract is published with the package.
 
 ### 6.6 `token`: one-time secrets
 
-`token` issues the secrets behind password reset, address verification, invitations and
-similar links, returns each plaintext once, and hands a store only their keyed digests
-(F-05). It never looks up or changes an account, never sends a message and never performs
-the action a token permits.
-
-```go
-package token
-
-type Purpose string // 1 to 48 lowercase letters, digits, '.', '-', '_', letter first
-
-type Older uint8
-
-const (
-	OlderUnset  Older = iota // refused
-	RevokeOlder              // each Issue leaves one live token per subject
-	KeepOlder                // tokens live beside each other
-)
-
-type Config struct {
-	Ring    *keyring.Ring // required
-	Audit   audit.Logger  // required
-	Purpose Purpose       // required
-	TTL     time.Duration // required, 1 minute to 30 days
-	Older   Older         // required
-	Prefix  string        // at most 32 of letters, digits, '_', '-'; "" is none
-}
-
-type Record struct {
-	Digest    keyring.Digest
-	Purpose   Purpose
-	Subject   string
-	Binding   []byte // application bytes bound to the token, at most 1 KiB
-	IssuedAt  time.Time
-	ExpiresAt time.Time
-	UsedAt    time.Time // zero while unused
-}
-
-type Store interface {
-	Insert(ctx context.Context, r Record, now time.Time) error
-	Replace(ctx context.Context, r Record, now time.Time) error
-	Consume(ctx context.Context, p Purpose, digests []keyring.Digest, now time.Time) (Record, error)
-	Invalidate(ctx context.Context, p Purpose, subject string, now time.Time) (int, error)
-}
-
-type Importer interface {
-	Import(ctx context.Context, r Record, digests []keyring.Digest, now time.Time) error
-}
-
-type Finder interface {
-	Find(ctx context.Context, p Purpose, digests []keyring.Digest, now time.Time) (Record, error)
-}
-
-type Manager struct{ /* one purpose */ }
-
-func New(cfg Config) (*Manager, error)
-
-func (m *Manager) Issue(ctx context.Context, st Store, req IssueRequest, now time.Time) (Issued, error)
-func (m *Manager) Consume(ctx context.Context, st Store, t keyring.Secret, now time.Time) (Grant, error)
-func (m *Manager) Check(ctx context.Context, f Finder, t keyring.Secret, now time.Time) (Grant, error)
-func (m *Manager) Invalidate(ctx context.Context, st Store, subject string, now time.Time) (int, error)
-// Import moves a secret the application still holds in plaintext into the store, once.
-func (m *Manager) Import(ctx context.Context, st Importer, req ImportRequest, now time.Time) error
-
-type Grant struct {
-	Subject  string
-	Binding  []byte
-	IssuedAt time.Time
-}
-
-var ErrInvalidToken = errors.New("token: invalid token")
-```
-
-`IssueRequest` carries a subject and a binding and `Issued` the plaintext, as a
-`keyring.Secret`, with its expiry. `ImportRequest` carries the secret, subject, binding and
-both instants: issued before expiry, expiry after now and at most 30 days after it.
-
-#### Behaviour
-
-1. **Required means required.** Every `Config` field but `Prefix` has no default; a zero
-   `Older` is refused, so whether a new link kills the last one is a written choice. A nil
-   or zero `Manager` refuses every call.
-2. **Refused before the store is called**, with a plain error: a zero `now` (every expired
-   token would pass as live, and a `used_at` of zero spends nothing), and in `Issue`,
-   `Import` and `Invalidate` a subject that is empty, over 255 bytes, not valid UTF-8 or
-   holding a NUL. An invalidation of nobody would report success and leave the links alive;
-   PostgreSQL text refuses what SQLite accepts, and one rule keeps a database movable. An
-   over-long binding is refused the same way.
-3. **The token** is `Prefix` followed by 32 random bytes in unpadded base64url. The digest
-   covers the whole string under `token.<Purpose>`, so a reset token is never a
-   verification token, even in one table. A keyed digest permits no precomputation; a
-   password KDF on a random value would only be a denial-of-service lever.
-4. **A presented token** is digested only if it is 22 to 256 printable ASCII bytes starting
-   with `Prefix`; anything else is `ErrInvalidToken` without a store call. The bound is
-   wider than what `Issue` mints so that imported secrets verify; 22 is the shortest
-   spelling of 128 bits.
-5. **`Issue`** calls `Replace` or `Insert` as `Older` says, then logs, and returns the
-   plaintext only if both succeed.
-6. **`Consume` and `Check`** compute one digest per ring key and require the returned record
-   to carry one of them, this purpose, a non-empty subject, a non-zero `IssuedAt` and an
-   unexpired `ExpiresAt` (`Check` also an unused record). A record that fails is a store
-   fault, never a pass. Unknown, used and expired are one answer, because the difference
-   tells a stranger that a link existed. **A secret with more than one live record is
-   refused the same way**: a faulty move can leave two, for two subjects, and picking one
-   would let the holder into an account that may not be theirs (a confused deputy, CWE-441).
-   A refused `Consume` spends them all, so none is granted later, when the others are gone;
-   in a caller's transaction that lasts only if the caller commits.
-7. **Events go through `audit.Record`**, which detaches the context. A grant whose event
-   cannot be recorded is not handed out: the error matches `audit.ErrNotRecorded` and no
-   sentinel of this package. On a store that commits on its own, a consumed token stays
-   spent, and so do the links `RevokeOlder` spent. A spend that rides the caller's
-   transaction rolls back with it: nothing was granted and nothing changed. A refusal stays
-   a refusal, matching `ErrInvalidToken` and also `audit.ErrNotRecorded`, so a broken sink
-   changes no answer. A transaction can still roll back after `token_consumed`: the event
-   says the token was accepted, not that the action committed.
-8. **`Import`** applies the presented-string rule, digests under every ring key and hands all
-   the digests to the store, which refuses if any is held, spent or not. A digest names its
-   key, so a second run after a rotation would otherwise revive a spent secret. It logs
-   nothing. **No ring key is removed while a moved secret's plaintext source can still be
-   read again.** **One secret is moved in for exactly one subject**, a duty of the caller:
-   the lock is per subject, so two moves of one secret at once, for two subjects and under
-   two active keys, do not see each other (measured on PostgreSQL 17.12, READ COMMITTED: two
-   live records). Neither is granted while both are live and the ring holds both keys; once
-   only one is left to see, it is. After an `Import` a subject can have two live tokens, also
-   under `RevokeOlder`, until the next `Issue`.
-9. **`Check` is for an action that grants nothing and may be repeated**: showing a form,
-   picking the password rule before the KDF, or setting a flag that may stay set (mail
-   scanners open links first). A sign-in, session, password, address or credential change
-   `Consume`s.
-10. **A `Check`-gated effect is conditional on the value compared.** `Check` takes no lock,
-    so the value in `Binding` can change between comparison and write, and `Invalidate`
-    comes too late (CWE-367). The action writes in one statement that names the compared
-    value, or reads, compares and writes in a transaction whose first statement locks the
-    account row. A write that finds no row because the value changed is a refused link; a
-    second opening with an unchanged value succeeds.
-
-#### Store methods
-
-Records are keyed by digest under a unique index. Times are kept to the microsecond; a
-token is live while `used_at` is zero and `expires_at > now`. A nil and an empty `Binding`
-are one value.
-
-| Method       | Guarantee                                                                                                                                                                                                          |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Insert`     | adds one record; `store.ErrDuplicate` on a held digest                                                                                                                                                             |
-| `Replace`    | afterwards `r` is the only unused record of (purpose, subject); a duplicate changes nothing                                                                                                                        |
-| `Consume`    | one winner among concurrent callers; marks every live match and returns the only one; missing, used, expired, another purpose and more than one match are `store.ErrNotFound`, and in the last case the marks stay |
-| `Invalidate` | every record unused when it runs is used afterwards; returns how many had not expired                                                                                                                              |
-| `Import`     | adds `r` only if none of the digests is held, used or not, else `store.ErrDuplicate`                                                                                                                               |
-| `Find`       | returns the only live match, else `store.ErrNotFound`, also for more than one; writes nothing                                                                                                                      |
-
-Every writing method is one transaction, or a savepoint inside the caller's, that **first
-writes one lock row for the record's subject** and holds it to the end:
-
-- without it two issues under READ COMMITTED leave two live tokens;
-- it is a row write, not an advisory lock or `SELECT ... FOR UPDATE`: at a stricter level a
-  transaction keeps its old snapshot after waiting, and a row write fails it instead;
-- `Consume`, which knows digests and not the subject, takes the lock by digest before it
-  touches the token row, or a reset that spends and then invalidates deadlocks against
-  `Replace`. A record that an `Import` commits between that lock and the update is spent
-  without the lock of its subject, and a transaction that then writes for the subject can
-  still deadlock (measured on PostgreSQL 17.12): the database ends one, an infrastructure
-  error that grants nothing, and the caller may repeat it;
-- it is per subject, not per purpose, so invalidating several purposes takes one lock. A
-  transaction that handles several subjects can still deadlock with another; the database
-  ends one and it is repeated.
-
-A database with one writer serialises these methods, and the lock statement is still first.
-On Redis each method is one script and the keys of a purpose share a hash tag. Used and
-expired records are garbage that the application sweeps.
-
-**Persisted:** the stored digest is a `keyring.Digest` under `token.<Purpose>`, so dropping
-its key voids the links in flight. The plaintext is never stored; changing `Prefix` voids
-links in flight unless a second `Manager` with the old prefix still verifies them. A release
-that stops writing this format cannot verify the links it issued: they are requested again.
-
-#### Invariants an application keeps
-
-1. **One `Manager` per purpose.** Two actions under one purpose let either link do the other.
-2. The subject is what the application invalidates by (the account, or an invitation's own
-   id), an opaque identifier and never an address.
-3. **Issuing, completing the action and changing what it guards all invalidate**, in the
-   same transaction. Otherwise a link mailed before a change still works after it.
-4. **Read the delivery address after `Issue` returns, in the same transaction, and compare
-   it again at the spend.** A store bound to the caller's transaction holds the subject lock
-   to commit, so an address change waits and invalidates the link, or has committed and is
-   read; a store that commits each method releases it inside `Issue`, and no order is safe
-   there. A mailed link carries the address in `Binding`, and the effect is conditional on
-   the value compared (behaviour rule 10).
-5. **Password reset order:** `Check` (garbage costs no KDF, and the subject decides the
-   rule); check the password against policy and hash it; then in one transaction lock the
-   account row, `Consume`, write, `Invalidate` the other reset tokens and revoke the sessions. A refused
-   password does not burn the link and the KDF never runs under a write lock. **Reset
-   requires a store with `Finder`**: without `Check` the minimum length and banned words are
-   unknown before the hash.
-6. With split stores, consume first: a crash leaves a dead link, the other order a reusable
-   one.
-7. A link carries its token in the URL fragment and a `POST` after a user action spends it,
-   so a mail scanner spends nothing and the token stays out of logs, history and `Referer`.
-8. A link is built from a configured origin, never from `Host` or forwarding headers: a
-   forged header would mail the owner a link that delivers their token to a stranger.
-9. A request for a link is answered alike, in alike time, whether or not the address has an
-   account: issue and send off the request path, because a difference in status, body or
-   latency lists the accounts.
-10. **Budget the sending, not the guessing**: an `attempt` budget per address in front of
-    `Issue`, so a refused request spends no earlier link.
-11. A queued message holding a token is a secret for as long as the token lives: a queue or
-    archive that keeps bodies longer keeps them without the token.
-12. A record is data about its subject. `Store` has no delete: `sqlstore.DeleteSubject`
-    removes a subject's tokens, and another store deletes its own rows. Personal data in
-    `Binding` is held as a keyed digest under an `app.` purpose.
-
-`Consume` rides the caller's transaction, unlike a flow `Take`: a rolled-back action leaves
-the link good. A deadlock with the application's own row locks is an infrastructure
-failure; repeat the request.
-
-**Audit events:** `token_issued` and `token_consumed` (purpose, subject), `token_refused`
-(purpose, reason `malformed` or `unknown`). `Check` logs only refusals; `Import` and
-`Invalidate` log nothing, because the change that caused an invalidation is the event and
-the application records it. No event carries a token, digest or binding.
-
-**Dependencies:** `keyring`, `audit`, `store` and the standard library.
-
-**Out:** sending and routing; a verifier for another digest format (plaintext secrets move
-in with `Import`, others expire); API keys and long-lived credentials (they need scopes and
-revocation records); short typed codes (`challenge` and `attempt`); a Redis store.
-
-**Residual:** whoever can write the token table can change a subject or binding. The store
-is trusted as the credential store is.
-
-**Proof.** `authtest/tokentest` races every writing method, checks isolation, exact expiry
-and field round-trips, and with a caller's transaction proves the lock is held to its end.
-Broken stores must fail it (a select-then-update `Consume`, a writer without the subject
-lock, a purpose- or subject-blind method, one that picks one of two live records of a secret
-and others). PostgreSQL tests cover deadlock, strict isolation and two moves of one secret at
-once, package tests the refusals and audit failures, examples the application's
-order, and a fuzz target the presented string.
-
-Built today: the package and `tokentest`. The PostgreSQL tests and `DeleteSubject` arrive with
-`sqlstore`, the tests of the application's order with the complete example.
+Designed; not yet built. Its contract is published with the package.
 
 ### 6.7 `attempt`: budgets for failed attempts
 
-Designed; not yet built. Its contract is published with the package.
+`attempt` counts attempts in fixed windows under keys that name nobody, and holds the hit order of
+password sign-in in one type. It never compares a credential, never sends mail and never keeps a
+production count in process memory.
+
+```go
+type Count struct{ N int; ResetAt time.Time } // zero: no window open
+func (c Count) Exceeds(limit int) bool       // above: gates after a Hit
+func (c Count) Reached(limit int) bool       // at or above: gates after a Peek
+
+type Counter interface {
+	// Hit opens a window closing at now+window with count one when none is open at now, else adds
+	// one and keeps the close. One atomic step per key; returns the count including this hit.
+	Hit(ctx context.Context, key string, window time.Duration, now time.Time) (Count, error)
+	Reset(ctx context.Context, key string) error // unknown key is not an error
+}
+type Peeker interface {
+	Peek(ctx context.Context, key string, now time.Time) (Count, error) // zero when none open
+}
+type PeekingCounter interface{ Counter; Peeker }
+type Sweeper interface { // deletes at most limit windows closed at or before before
+	Sweep(ctx context.Context, before time.Time, limit int) (int, error)
+}
+type Marks interface { // durable; no window, sweep or eviction removes a mark
+	Mark(ctx context.Context, key string, now time.Time) error // idempotent
+	Marked(ctx context.Context, keys []string) (bool, error)   // any of keys
+	Unmark(ctx context.Context, keys []string) error
+}
+
+type Limit struct{ Max int; Window time.Duration } // Max 1 to 1,000,000; Window 1s to 31 days
+type Config struct {                               // every field required
+	Ring  *keyring.Ring
+	Audit audit.Logger
+	Name  string // [a-z0-9._-], at most 48, one per budget
+	Limit Limit
+}
+func New(cfg Config) (*Limiter, error)
+func (l *Limiter) Key(parts ...string) (Key, error) // Key is opaque; zero or foreign is refused
+func (l *Limiter) Hit(ctx context.Context, c Counter, k Key, now time.Time) (Count, error)
+func (l *Limiter) Peek(ctx context.Context, p Peeker, k Key, now time.Time) (Count, error)
+func (l *Limiter) Reset(ctx context.Context, c Counter, k Key) error
+var ErrExceeded = errors.New("attempt: budget exceeded")
+
+const NoStop = -1
+type Thresholds struct {
+	Friction int           // at least 1
+	Ceiling  int           // above Friction, at most 100
+	Stop     int           // above Ceiling, at most 1,000,000, or NoStop
+	Window   time.Duration // 1 hour to 90 days
+}
+type PasswordConfig struct { // every field required
+	Ring *keyring.Ring; Audit audit.Logger
+	Name         string     // as Config.Name, at most 40
+	Pair         Limit      // identifier and narrow network
+	Identifier   Thresholds // identifier alone
+	SourceNarrow Limit      // IPv4 address or IPv6 /64, failures only
+	SourceWide   Limit      // IPv6 /48, failures only
+}
+type Networks struct{ Narrow, Wide netip.Prefix } // Wide invalid for IPv4
+func Network(a netip.Addr) Networks              // unmaps and drops the zone
+func (n Networks) Strings() (narrow, wide string) // an invalid prefix is ""
+
+type Decision uint8 // zero refuses: DecisionUnset, Proceed, Friction, Ceiling, Closed, Blocked
+type Gate struct{ Decision Decision; RetryAt time.Time } // RetryAt only when Blocked
+
+func NewPasswordGuard(cfg PasswordConfig) (*PasswordGuard, error)
+func (g *PasswordGuard) Begin(ctx context.Context, c PeekingCounter, m Marks, identifier string, client netip.Addr, now time.Time) (Gate, error)
+func (g *PasswordGuard) ChargeSources(ctx context.Context, c Counter, client netip.Addr, d Decision, matched bool, now time.Time) error
+func (g *PasswordGuard) Succeeded(ctx context.Context, c Counter, identifier string, client netip.Addr) error
+func (g *PasswordGuard) Lift(ctx context.Context, c Counter, m Marks, identifier string, client netip.Addr) error
+```
+
+A nil or zero `Limiter` or guard, a zero or foreign key, an empty identifier, an invalid client (in
+`Begin`, `ChargeSources`, `Succeeded`), a zero gate and `DecisionUnset` all refuse; in `Lift` an
+invalid client resets no pair. The guard takes the address and buckets it itself, so a caller cannot
+leave out the /48 and give an attacker a budget per /64. A `Hit` answered with fewer than one hit or
+a close at or before `now`, a `Peek` with a non-zero count breaking either, and any store error are
+infrastructure failures: password sign-in is then unavailable, never unthrottled. The upper bounds
+keep a typing error from turning a budget off. `ChargeSources` refuses `DecisionUnset`, `Blocked`,
+a match at `Proceed`, `Friction` or `Closed`; it records `PasswordRefused` and never returns
+`ErrExceeded`. `Succeeded` records `PasswordSucceeded` and resets the pair and identifier counts, not
+a mark or a source. `Lift` records `StepUpLifted`, removes the mark and resets the
+identifier and pair counts, each under every ring key and in that order: a failure part way returns
+the error and the call is safe to repeat. `Begin` answers a decision, not an error, and on any error
+the gate is zero.
+
+#### `Begin`
+
+1. Refuse an empty identifier or invalid address; bucket with `Network`.
+2. `Peek` the narrow network, and the wide one for IPv6. Either reached: `Blocked` with the latest
+   close, nothing spent.
+3. `Hit` the pair. Above `Pair.Max`: `Blocked`, and the identifier is not hit, so one source adds at
+   most `Pair.Max` per pair window to an account.
+4. Ask `Marks` whether the identifier is marked, under every ring key.
+5. `Hit` the identifier; `n` is the count.
+6. `Closed` if `Stop` is set and `n > Stop`; else `Ceiling` if marked or `n > Ceiling`; else
+   `Friction` if `n > Friction`; else `Proceed`.
+7. If marked or `n > Ceiling`, `Mark` under the active key (recording `StepUpMarked` when new). A
+   failure is an error: no decision without the mark.
+
+Sources are peeked so a successful sign-in does not charge a shared network; pair and identifier are
+hit so parallel requests cannot pass them. The store holds the same rows for an identifier that names
+an account and one that names nobody, so no answer says which it was; this is why the mark is kept by
+identifier and not as a column on the account.
+
+#### Password sign-in: the order an application keeps
+
+No flow is composed, so these rules are the contract of the primitives involved; each belongs in an
+application test.
+
+1. Normalise the identifier with the account lookup's function, so two spellings share a budget.
+2. Resolve the client address (`httpmw.ClientAddr.Addr`); failure is a server error.
+3. `Begin`, on stores no transaction of the request can roll back. A request limiter in front bounds
+   a burst.
+4. `Blocked`: answer "too many attempts" with `RetryAt`, without looking the account up.
+5. Look the account up. For an account and for none alike, read the session fingerprint, then in one
+   read the password digest, version and invalidation. The fingerprint first, so a change during the
+   sign-in refuses the mint; one read, so an old string is never paired with a new version. An unknown
+   identifier is read under a fixed subject id no account holds, which the credential reader answers
+   with every kind answered and a constant non-zero epoch: a zero epoch is unanswered, so unknown
+   identifiers alone would get a server error (CWE-204). The same store calls on both paths keep
+   timing and faults from saying which accounts exist.
+6. Compare: `Verify` with a digest, `Equalise` with none and at `Closed`. An infrastructure error is a
+   server error. An invalidated password is from here on a mismatch in answer, counts and queue row.
+7. `Proceed` or `Friction`, no match: `ChargeSources(matched=false)`, "wrong identifier or password".
+8. `Proceed` or `Friction`, match: account checks, `Succeeded`, the rehash write (which fails closed),
+   second factor, mint. A refused account gets its refusal with no `Succeeded` and no rewrite. The
+   checks come only after a match, so a refusal tells a stranger nothing.
+9. `Ceiling` or `Closed`: the same work and one answer (status, body, headers, cookies) for every
+   input. `ChargeSources`; set a random value in a `__Host-` cookie; write one queue row with its
+   SHA-256, the subject (the fixed one if none), the fingerprint, the password version, the compare
+   instant and a "send" flag set only for a match. Nothing else is written: a write made only for a
+   right password is visible to a stopwatch.
+10. A worker, off the answer path, drops unflagged rows; for the rest it applies the account checks,
+    spends the step-up mail budget, then issues a `token` of its own purpose (at most 10 minutes,
+    `RevokeOlder`, bound to the row's digest, fingerprint, version and compare instant) and mails it
+    in a link fragment. The budget is spent first, so a refused send voids no earlier token.
+11. Redemption is a `POST` behind the strict origin guard: `Check`; compare the binding's digest with
+    the cookie's SHA-256 in constant time and refuse a mismatch like a bad token without spending it;
+    `Consume`; re-read the password row (the binding's version, not invalidated) and the account
+    checks, else refuse and lift nothing; `Lift` for every identifier; second factor and mint with the
+    binding's fingerprint and version, the compare instant being when the password was proved
+    (`AuthTime` when no later proof is made). The click time would let a delayed link look fresh.
+12. A completed password reset calls `Lift` for every identifier. Passkey sign-in and recovery are
+    never closed by a password budget.
+
+The mailed secret is a 256-bit token and not a short code: a short code needs a guess budget that a
+stranger can spend to lock the owner out. The cookie binds it to the browser that typed the password,
+so a password holder cannot have the owner's click lift the step-up for them. It is never a recovery
+code, factor or session method; NIST SP 800-63B-4 does not accept email as an out-of-band
+authenticator, so it is a brake and nothing more.
+
+#### Other budgets
+
+- A step-up inside a session (before a credential change): a `Limiter` keyed on the subject, hit
+  before the password is compared and before a possession factor is verified where one is asked for.
+  Never `PasswordGuard`, so a stolen session cannot shut the owner's sign-in.
+- Mail: one `Limiter` per kind, keyed on the recipient and hit before sending, and one on the source;
+  over budget sends nothing and answers like a send. The step-up mail has its own budget, spent only
+  after a right password.
+- Requests: a `Limiter` keyed on the network and `httpmw.CleanPath`.
+- Second factors keep their budget in the `challenge` row, since a success there refunds an attempt
+  and a `Counter` has no decrement.
+
+#### Atomic store methods and formats
+
+- `Hit`: one upsert (one script on Redis); N concurrent hits count N.
+- `Reset`, `Unmark`: one statement. `Mark`: idempotent insert.
+- `Peek`, `Marked`: read committed values only.
+- `Sweep`: never deletes an open window; the delete repeats the close condition, or under PostgreSQL
+  read committed a window reopened by a concurrent `Hit` is deleted and a budget refilled. Redis
+  needs no `Sweep`: a TTL collects.
+
+Tables are `goauth_attempts(k, n, reset_at)` and `goauth_attempt_marks(k, marked_at)`, keys compared
+as bytes, at most 256. A replica is not a store of this package. A Redis holding counters must not
+evict under memory pressure; `Marks` on Redis also needs persistence and is not in the Redis module.
+`Hit` and `Mark` are durable before they return and never part of a transaction the attempt can roll
+back.
+
+A key is `v1.` and the unpadded base64url of the `keyring.Digest`, under the budget's purpose, of
+`keyring.Frame(parts...)`. A `Limiter` uses `attempt.limit.<name>`; the guard uses
+`attempt.guard.<name>.pair`, `.ident`, `.narrow`, `.wide`, and a mark is stored under the `.ident`
+key, so a limiter cannot reach the guard's rows. A promoted ring key resets every counter once and
+doubles each budget while it rolls out; a mark is read under every key and rewritten under the active
+one at the next attempt. Rows name no identifier or address while the ring stays secret. An
+application sweeps with `before` at `now` less its clock skew, since `Hit` makes a row per key before
+anything is validated. A mark costs an attacker more than `Ceiling` attempts and stays until `Lift`;
+deleting old marks lifts those step-ups.
+
+#### Invariants
+
+1. A guessable secret is gated by `Hit` before the compare, never `Peek`, which parallel requests all
+   pass.
+2. A window opens at its first hit and never slides, so a refusal's end is known and more hits cannot
+   extend it.
+3. Only a key naming the account that just succeeded is reset; a source never, or an attacker's own
+   account would refill the budget spent on others.
+4. A `Blocked` or `Closed` attempt is never compared with the stored password.
+5. A mark is written before the decision that needs it; only `Lift` removes one. A `Lift` beside a
+   `Begin` can be undone at the cost of one more step-up; removing a ring key orphans its marks.
+6. A counter or mark error refuses the request.
+7. Hits and marks are committed before the compare and never rolled back with the request, which
+   would allow unlimited guessing (CWE-307).
+
+#### Audit, dependencies, residuals
+
+`AttemptsExceeded` is emitted by a `Limiter` on every `ErrExceeded` (budget name only, never the key;
+the sentinel still matches when the event fails) and by the guard on `Blocked` (`pair` or `source`),
+`Ceiling` and `Closed` (`identifier`). `PasswordRefused` (an invalidated password is not matched;
+`Matched` at the ceiling says someone holds the password), `PasswordSucceeded`, `StepUpMarked` and
+`StepUpLifted` as above. Depends on the standard library, `keyring` and `audit`.
+
+Deliberately out: refunds, decrements and sliding windows; an in-memory production counter (a count
+per process multiplies the budget by the instances and forgets it on restart); CAPTCHA, delay and
+notification (the application's answer to `Friction`; one that only asks after comparing has added
+notice, not a gate).
+
+Residuals: a fixed window admits up to twice its limit across a boundary. `Stop` bounds guesses, not
+work: the request limiter and source budgets bound work. An attacker at or under `Ceiling` per window
+is never marked and can continue indefinitely; NIST SP 800-63B-4 3.2.2's 100 consecutive failures
+are not counted across windows. With `Stop` an attacker who keeps the count high denies the owner the
+step-up mail until the window closes; with `NoStop` comparisons are unbounded and safety rests on the
+uniform answer. Source budgets are peeked, so a burst from one source passes until the first failure
+is charged. An attacker sharing the victim's network can exhaust the pair for one window. The step-up
+link works only in the browser that attempted (an owner whose mail opens elsewhere copies the link or
+resets the password); a password holder can void the owner's pending link as
+often as the mail budget allows, and anyone who knows an address can spend its reset budget. An
+account with two identifiers has two budgets and marks. A password-less or unknown identifier reads
+fewer rows. Clock skew between instances shortens windows.
+
+Proof: the `attempttest` suite runs `Counter`, `Peeker`, `Sweeper` and `Marks`, including N
+connections counting exactly 1 to N and durability visible on a second connection. Mutant stores (a
+read-modify-write `Hit` forced by a barrier, a sliding window, early reopen, a spending `Peek`, a
+prefix `Reset`, a `Sweep` of open windows or marks, case-folded keys, first-key-only `Marked`) must
+fail it, and the SQL reference store runs a two-connection sweep test on PostgreSQL. Package tests
+are named for the attack; key framing has a fuzz target. The runnable example carries the sign-in
+order tests (same answer for unknown, invalidated and wrong; equal writes past the ceiling; rolled
+back requests keep hits; refused accounts not rewritten; redemption binding).
 
 ### 6.8 `httpx`: outbound clients
 
@@ -1276,11 +1274,851 @@ Designed; not yet built. Its contract is published with the package.
 
 ### 6.9 `jwtx`: typed JSON Web Tokens
 
-Designed; not yet built. Its contract is published with the package.
+`jwtx` mints and verifies JSON Web Tokens, one typed issuer and verifier per
+token family, with the algorithm bound to the key, every claim required and a
+required maximum lifetime (RFC 8725). It never reads an unverified token, never
+fetches a key, never encrypts and never decides whether a session is live.
+
+#### Shape
+
+```go
+type Algorithm uint8 // HS256, ES256, EdDSA, RS256; zero is refused, "none" does not exist
+
+type Key struct {
+	ID        string
+	Algorithm Algorithm        // not HS256
+	State     keyring.State
+	Signer    crypto.Signer    // required when active
+	Public    crypto.PublicKey
+}
+
+func NewKeySet(keys ...Key) (*KeySet, error) // immutable, at most one signing key
+func RingKeys(ring *keyring.Ring, family string) (*KeySet, error) // HS256 under a ring subkey
+
+type Config struct {
+	Family   string        // header typ is "<family>+jwt": 1 to 32 of a-z, 0-9, '.', '-'
+	Issuer   string        // always written and compared
+	Audience string        // always written and required
+	Lifetime time.Duration // whole seconds, 1s to 24h
+	Keys     *KeySet
+	Leeway   time.Duration // 0 to 60s
+}
+
+type Claims[T any] struct {
+	Subject, ID, SessionID                   string // sub, jti, sid
+	IssuedAt, ExpiresAt, NotBefore, AuthTime time.Time
+	Methods                                  []amr.Method
+	Custom                                   T // flattened into the payload
+}
+
+func NewIssuer[T any](cfg Config) (*Issuer[T], error)
+func (i *Issuer[T]) Issue(c Claims[T], now time.Time) (keyring.Secret, Claims[T], error)
+func NewVerifier[T any](cfg Config) (*Verifier[T], error)
+func (v *Verifier[T]) Verify(token keyring.Secret, now time.Time) (Claims[T], error)
+func (v *Verifier[T]) MaxLifetime() time.Duration
+
+var ErrInvalidToken = errors.New("jwtx: invalid token") // every refusal alike
+```
+
+Constructors refuse a missing field or bound, a `RingKeys` set of another
+family, a `T` that is not a struct or names a reserved claim in any letter case
+(`iss aud sub jti sid iat exp nbf auth_time amr gav`), a `json` tag
+anywhere in `T` that versions of Go could read differently (a name is ASCII
+letters, digits, `_`, `-` and `.`, or none; the options are `omitempty`,
+`omitzero` and `string`; so `embed`, with which Go 1.27 writes the members of a
+field into the payload and Go 1.26 does not, is refused), and key sets that are
+empty, repeat an id, hold two active keys or a wrong key type, RSA under 2048 bits
+or with a modulus or exponent `crypto/rsa` verifies nothing under, a non-P-256 or
+off-curve ECDSA key, an Ed25519 key that is short or of small order (anyone can sign under
+one, and zeroed bytes are one) or a mismatched signer, and a nil or zero issuer or
+verifier errors. An Ed25519 key that is no point of the curve is accepted, and
+nothing verifies under it. `Issue` mints an empty `ID`, sets `IssuedAt`, defaults
+`ExpiresAt` to `now + Lifetime` and refuses an empty subject, a reserved name in
+`T`'s output, an expiry outside `(now, now + Lifetime]` or equal to `iat` after
+truncation, a `T` that does not decode again, a signer's answer that has not the
+form of a signature, and a token over 8192 bytes. The claims it returns are the
+ones `Verify` reads. A panic while decoding `T` is a refusal.
+
+#### Verification order
+
+1. At most 8192 bytes, three non-empty segments, only base64url bytes checked
+   before decoding (Go's decoder skips CR and LF), strict unpadded decoding.
+2. The header holds exactly `alg`, `kid`, `typ`; `crit`, `jwk`, `jku`, `x5u` or
+   anything else refuses.
+3. `kid` names a key; `alg` equals that key's; `typ` is the family's. No key is
+   chosen by `alg`.
+4. The signature verifies.
+5. Claims by exact name: `iss` equal; `aud` a string and equal; `sub`, `jti`
+   non-empty; `gav` 1; `iat`, `exp` present; `exp > iat`;
+   `exp - iat <= Lifetime`; `iat <= now + Leeway`; `now < exp + Leeway`;
+   `nbf <= now + Leeway`.
+6. Decode into `Claims[T]`; `T`'s own fields follow `encoding/json`, which
+   ignores case, and only this package's issuer signs them.
+
+`Leeway` covers clock difference between hosts: set it at least that large; it
+extends every token's life by the same amount. A session token's claims do not
+stand for the session: ask `VerifyFamily`.
+
+#### Persisted format, dependencies, events
+
+Compact JWS. Header `alg`, `kid`, `typ`; `gav` = 1 is the format version;
+`aud` a string; times in whole seconds; ECDSA signatures are 64-byte `R || S`. A signature can
+have variants, so token bytes are not an identifier: use `jti`. A retired key
+stays verify-only for the longest lifetime (a rollback to a set without the new
+`kid` refuses the new tokens); a `gav` change is accepted beside
+the old one for one lifetime. No stores, no audit events (its callers emit).
+Dependencies: standard library, `keyring`, `amr`; `Issue` signs through
+`crypto.Signer`, so a key may live in a key management service.
+
+#### Out
+
+JWE, JWKS fetching or publishing and embedded keys (issuer and verifiers share
+configuration); a revocation list (the session record's job); further
+algorithms; other issuers' tokens (`oidcrp` verifies ID tokens).
+
+#### How it is proven
+
+Each refusal above is a named attack test (`none`, key confusion, cross-family
+use, audience and issuer, missing claims, encoding variants, extra headers,
+boundary instants, weak and mismatched keys), the published examples of RFC 7515
+and RFC 8037 are known answers, the standard library checks issued signatures
+on its own, and `Verify` is fuzzed over arbitrary bytes, signed and unsigned. An
+interoperability test with another JOSE library comes with the SQL test module.
 
 ### 6.10 `session`: the server-side session record
 
-Designed; not yet built. Its contract is published with the package.
+`session` keeps one server-side record per sign-in, which is the source of truth
+for whether that sign-in still holds: it mints, verifies, rotates,
+re-authenticates, restamps, revokes, lists and erases sessions. It never creates
+or looks up a user, never verifies a credential, never writes a cookie and never
+treats a session's attributes as authorization.
+
+A **family** is one sign-in on one browser or client. The family row owns all
+mutable state and its id, which survives rotation, is the `sid` of an access
+token. **Token rows** are its children and hold a keyed digest of each token. An
+application with one long-lived cookie implements `Store` and never implements
+rotation.
+
+#### Shape
+
+```go
+// Store is the core. Every method is atomic and linearizable against the writer.
+type Store interface {
+	Create(ctx context.Context, r Record, t TokenRow, now time.Time) error
+	Activate(ctx context.Context, a Activation, now time.Time) (bool, error)
+	Get(ctx context.Context, family string) (Record, error)
+	Lookup(ctx context.Context, digests []keyring.Digest) (Record, TokenRow, error)
+	Rekey(ctx context.Context, k Rekey, now time.Time) (bool, error)
+	Revoke(ctx context.Context, subject, family string, now time.Time) (bool, error)
+	RevokeSubject(ctx context.Context, subject, except string, now time.Time) (int, error)
+}
+
+// Capabilities, each demanded in the signature that needs it.
+type Rotator interface {
+	Rotate(ctx context.Context, r Rotation, now time.Time) (RotateResult, error)
+	EraseSuccessors(ctx context.Context, rotatedBefore time.Time) (int, error)
+}
+type RotatingStore interface {
+	Store
+	Rotator
+}
+type Toucher interface {
+	Touch(ctx context.Context, family string, seen time.Time) error
+}
+type Lister interface {
+	List(ctx context.Context, subject string, now time.Time) ([]Record, error)
+}
+type Purger interface {
+	Purge(ctx context.Context, subject string, now time.Time) error
+}
+type AttrsWriter interface {
+	SetAttrs(ctx context.Context, family string, rev uint64, sealed keyring.Sealed, version uint16, now time.Time) (bool, error)
+}
+
+// What the application answers.
+type CredentialReader interface {
+	CredentialState(ctx context.Context, subject string) (amr.CredentialState, error)
+}
+type Admitter interface {
+	Admit(ctx context.Context, r AdmitRequest) (Admission, error)
+}
+type Admission struct {
+	Verdict           Verdict         // zero refuses
+	Code              string          // the application's refusal code
+	Require           amr.Requirement // raises the floor; zero keeps it
+	FederatedStandsIn bool            // named waiver of a held factor
+}
+
+type Config struct { // every field required
+	Ring       *keyring.Ring
+	Audit      audit.Logger
+	Policy     amr.Policy
+	Lifetime   time.Duration // absolute: 1 minute to 366 days
+	Idle       time.Duration // 1 minute to Lifetime
+	Deadline   time.Duration // 100ms to 30s, for one mint, refresh, re-authentication or restamp
+	TouchEvery time.Duration // above 0 and at most Idle/2, or NoTouch
+	Revocation Revocation    // LiveSessions(lag 0..60s) or Stateless(1s..15m)
+	Rotation   RotationPolicy // NoRotation() or Rotating(grace, skew, maxRotations):
+	// grace NoGrace or 1s to 10s, skew 0 to 5s, 1 to 1000000 rotations
+	Reads      ReadConsistency // ReadYourWrites
+}
+
+func New(cfg Config) (*Manager, error)
+
+func (m *Manager) Fingerprint(ctx context.Context, cr CredentialReader, subject string) (amr.Fingerprint, error)
+func (m *Manager) Mint(ctx context.Context, st Store, cr CredentialReader, ad Admitter, req MintRequest, now time.Time) (Issued, error)
+func (m *Manager) Verify(ctx context.Context, st Store, cr CredentialReader, token keyring.Secret, now time.Time) (Session, error)
+func (m *Manager) VerifyFamily(ctx context.Context, st Store, cr CredentialReader, family, subject string, now time.Time) (Session, error)
+func (m *Manager) Refresh(ctx context.Context, st RotatingStore, cr CredentialReader, ad Admitter, token keyring.Secret, now time.Time) (Issued, error)
+func (m *Manager) Reauthenticate(ctx context.Context, st Store, cr CredentialReader, ad Admitter, req ReauthRequest, now time.Time) (Issued, error)
+func (m *Manager) Restamp(ctx context.Context, st Store, cr CredentialReader, ad Admitter, req RestampRequest, now time.Time) (Issued, error)
+func (m *Manager) ConfirmTicket(ctx context.Context, st Store, cr CredentialReader, req RestampRequest, now time.Time) (keyring.Sealed, error)
+const ConfirmWindow = 15 * time.Minute // how long a ticket is accepted
+func (m *Manager) End(ctx context.Context, st Store, token keyring.Secret, now time.Time) error
+func (m *Manager) Revoke(ctx context.Context, st Store, subject, family string, now time.Time) error
+func (m *Manager) RevokeSubject(ctx context.Context, st Store, subject, except string, now time.Time) (int, error)
+func (m *Manager) SetAttrs(ctx context.Context, w AttrsWriter, s Session, a Attrs, now time.Time) error
+func (m *Manager) List(ctx context.Context, l Lister, subject string, now time.Time) ([]Info, error)
+func (m *Manager) Purge(ctx context.Context, p Purger, subject string, now time.Time) error
+func (m *Manager) Sweep(ctx context.Context, r Rotator, now time.Time) (int, error)
+func (m *Manager) Digest(token keyring.Secret) (keyring.Digest, error) // for adopting tokens
+func (m *Manager) Revocation() Revocation
+
+type MintRequest struct {
+	Subject  string          // 1 to 255 bytes, opaque
+	Methods  []amr.Method
+	Proofs   []amr.Proof     // the exact credentials proved
+	Since    amr.Fingerprint // read before any credential of the subject
+	AuthTime time.Time
+	Phase    Phase           // SignIn, SecondFactor or Recovery
+	Fresh    bool
+	Replaces string          // a family of the same subject to end
+	Attrs    Attrs
+}
+type ReauthRequest struct {
+	Family, Subject string
+	Methods         []amr.Method // the whole set afterwards; with Ticket, only what this request proved
+	Proofs          []amr.Proof  // the same
+	Since           amr.Fingerprint // empty with Ticket
+	AuthTime        time.Time       // zero with Ticket
+	Token           keyring.Secret  // with Ticket, only for the confirming request of a first passkey
+	Ticket          keyring.Sealed  // from ConfirmTicket
+}
+type RestampRequest struct {
+	Family, Subject string
+	Before          amr.CredentialState // read before the first credential write of the unit
+	Added           []amr.Proof         // every credential that write added; an empty value is refused
+}
+
+var (
+	ErrInvalidSession = errors.New("session: invalid session") // refused verify and refresh
+	ErrRefused        = errors.New("session: refused")         // RefusedError carries code and reason
+	ErrRetry          = errors.New("session: retry")           // keep the credential, try again
+	ErrConflict       = errors.New("session: conflict")        // SetAttrs lost a compare-and-set
+	ErrPurged         = errors.New("session: subject purged")  // from Store.Create
+)
+```
+
+Nothing has a default. `New` refuses a nil ring or logger, a policy with no
+factors, a bound outside its range and a zero mode. A nil or zero `Manager`
+errors on every method. A zero `Phase`, `Verdict` or `RotateOutcome` refuses; a
+stored zero `State` or `TokenState` is a store fault. A request lacking a required field is a programming error with no store call (`Since` is empty, and
+required to be, only with a `Ticket`); an empty `Added` is refused (`credential_changed`), also with no store call. `Verify` demands `Toucher` on every call unless
+`NoTouch`; `Refresh` and `Sweep` error under `NoRotation`. `Admit` and reader
+errors are infrastructure failures, never a refusal, a pass or "holds nothing";
+the reader reads the writer. A mint for a purged subject is refused. `Attrs` prints, logs
+and marshals its version and length, never its data.
+
+#### Records, rotation and policy values
+
+The stored records are persisted formats and the policy values are security settings, so both are declared
+here in full.
+
+```go
+// State of a family.
+type State uint8
+
+const (
+	StateUnset   State = iota // never valid; a stored one is a store fault
+	StatePending              // written, not yet activated: invalid, unlisted, swept by revokes
+	StateActive
+	StateRevoked
+)
+
+// TokenState of one token row.
+type TokenState uint8
+
+const (
+	TokenUnset   TokenState = iota // never valid; a stored one is a store fault
+	TokenCurrent                   // the head token of a family
+	TokenPending                   // written by a mint or a rotation that has not finished
+	TokenRotated                   // presented again it replays or ends the family
+)
+
+// Record is one family: all mutable state of one sign-in.
+type Record struct {
+	Family       string
+	Subject      string
+	State        State
+	Generation   uint64 // of the head token, from 1
+	Methods      []amr.Method
+	Proofs       []amr.Proof
+	Fingerprint  amr.Fingerprint
+	// FederatedStandIn records that the family was minted under the federated
+	// waiver. Create writes it; no other method changes it.
+	FederatedStandIn bool
+	AuthTime     time.Time
+	CreatedAt    time.Time
+	ActivateBy   time.Time // CreatedAt + Config.Deadline; a pending family cannot be activated at or after it
+	LastSeenAt   time.Time
+	ExpiresAt    time.Time // absolute; never extended
+	RevokedAt    time.Time
+	Attrs        keyring.Sealed // zeroed by revoke and purge
+	AttrsVersion uint16
+	AttrsRev     uint64
+}
+
+// TokenRow is one token of a family, stored as a digest.
+type TokenRow struct {
+	Digest     keyring.Digest
+	Family     string
+	Generation uint64
+	State      TokenState
+	CreatedAt  time.Time
+	RotatedAt  time.Time
+	Successor  keyring.Sealed // the sealed next token; read only inside the grace window
+}
+
+// Activation commits a pending mint or a pending rotation, named by its token digest.
+type Activation struct {
+	Family      string
+	Digest      keyring.Digest  // the pending token
+	Fingerprint amr.Fingerprint // non-empty on a rotation: restamp the family
+}
+
+// Rekey replaces the head token of a live family after a proof or a restamp.
+type Rekey struct {
+	Family           string
+	Subject          string
+	Generation       uint64   // applies only while this is the head
+	Next             TokenRow // TokenCurrent, Generation + 1
+	Methods          []amr.Method
+	Proofs           []amr.Proof
+	Fingerprint      amr.Fingerprint
+	AuthTime         time.Time
+	DropRotatedSince time.Time // rotated rows with RotatedAt at or after it are deleted
+}
+
+// RotateOutcome of a Rotate; the zero value refuses.
+type RotateOutcome uint8
+
+const (
+	RotateUnknown       RotateOutcome = iota // no such token in the family: refuse, no side effect
+	RotateRotated                            // successor written pending; the presented token is still current
+	RotateReplayed                           // inside the window: return the same successor
+	RotateReuseDetected                      // the store has revoked the family in this step
+	RotateRetry                              // another rotation of this token is in flight
+	RotateRefused                            // family revoked, pending or expired, or the token never left the process
+)
+
+// Rotation asks to rotate the token Presented.
+type Rotation struct {
+	Family     string
+	Presented  keyring.Digest
+	Next       TokenRow       // TokenPending, Generation = presented + 1
+	Successor  keyring.Sealed // nil when there is no grace
+	Grace      time.Duration  // 0: a rotated token is always reuse
+	Skew       time.Duration  // clock difference tolerated between instances, at both ends of the window
+	PendingFor time.Duration  // Config.Deadline: a younger pending successor answers RotateRetry
+}
+
+// RotateResult: every field but Outcome is set on a replay only.
+type RotateResult struct {
+	Outcome         RotateOutcome
+	Successor       keyring.Sealed // from the presented row
+	SuccessorDigest keyring.Digest // the digest of the head token
+	Generation      uint64         // of the head token
+}
+
+// Phase says which mint is asking; the zero value is refused.
+type Phase uint8
+
+const (
+	PhaseUnset Phase = iota
+	PhaseSignIn
+	PhaseSecondFactor
+	PhaseRefresh
+	PhaseRecovery
+	PhaseReauthentication
+)
+
+// AdmitRequest is what the account check sees.
+type AdmitRequest struct {
+	Subject string
+	Methods []amr.Method
+	State   amr.CredentialState
+	Phase   Phase
+	Fresh   bool // this sign-in provisioned or linked the account
+	Proofs  []amr.Proof // the set being minted, refreshed or re-authenticated
+	// FederatedStandIn is the family's record at PhaseRefresh and
+	// PhaseReauthentication, and false at a sign-in phase.
+	FederatedStandIn bool
+}
+
+// Verdict of an admission; the zero value refuses.
+type Verdict uint8
+
+const (
+	VerdictRefuse Verdict = iota
+	VerdictAdmit
+)
+
+// Attrs is application context sealed on the family row; never authorization.
+type Attrs struct {
+	Version uint16 // the application's schema version
+	Data    []byte // at most 4096 bytes
+	Rev     uint64 // read it back to SetAttrs
+}
+
+// AdmitAll declares, by name, that the application has no account state that refuses a session.
+func AdmitAll() Admitter
+
+// Revocation is how soon an ended session stops working; the zero value is refused.
+type Revocation struct{ /* unexported */ }
+
+// RevocationMode names the two modes.
+type RevocationMode uint8
+
+const (
+	RevocationUnset RevocationMode = iota
+	RevocationLive
+	RevocationStateless
+)
+
+// LiveSessions reads the family on every request. lag (0 to 60s) is the longest
+// a store handed to Verify may answer from a cache of its own.
+func LiveSessions(lag time.Duration) Revocation
+
+// Stateless trusts an access token until it expires, at most maxAccess (1s to 15m).
+func Stateless(maxAccess time.Duration) Revocation
+
+// Mode returns the mode.
+func (r Revocation) Mode() RevocationMode
+
+// Bound is the lag or the longest access token.
+func (r Revocation) Bound() time.Duration
+
+// RotationPolicy says whether refresh exists; the zero value is refused.
+type RotationPolicy struct{ /* unexported */ }
+
+// NoRotation declares one long-lived token per sign-in.
+func NoRotation() RotationPolicy
+
+// NoGrace declares that a rotated token is reuse from the first instant.
+const NoGrace time.Duration = -1
+
+// Rotating sets the grace window (NoGrace, or 1s to 10s), the clock skew
+// tolerated between instances (0 to 5s) and the most rotations one family may
+// make (1 to 1000000); the refresh after the last one ends the family.
+func Rotating(grace, skew time.Duration, maxRotations int) RotationPolicy
+
+// NoTouch declares that a request never writes: idle time runs from creation
+// or from the last completed rotation.
+const NoTouch time.Duration = -1
+
+// ReadConsistency is the application's statement about its stores and credential reader.
+type ReadConsistency uint8
+
+const (
+	ReadsUnset     ReadConsistency = iota // refused
+	ReadYourWrites                        // every read behind a mint, refresh, re-authentication or restamp sees every committed write
+)
+```
+
+#### Credential fingerprint
+
+The fingerprint is the keyed digest of everything that can sign a subject in.
+It is stamped on every family and compared at mint, at refresh and on every
+request, so a credential change that the application's revoke missed still
+refuses the session at its next check. The revoke is what ends sessions; the
+fingerprint and its epoch are the fence while that revoke is late or lost.
+
+- The message is `Frame(subject, epoch, part...)`: the epoch as 8 big-endian
+  bytes, then one part per input kind held, in ascending kind, each
+  `Frame(kind, id...)` with ids in byte order, suspended ids included. A kind
+  with nothing held or not offered adds no part, so offering a new kind signs
+  nobody out. The nesting keeps the encoding one-to-one.
+- Fingerprints are never compared as strings; the message is recomputed and
+  verified under the key the stored value names, or every key promotion would
+  end every session. A key the ring does not hold is an infrastructure failure,
+  never a refusal, so a half-rolled key ends nothing.
+- The application raises the epoch in the same unit as every credential change:
+  set, change, reset, invalidation, removal, enrolment, linking, a clone mark
+  set or cleared. It only rises. Zero, like an unanswered kind, is an
+  infrastructure failure. Without it, adding and removing a credential would
+  restore an earlier fingerprint and revive a refused session whose revoke was
+  lost.
+- Ids are new on every change and change otherwise never. A password version
+  changes on set, change, reset, invalidation and removal, never on a rehash.
+  A sign counter, a TOTP time step and a spent recovery code change nothing.
+- A suspended credential stays in the message. Setting or lifting a suspension,
+  a clone mark among them, raises the epoch, so every session of the subject is
+  refused, and sessions the suspended credential proved fail their proof check
+  too. A TOTP secret disabled after too many
+  failures is held, not suspended: sessions it proved continue and only new use
+  is refused.
+
+So any credential change ends every other session of the subject, and the acting
+one unless it is re-authenticated or restamped. After restoring a credential
+store from backup the application revokes every session, because the restore
+brings back an old epoch.
+
+`Since` is the fingerprint read as soon as the subject is known and before any
+of its credentials is read: before the digest for a password, carried from the
+first step for a second step, after the subject is resolved for a discoverable
+passkey or a federated identity (where the proofs-held check closes the gap),
+and after the application's own change in the same request.
+
+#### One deadline, one check
+
+`Mint`, `Refresh`, `Reauthenticate` and `Restamp` run under one `Deadline`,
+measured by the manager as well as carried in the context, so a slow account
+check cannot stretch it; past it is an infrastructure failure. `Activate` receives `now` plus the elapsed time and is
+never called late, so an old pending row cannot be activated and the grace
+window starts when the successor becomes current. Undoing writes run without the
+caller's cancellation, so a hung-up client leaves nothing half-made. Instants
+are truncated to microseconds.
+
+Every reading of the credential state is judged in this order, stopping at the
+first failure:
+
+1. its fingerprint verifies against the reference (`Since`, the stored stamp, or
+   for a restamp the first reading); an empty reference verifies nothing;
+2. every proof is held and not suspended;
+3. `Policy.Backed(methods, proofs, state)`;
+4. where asked, `Admit` answers admit;
+5. the methods meet the higher of the floor and `Require`. A named waiver with a
+   `Federated` method lowers the floor only, never `Require`.
+
+The order matters: a changed credential is judged before the floor, so a refresh
+that finds both refuses without revoking. A stamp written by a step comes from a
+reading that just passed item 1, never a later one. The application answers `FederatedStandsIn`, at every
+phase, only while the provider's setting allows the stand-in at the moment `Admit` is asked;
+`AdmitRequest.Proofs` names the link, and so the provider. At a sign-in phase it also needs the decision
+made at the provider callback, never the method set, or a held factor would be skipped; the callback's
+decision alone would let a code redeemed after a withdrawal mint a waived session. A mint that used the
+waiver
+records it on the family (`Record.FederatedStandIn`), `AdmitRequest` hands it
+back, and at refresh and re-authentication the waiver applies only to a family
+that carries it: the application may withdraw it and never add it. `AdmitRequest.Proofs` names the link
+the family rests on, so the answer can differ by provider, and `Session` and `Info` carry
+`FederatedStandIn`.
+
+#### Mint order
+
+1. The request is complete; `Replaces` is read and kept only if live and the
+   subject's own.
+2. Read the state; items 1 to 3.
+3. `Admit`; items 4 and 5.
+4. `Create` the family and token pending, `ActivateBy = now + Deadline`.
+5. Read and `Admit` again, whole check against `Since`, the waiver judged from this second answer; on
+   failure revoke the new family. A change committed before this read is seen by it.
+6. `Activate`; false revokes the new family. A subject-wide revoke after step 4
+   sweeps the pending family, so this fails.
+7. Record `session_minted`; if it cannot be, revoke the new family and leave the
+   replaced one live.
+8. Revoke the replaced family, subject-scoped; on failure revoke the new one.
+9. Return the token. It never leaves before activation.
+
+The store given to a mint, refresh, re-authentication or restamp commits each
+method on its own, on every engine: the account check may do I/O, and under READ
+COMMITTED an uncommitted family is invisible to a concurrent revoke. A bound
+store therefore refuses `Create`, `Activate`, `Rekey`, `Rotate` and
+`EraseSuccessors`; revocations run either way and commit with the change that
+caused them.
+
+#### Per request
+
+`Verify`: token grammar (22 to 128 base64url, else no store call); `Lookup` over
+one digest per ring key, the returned row matching in constant time and naming
+the family; row and record well formed; token current; family active; before
+`ExpiresAt` and `LastSeenAt + Idle`;
+fingerprint key known and fingerprint verified against the state read now; every
+proof held; `Touch` when due. `VerifyFamily` does the same without the token row
+and requires family and subject to match. A malformed record (a missing id,
+generation, method, proof, fingerprint or time, a zero or unknown state) is a
+store fault: an infrastructure failure, never a refusal or a pass, and nothing is
+revoked. A well-formed one that is not the one presented (another digest, family
+or subject) answers as not found. Both hold wherever a record is read by what a
+caller presented, `Replaces` included; either is a store fault in the answer of
+`List`. `End` needs only the ids. A refusal writes nothing. A rotated token is
+refused here; only `Refresh` judges reuse. A failed `Touch` fails the call. A
+limit is not reached until its instant has passed, and a clock that moved back
+neither refuses a session nor moves its recorded visit back.
+`Admit` and the floor are not applied per request: the floor moves only with
+what the fingerprint covers, and blocking an account revokes its sessions.
+
+#### Refresh and rotation
+
+A refresh is a mint. A rotation is complete only at `Activate`; until then the
+presented token stays current, so a crash or failure between costs the client
+nothing. After the same lookup and record checks (record well formed, family live, stamp key known;
+a pending token refused):
+
+- **Presented token current.** Past `maxRotations`, revoke. Read the state,
+  items 1 to 3 against the stored stamp: failure refuses and writes nothing.
+  `Admit` with items 4 and 5: refusal revokes the family, an error writes
+  nothing. Make and seal the successor, `Rotate` (a token another request
+  rotated meanwhile is judged as rotated, below). Read and `Admit` again, whole
+  check. Record `session_refreshed` (if it cannot be, the pending successor is
+  left to be replaced and nothing is revoked). `Activate` within the deadline,
+  restamping under the active key; a false answer is retry while the family is
+  active. Activation makes the new head current, rotates the old one, erases
+  older sealed successors, raises the generation and the last-seen instant.
+- **Presented token rotated.** `Rotate` decides under the family lock. A reuse
+  has revoked the family. A replay opens the sealed successor, verifies it
+  against the head digest, applies the whole check once, records and returns the
+  same successor, writing nothing; a successor that does not match the head is a
+  store fault (infrastructure), and one no key opens is retry and never revokes.
+
+The state machine, first matching row:
+
+| Family                            | Token row | Condition                                                           | Outcome  | Writes                                                        |
+| --------------------------------- | --------- | ------------------------------------------------------------------- | -------- | ------------------------------------------------------------- |
+| not active, or `now >= ExpiresAt` | any       | -                                                                   | refused  | none                                                          |
+| active                            | none      | -                                                                   | unknown  | none                                                          |
+| active                            | pending   | -                                                                   | refused  | none                                                          |
+| active                            | current   | pending successor, `now < CreatedAt + PendingFor`                   | retry    | none                                                          |
+| active                            | current   | otherwise                                                           | rotated  | delete any pending row; insert next; set the sealed successor |
+| active                            | rotated   | no grace                                                            | reuse    | revoke family                                                 |
+| active                            | rotated   | `now < RotatedAt - PendingFor - Skew`                               | refused  | none                                                          |
+| active                            | rotated   | `now < RotatedAt + Grace + Skew`, head minus one, successor present | replayed | none                                                          |
+| active                            | rotated   | same, successor absent                                              | refused  | none                                                          |
+| active                            | rotated   | anything else                                                       | reuse    | revoke family                                                 |
+
+The third-from-last bound covers a request that started before the successor
+became current; anything earlier is a wrong clock. An absent successor inside
+the window was erased early and is no evidence of theft. Inside the window every
+replay returns the same successor; a successor that has itself been rotated is
+reuse. `Skew` widens the window for a thief by the same amount. While a first
+rotation is pending, a concurrent refresh gets `ErrRetry`
+for at most the deadline. Every rotated digest is kept, so detection lasts as
+long as the family; `maxRotations` bounds the rows, so whoever rotates in a loop
+loses the session. A grace window departs from RFC 9700 section 4.14.2;
+`NoGrace` is the strict reading and requires a client to serialise refreshes.
+The window must exceed the client's timeout plus one retry; a client retries
+after a short, growing pause with the credential it holds then. A thief holding only a rotated token gets the successor inside the window and is detected when one side
+rotates and the other presents the older token. A replay runs the same checks as a refresh: a credential
+failure refuses and writes nothing, an admission or floor failure revokes the family, and only a replay
+that passes writes nothing and returns the successor.
+
+#### Re-authentication and restamp
+
+Both change the token of a live family and keep its id (OWASP ASVS 7.2.4).
+
+`Reauthenticate` needs a proof made in this request; a sign-in the session already records is none,
+however recent.
+`Methods` and `Proofs` are the session's own less those removed or replaced plus
+what this request proved, never a list built from current state, which would
+prove nothing. `AuthTime` moves only when this request verified a credential held
+before the change, or a stolen session could restart, with each change, every window measured from it.
+
+1. `Get`: active, inside limits, the subject's own. The stored stamp is not
+   compared, the application's change just moved it. With `Token`, it must also be the family's current
+   token, and `Ticket` must open for this subject and family, name the record's generation, be younger than
+   `ConfirmWindow` (15 minutes) and name an added passkey that this request proved; methods and proofs are
+   then the record's plus the request's, `AuthTime` the record's and `Since` the ticket's. One of `Token`
+   and `Ticket` without the other, or a `Ticket` with a `Since` or `AuthTime`, is a programming error.
+2. Read the state; whole check against `Since`; nothing written on refusal.
+3. `Rekey` on the generation of step 1. Lost: refused if the family ended, else
+   retry.
+4. Read again, whole check; any failure revokes the family, whose new token was
+   never delivered.
+5. Record; if it cannot be, revoke the family.
+6. Return within the deadline, else revoke.
+
+`Restamp` keeps a session across a credential it has just added with no new
+proof. It runs the same steps but takes methods, proofs and `AuthTime` from the
+record, so it cannot change what the session proves. Step 2 first requires that
+the stored stamp verifies against `Before`, and that the state now differs from
+`Before` only by `Added` (not empty, each added id new, none removed, no suspension changed on an earlier id, the epoch exactly one higher;
+an added id may be suspended, as a conditionally created passkey is, and proves nothing): a stamp stale for any other reason is
+refused. `Before` is read before the first credential write of the unit, `Added` holds every credential the unit
+added, a generated sheet included, and a unit raises the epoch exactly once, so any other change since
+that read leaves the epoch two higher and is refused. Without the exact count a change that leaves ids
+and suspensions as they were, its revoke lost, would be covered. A credential that raises
+the floor above the session's methods is refused with nothing written.
+
+`ExpiresAt` never moves. The old head is deleted, as are rotated rows still in
+the window, so a slow tab cannot end the session just stepped up; older rotated
+rows are still detected. A browser serialises refresh with both calls.
+
+A subject's **first passkey** raises the floor, and a `none` registration proves
+nothing, so the application asserts the key in a confirming request or ends the
+session. That request cannot pass the session middleware, so the registration request calls `ConfirmTicket` after
+its commit: the stored stamp must verify against `Before` and the state differ only by `Added`, as in
+`Restamp`, with a passkey among `Added`; it seals the generation, the fingerprint of that reading and
+`Added` under `session.confirm` and writes nothing. The confirming request passes that ticket, the
+assertion's method and proof and the cookie as `Token`; `Since` is the ticket's fingerprint and methods,
+proofs and `AuthTime` are the record's. The two checks refuse a family already stale before the write
+and a change between the commit and the ticket, and `Since` any change after it. A fingerprint read
+after the commit would cover a change that landed just before the read.
+
+#### Revoking, listing, erasing, attributes, modes
+
+`End` is logout: any token of the family, in any state, with no limit,
+fingerprint or admission check, so a stale cookie or a running refresh cannot
+keep a session alive; unknown tokens answer nil. A token re-authentication
+replaced names nothing, so a holder of a verified access token also calls
+`Revoke`. `Revoke` is subject-scoped, so
+a family id from a log ends nobody else's session, and answers alike for
+another's and an unknown id. `RevokeSubject` keeps a family id, never a token.
+Removals write first and record after; one that cannot be recorded stands, and
+the caller commits it, also inside its own transaction. `Revoke` and `End`
+record only when they ended something. `List` returns live families without
+attributes or digests. `Purge` leaves a tombstone so a racing mint cannot bring
+a session back. Expired
+and revoked rows are the application's housekeeping; tombstones and a live
+family's rotated rows are never removed.
+
+Attributes (at most 4096 bytes) are context, never authorization: sealed on the
+family row, zeroed by revoke and purge, never listed, never carried to a new
+sign-in; an unopenable value refuses the session.
+
+`LiveSessions` reads the family per request; an application's cache in front of
+the per-request store states its bound as `lag`, evicts on revoke, never extends
+on error and is never used by the minting calls. Access-token holders read
+methods and authentication time from the record when they have it. `Stateless(max)` trusts an
+access token until `exp`, so an ended session works for at most `max` plus the
+verifier's leeway; a verifier with a longer lifetime is refused at start. In
+both modes `exp` never passes the family's `ExpiresAt`.
+
+#### Atomic store methods
+
+Every method that changes a family first updates its row, which takes the lock;
+the lock order is subject, then family.
+
+- `Create`: family and token together or not; never beside a tombstone.
+- `Get`, `Lookup`: one snapshot; `Lookup` compares digests as bytes. `List`: one
+  snapshot of a subject's live families, attributes left out.
+- `Activate`: one winner; never on a revoked or late family.
+- `Rekey`: compare-and-set on the generation.
+- `Revoke`: subject-scoped, one decision on the family row.
+- `RevokeSubject`: every family created before the call, rotations in flight
+  included; holds the subject lock so a create cannot slip inside a caller's
+  transaction.
+- `Rotate`: one decision under the family lock.
+- `EraseSuccessors`: one family at a time, under its lock.
+- `Touch`: only forward. `SetAttrs`: compare-and-set on the revision.
+- `Purge`: one unit, families locked before tokens are deleted, so a rotation
+  cannot leave a row behind.
+
+The Redis layout is `redisstore`'s. Whatever the layout, what a revoke must
+write does not grow with rotations, so a rotating holder cannot starve it.
+
+#### Persisted formats
+
+| Value               | Form                                                                                                                       | Rotation                             |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| token               | 32 random bytes, base64url; never stored                                                                                   | -                                    |
+| token digest        | `keyring.Digest` of the string, purpose `session.token`                                                                    | a removed key refuses                |
+| family id           | 16 random bytes, base64url                                                                                                 | -                                    |
+| fingerprint         | base64url `keyring.Digest`, purpose `session.fingerprint`                                                                  | a removed key ends sessions under it |
+| sealed successor    | purpose `session.successor`, bound to family and both digests                                                              | unopenable: retry                    |
+| sealed attributes   | purpose `session.attrs`, bound to subject, family, version                                                                 | a removed key ends the session       |
+| record              | methods, proofs (kind and id), the stand-in flag, microsecond instants                                                     | input kinds are never renumbered     |
+| confirmation ticket | `keyring.Sealed`, `session.confirm`, AD `Frame(subject, family)`; version 1, generation, expiry, fingerprint, added proofs | lives at most 15 minutes             |
+
+The digest is over the token string, so existing tokens of 22 to 128 base64url
+characters can be adopted. Deploy a key verify-only everywhere before making it
+active; retire it only after everything made under it has expired or been
+re-made.
+
+#### What the application keeps to
+
+1. Read `Since` before the credential.
+2. Stores and reader behind the four minting calls and `ConfirmTicket` read their own writes.
+3. Give those calls stores outside any transaction.
+4. Revoke the subject's other sessions on every credential change and raise the
+   epoch with it. In one database they commit together; otherwise record the
+   revoke as owed in the change's commit, retry until acknowledged, do not report
+   the change done before, and run it before any further change.
+5. Set `Replaces` to the request's own family; end another subject's with `End`.
+6. Clear a clone mark only after revoking every session, and raise the epoch.
+7. Block an account, then revoke, in one transaction where possible: `Admit` is not asked per request.
+   Withdrawing a federated stand-in (setting, connection, link) turns the setting off first, then runs
+   `RevokeSubject` for every linked subject, so that the mint's second `Admit` or the revoke catches
+   every mint in flight. The off is committed before any revoke that does not commit with it, and `Admit`
+   reads the setting from the writer, never a replica or a cache. `List` is no route for it: it returns
+   active families only, so a pending one
+   escapes. A refresh answering false only catches what was missed, and without rotation there is none.
+8. Write the cookie only from `Issued`; clear it only at logout, or a slow tab
+   deletes what a fast one wrote.
+9. Log out with `End`.
+10. Re-authentication gets surviving proofs plus new ones (with a ticket, only the new ones) and moves
+    `AuthTime`
+    only for a credential held before; a restamp gets a `Before` read before the
+    write.
+11. `Sweep` at least once a minute: the last rotated row holds the live token
+    sealed until the next rotation or sweep. Instances sharing a store share one
+    rotation policy.
+12. One `Manager` per session store.
+
+#### Audit events, dependencies
+
+`session_minted`, `session_refused` (every refusal, with a reason),
+`session_refreshed`, `session_reuse_detected`, `session_reauthenticated` (also a
+restamp), `session_revoked`, `subject_sessions_revoked`,
+`subject_sessions_purged`. No event carries a token, digest, attribute or
+credential material. A replay rate per family and every reuse detection are
+worth an alert. A refusal that cannot be recorded keeps its sentinel and
+also matches `audit.ErrNotRecorded`; a grant that cannot be recorded is not
+handed out and a removal stands, both returning only `ErrNotRecorded`.
+
+Dependencies: standard library, `keyring`, `audit`, `store`, `amr`.
+
+#### Out, and residuals
+
+- No sender-constrained tokens or device binding: a stolen cookie works until
+  the session ends or reuse is detected.
+- No concurrent-session limit (build it from `List` and `Revoke`), no built-in
+  cache, no re-sealing on demand, no second lifetime profile (use a second
+  `Manager` and store).
+- The attribute revision is not authenticated: whoever writes the database can
+  put back an older sealed value of the same family. Stored digests are compared
+  as stored bytes, never against a fresh digest under the active key.
+- A response lost after a re-authentication or restamp, or for longer than the
+  grace window after a refresh, signs the user out.
+- An application that does not raise the epoch can revive a refused session if
+  a revoke is lost. `Restamp` cannot tell which session added a credential, nor
+  `Reauthenticate` when a proof was made.
+- A subject-wide revoke does not stop a sign-in that starts after it; blocking
+  is `Admit`'s answer. Redis replication can lose a revoke on failover, which the
+  fingerprint does not cover for a logout.
+
+#### How it is proven
+
+`sessiontest` runs on the in-memory store, SQLite, Postgres and Redis, forcing
+interleavings through the harness seam (rotate, activate and re-key against
+revoke, purge and each other; create inside and outside a caller's
+transaction), including revocation against a holder rotating without pause.
+Mutant stores that must fail cover each condition of the state machine, the
+tombstone, subject scoping and locking, lock order, digest comparison and
+successor erasure. Every numbered step of mint, per request, refresh,
+re-authentication and restamp has a test that fails when the step is removed,
+including credential changes between the two readings and a revoke left out with the epoch held fixed.
+The confirmation ticket, the exact epoch step, the replay refused by admission and the withdrawn
+stand-in each have their own attack test (`TestReauth_ByTokenRefusesStampStaleBeforeTheWrite`,
+`TestReauth_ByTokenRefusesChangeBetweenCommitAndRecord`, `TestReauth_ByTokenWithoutTicketRefused`,
+`TestReauth_ByTokenRefusesCallerAuthTime`, `TestReauth_TicketBoundToFamilyGenerationProofAndWindow`,
+`TestRestamp_RefusesEpochRaisedTwice`, `TestRestamp_SuspendedAddedProvesNothing`, `TestReplay_AdmitRefusalRevokes`,
+`TestRefresh_StandInWithdrawnForOneProvider`, `TestFederated_StandInWithdrawalRevokes`,
+`TestFederated_StandInWithdrawnBetweenCallbackAndRedeem`). Fuzz targets: the token grammar and the
+fingerprint
+encoding.
+
+Built today: the suite and its in-memory store; the runs on SQLite, PostgreSQL and Redis arrive with
+those stores.
 
 ### 6.11 `httpmw`: credentials around the application's handlers
 
@@ -1545,32 +2383,71 @@ and the introspection answer. A job runs the package against a real Ory Hydra.
 
 ### 6.18 `hydra`: authorization-server admin client
 
-An application that delegates its authorization server to Ory Hydra (decision 12) still owns sign-in and consent. This client reads Hydra's login and consent
-requests and carries the application's answer back, lists and revokes consent
-sessions, ends login sessions, and lists and deletes registered clients.
+#### Purpose
 
-- It decides nothing: the subject, the scopes granted and the claims put on the
-  access token are the application's arguments, so §1 holds.
-- An empty challenge, one Hydra does not know (404) and one it reports as
-  an expired one (Hydra v26 answers 401 `request_unauthorized`; 409 and 410 are
-  kept defensively) are `ErrInvalidChallenge` whatever status Hydra used, so
-  the browser is answered alike (§5). Any other 401 is an infrastructure
-  failure. Answering a challenge twice
-  before the browser follows the redirect is not an error: Hydra overwrites the
-  first answer.
-- `OAuthClient` carries the metadata that enables OIDC request objects
-  (`RequestObjectSigningAlg`, `JWKS`, `JWKSURI`, `RequestURIs`) so the
-  application can refuse such clients; `JWKS` is nil only when absent, null or
-  `{}`: any object with a member (`{"keys":[]}` included, which Hydra still
-  honors for a request object) is registered.
-- A list that pages (consent sessions, clients) is read through the next-page
-  links; a link it cannot follow, or more than 50 pages of consent sessions, is
-  an error rather than a shorter list, so a sweep never misses a grant.
-- A revocation names what it revokes: one consent request, or a subject with
-  one client or all of them; a subject's login sessions, or one session.
-- The outbound rules of `oauthrs` apply, with a 1 MiB cap. The admin API has no
-  authentication of its own: the application reaches it over a network it
-  controls.
+A client for the Ory Hydra admin API: read and answer login and consent requests, revoke consent and
+login sessions, list and delete clients. It decides nothing: subject, scopes, audience and claims are
+the application's arguments.
+
+#### Surface
+
+`Config{AdminURL string; HTTPClient *http.Client}`, `New`, `Client`, `OAuthClient`, `LoginRequest`,
+`AcceptLogin`, `ConsentRequest`, `ConsentSession`, `Reject`, `RevokeConsent`, `RevokeLogin`,
+`ClientPage`, `GrantedConsent`, `ErrInvalidChallenge` and the methods are as shipped. One field is added:
+
+```go
+type AcceptConsent struct {
+	GrantScope    []string       `json:"grant_scope"`
+	GrantAudience []string       `json:"grant_access_token_audience,omitempty"` // nil grants none
+	Remember      bool           `json:"remember"`
+	Session       ConsentSession `json:"session"`
+}
+```
+
+`New` refuses a nil client and one without a `Timeout`; a nil or zero `Client` returns a plain error.
+
+#### Behaviour
+
+1. A 404 means an unknown challenge or client only when Hydra's own error body for that call says so;
+   any other 404 is an infrastructure failure, so a wrong base URL never reads as an expired challenge
+   or a successful deletion.
+2. A revocation or deletion is done only on 204: a proxy answering 200 to everything would report
+   removals that never happened.
+3. 401 `request_unauthorized`, 409 and 410 are `ErrInvalidChallenge`.
+4. `redirect_to` must be an absolute `http` or `https` URL with a host, because the browser is sent there.
+5. A repeated page token is refused, and consent listing stops at 50 pages; a caller looping over clients
+   bounds its own loop.
+6. `DeleteClient`, the only method that puts a caller's id into a request path, refuses an empty id, a dot
+   segment and an id that ends in a slash before it sends anything: such an id does not survive as a path
+   segment, so the request would not name that client. The error matches no sentinel.
+
+Duties of the application: require the consent subject to equal the signed-in one, and finish every
+other check, before accepting; run the account check again on `Skip`; choose `GrantAudience` itself and
+never copy the requested one; choose what `Reject` reveals; revoke consent sessions when a credential
+change should end delegated access. A grant or a sign-in begins when the browser follows
+the accept's redirect, and a revocation covers those that have begun: when it must also cover what was
+accepted just before it, revoke again once `ttl.login_consent_request` has passed since the accept (measured
+on v26.2.0).
+
+#### Store methods, persisted formats, audit events
+
+None.
+
+#### Dependencies
+
+The standard library and `internal/outbound`.
+
+#### Out, and residuals
+
+No authorization server and no handlers for login or consent pages; the admin API has no
+authentication of its own.
+
+#### Proof
+
+Tests cover foreign 404 bodies on each call, other success statuses on removals, the granted audience,
+script redirects and pagination cycles. Fuzz targets cover the client JSON and the `Link` header. The
+real-Hydra job captures the error bodies, the 204 answers, the audience in introspection and that each answer
+to a challenge has a redirect of its own, of which the one the browser follows counts (measured on v26.2.0).
 
 ### 6.19 `sqlstore`: the stores on SQLite and PostgreSQL
 
@@ -1666,8 +2543,8 @@ example in CI, because only a browser shows that what `toJSON()` sends is what
 the library accepts, and the suites run against a reference SQLite store
 (`examples/sqlitestore`).
 
-Built today: `flowtest`, `webauthntest` and `tokentest`; every other suite arrives with its package, and the broken
-stores for `Confirmation` and `UVInitialized` with the change that adds the fields they need.
+Built today: `flowtest`, `webauthntest`, `sessiontest` and `attempttest`; every other suite arrives with its
+package, and the broken stores for `Confirmation` and `UVInitialized` with the change that adds the fields they need.
 
 ### 6.22 Examples
 

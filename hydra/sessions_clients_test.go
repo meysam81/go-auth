@@ -74,7 +74,7 @@ func TestClient_SessionAndClientRequests(t *testing.T) {
 			method: http.MethodDelete, path: "/admin/clients/c%2F1",
 		},
 		{
-			name: "delete a client that is already gone", status: http.StatusNotFound, answer: `{"error":"Not Found"}`,
+			name: "delete a client that is already gone", status: http.StatusNotFound, answer: unknownClient,
 			call:   func(ctx context.Context, c *hydra.Client) (any, error) { return none(c.DeleteClient(ctx, "c1")) },
 			method: http.MethodDelete, path: "/admin/clients/c1",
 		},
@@ -150,7 +150,7 @@ func pagedSessions(t *testing.T, pages map[string]struct{ body, next string }) (
 		}
 	}))
 	t.Cleanup(srv.Close)
-	c, err := hydra.New(hydra.Config{AdminURL: srv.URL, HTTPClient: &http.Client{Timeout: 5 * time.Second}})
+	c, err := hydra.New(hydra.Config{AdminURL: srv.URL, HTTPClient: ownTransport(t)})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

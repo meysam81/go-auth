@@ -51,14 +51,17 @@ are planned and described in [`docs/design.md`](docs/design.md).
 | [`store`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/store)       | The single-use `FlowStore` for short-lived ceremony state, the flow id grammar, `TakeFirst`, and the shared `ErrNotFound` and `ErrDuplicate` sentinels. |
 | [`audit`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/audit)       | The closed vocabulary of security events, the `Logger` that receives them, and an adapter for `log/slog`.                                               |
 | [`keyring`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/keyring)   | One ring of keys for keyed digests and sealed values, a subkey per use, two-phase rotation, and a `Secret` type that never prints.                      |
-| [`token`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/token)       | One-time secrets for resets, verification links and invitations: a store sees only keyed digests, one caller wins, and issuing can end the older links. |
+| [`attempt`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/attempt)   | Attempt budgets: fixed-window counters under keys that name nobody, the hit order of password sign-in, step-up marks, client networks.                  |
+| [`jwtx`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/jwtx)         | JSON Web Tokens, one typed issuer and verifier per token family: the key decides the algorithm, every claim is required, a maximum lifetime.            |
+| [`session`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/session)   | Server-side sessions: minting against a credential fingerprint, refresh rotation with reuse detection, re-authentication, revocation, device lists.     |
 | [`oauthrs`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/oauthrs)   | The protected-resource side of OAuth 2.0: bearer tokens (RFC 6750), token introspection (RFC 7662), resource metadata (RFC 9728), challenges.           |
 | [`hydra`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/hydra)       | A client for the Ory Hydra admin API: login and consent answers, session revocation, registered clients.                                                |
 | [`authtest`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/authtest) | Test support, one sub-package per contract: conformance suites for your stores, in-memory stores, a software authenticator. Use it in tests only.       |
 
 `amr`, `store`, `audit`, `oauthrs` and `hydra` import the standard library and this module only;
-`keyring`, `token` and `authtest/tokentest` also build `golang.org/x/crypto/chacha20poly1305`; `webauthn` and `authtest/webauthntest`
-also build go-webauthn and its dependencies (`.dependency-footprint` lists them).
+`keyring`, `attempt`, `jwtx`, `session`, `authtest/attempttest` and `authtest/sessiontest` also build
+`golang.org/x/crypto/chacha20poly1305`; `webauthn` and `authtest/webauthntest` also build go-webauthn and
+its dependencies (`.dependency-footprint` lists them).
 
 ## Install
 
@@ -349,7 +352,9 @@ if err != nil {
 ```
 
 `hydra.New` takes a `hydra.Config` with the admin URL and the same kind of client. Every login or
-consent challenge Hydra no longer holds is `hydra.ErrInvalidChallenge`.
+consent challenge Hydra says it no longer holds is `hydra.ErrInvalidChallenge`; a 404 from anything
+else is a server failure. Grant the audience `oauthrs.RequireAudience` asks for with
+`AcceptConsent.GrantAudience`, and choose it yourself: never copy `ConsentRequest.RequestedAudience`.
 
 ## v1
 

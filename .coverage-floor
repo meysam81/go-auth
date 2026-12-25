@@ -26,17 +26,20 @@
 #
 # Format: <package path relative to the module root> <floor percent>
 amr 97
+attempt 96
 audit 96
+authtest/attempttest 91
 authtest/flowtest 91
-authtest/tokentest 92
+authtest/sessiontest 91
 authtest/webauthntest 88
-hydra 93
+hydra 96
 internal/mutant 86
 internal/outbound 90
 internal/roundtrip 88
+jwtx 97
 keyring 93
 oauthrs 96
+session 95
 store 94
-token 94
 webauthn 92
 examples/passkeys 0
