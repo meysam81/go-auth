@@ -127,6 +127,15 @@ linters:
             - $gostd
             - golang.org/x/crypto/chacha20poly1305$
 
+        oauthrs:
+          files:
+            - "${base-path}/oauthrs/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/internal/outbound$
+
         hash:
           files:
             - "${base-path}/hash/*.go"
@@ -136,15 +145,6 @@ linters:
             - $gostd
             - golang.org/x/crypto/argon2$
             - golang.org/x/crypto/bcrypt$
-
-        oauthrs:
-          files:
-            - "${base-path}/oauthrs/*.go"
-            - "!$test"
-          list-mode: strict
-          allow:
-            - $gostd
-            - github.com/meysam81/go-auth/v2/internal/outbound$
 
         hydra:
           files:
@@ -190,6 +190,16 @@ linters:
           allow:
             - $gostd
 
+        authtest/hashtest:
+          files:
+            - "${base-path}/authtest/hashtest/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/internal/mutant$
+            - github.com/meysam81/go-auth/v2/internal/roundtrip$
+
         authtest/flowtest:
           files:
             - "${base-path}/authtest/flowtest/*.go"
@@ -198,16 +208,6 @@ linters:
           allow:
             - $gostd
             - github.com/meysam81/go-auth/v2/store$
-            - github.com/meysam81/go-auth/v2/internal/mutant$
-            - github.com/meysam81/go-auth/v2/internal/roundtrip$
-
-        authtest/hashtest:
-          files:
-            - "${base-path}/authtest/hashtest/*.go"
-            - "!$test"
-          list-mode: strict
-          allow:
-            - $gostd
             - github.com/meysam81/go-auth/v2/internal/mutant$
             - github.com/meysam81/go-auth/v2/internal/roundtrip$
 
@@ -257,10 +257,10 @@ linters:
             - "!${base-path}/store/*.go"
             - "!${base-path}/audit/*.go"
             - "!${base-path}/keyring/*.go"
-            - "!${base-path}/hash/*.go"
             - "!${base-path}/webauthn/*.go"
             - "!${base-path}/oauthrs/*.go"
             - "!${base-path}/hydra/*.go"
+            - "!${base-path}/hash/*.go"
             - "!${base-path}/internal/outbound/*.go"
             - "!${base-path}/internal/mutant/*.go"
             - "!${base-path}/internal/roundtrip/*.go"
