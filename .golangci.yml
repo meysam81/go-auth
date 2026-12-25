@@ -234,48 +234,42 @@ linters:
             - github.com/meysam81/go-auth/v2/keyring$
             - github.com/meysam81/go-auth/v2/store$
 
-        # Drivers stay out: an application brings its own to database/sql.
-        sqlstore:
+        challenge:
           files:
-            - "${base-path}/sqlstore/*.go"
+            - "${base-path}/challenge/*.go"
             - "!$test"
           list-mode: strict
           allow:
             - $gostd
+            - github.com/meysam81/go-auth/v2/amr$
+            - github.com/meysam81/go-auth/v2/audit$
+            - github.com/meysam81/go-auth/v2/keyring$
             - github.com/meysam81/go-auth/v2/store$
-            - github.com/meysam81/go-auth/v2/sqlstore/internal/sqlkit$
 
-        sqlstore/webauthnstore:
+        recovery:
           files:
-            - "${base-path}/sqlstore/webauthnstore/*.go"
+            - "${base-path}/recovery/*.go"
             - "!$test"
           list-mode: strict
           allow:
             - $gostd
-            - github.com/meysam81/go-auth/v2/sqlstore$
-            - github.com/meysam81/go-auth/v2/sqlstore/internal/sqlkit$
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/audit$
             - github.com/meysam81/go-auth/v2/store$
-            - github.com/meysam81/go-auth/v2/webauthn$
+            - github.com/meysam81/go-auth/v2/amr$
 
-        sqlstore/internal/sqlkit:
+        httpmw:
           files:
-            - "${base-path}/sqlstore/internal/sqlkit/*.go"
+            - "${base-path}/httpmw/*.go"
             - "!$test"
           list-mode: strict
           allow:
             - $gostd
-
-        # The module that runs sqlstore on real databases. It is the one place
-        # that may import a database driver.
-        internal/sqltest:
-          files:
-            - "${base-path}/internal/sqltest/*.go"
-          list-mode: strict
-          allow:
-            - $gostd
-            - github.com/meysam81/go-auth/v2/
-            - github.com/jackc/pgx/v5
-            - modernc.org/sqlite
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/audit$
+            - github.com/meysam81/go-auth/v2/amr$
+            - github.com/meysam81/go-auth/v2/session$
+            - github.com/meysam81/go-auth/v2/jwtx$
 
         # The root of authtest holds no code. Each suite may import the package
         # whose contract it tests, what that package's types need, and the two
@@ -295,6 +289,33 @@ linters:
           list-mode: strict
           allow:
             - $gostd
+            - github.com/meysam81/go-auth/v2/internal/mutant$
+            - github.com/meysam81/go-auth/v2/internal/roundtrip$
+
+        authtest/recoverytest:
+          files:
+            - "${base-path}/authtest/recoverytest/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/recovery$
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/internal/mutant$
+            - github.com/meysam81/go-auth/v2/internal/roundtrip$
+
+        authtest/challengetest:
+          files:
+            - "${base-path}/authtest/challengetest/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/amr$
+            - github.com/meysam81/go-auth/v2/challenge$
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/store$
             - github.com/meysam81/go-auth/v2/internal/mutant$
             - github.com/meysam81/go-auth/v2/internal/roundtrip$
 
@@ -390,7 +411,6 @@ linters:
         tests:
           files:
             - $test
-            - "!${base-path}/internal/sqltest/*.go"
           list-mode: strict
           allow:
             - $gostd
@@ -413,10 +433,9 @@ linters:
             - "!${base-path}/totp/*.go"
             - "!${base-path}/webauthn/*.go"
             - "!${base-path}/session/*.go"
-            - "!${base-path}/sqlstore/*.go"
-            - "!${base-path}/sqlstore/webauthnstore/*.go"
-            - "!${base-path}/sqlstore/internal/sqlkit/*.go"
-            - "!${base-path}/internal/sqltest/*.go"
+            - "!${base-path}/challenge/*.go"
+            - "!${base-path}/recovery/*.go"
+            - "!${base-path}/httpmw/*.go"
             - "!${base-path}/oauthrs/*.go"
             - "!${base-path}/hydra/*.go"
             - "!${base-path}/hash/*.go"
@@ -427,9 +446,11 @@ linters:
             - "!${base-path}/authtest/attempttest/*.go"
             - "!${base-path}/authtest/totptest/*.go"
             - "!${base-path}/authtest/flowtest/*.go"
+            - "!${base-path}/authtest/recoverytest/*.go"
             - "!${base-path}/authtest/hashtest/*.go"
             - "!${base-path}/authtest/webauthntest/*.go"
             - "!${base-path}/authtest/tokentest/*.go"
+            - "!${base-path}/authtest/challengetest/*.go"
             - "!${base-path}/authtest/sessiontest/*.go"
             - "!${base-path}/examples/**/*.go"
           list-mode: strict

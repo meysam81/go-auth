@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/webauthn"
 	"github.com/chromedp/chromedp"
 )
@@ -66,8 +67,8 @@ func TestPasskeyInChrome(t *testing.T) {
 			watchStatus(t, ctx)
 
 			run(t, ctx, "register",
-				chromedp.SendKeys("#register-name", account, chromedp.ByQuery),
-				chromedp.Click("#register-form button", chromedp.ByQuery),
+				chromedp.SendKeys(chromedp.CSS("#register-name"), account),
+				chromedp.Click(chromedp.CSS("#register-form button")),
 			)
 			waitStatus(t, ctx, "Registered a passkey for "+account+". Now sign in.", 1, "registration")
 
@@ -94,10 +95,10 @@ func TestPasskeyInChrome(t *testing.T) {
 			// what follows the click is the modal ceremony alone: exactly one
 			// assertion and one success.
 			run(t, ctx, "stop autofill",
-				chromedp.Evaluate(`startAutofill = () => {}; abortAutofill();`, nil))
+				chromedp.Evaluate[chromedp.Void](`startAutofill = () => {}; abortAutofill();`))
 			before := settle(t, ctx, authenticator)
 			resetStatusLog(t, ctx)
-			run(t, ctx, "sign in with the button", chromedp.Click("#signin", chromedp.ByQuery))
+			run(t, ctx, "sign in with the button", chromedp.Click(chromedp.CSS("#signin")))
 			waitStatus(t, ctx, signedIn, 1, "button sign-in")
 			if n := signCount(t, ctx, authenticator); n != before+1 {
 				t.Fatalf("button sign-in: the authenticator signed %d assertions, want 1", n-before)
@@ -267,37 +268,35 @@ func newBrowser(t *testing.T, chrome string, extra ...chromedp.ExecAllocatorOpti
 // discoverable credentials, verifies the user, and answers presence checks.
 func addAuthenticator(t *testing.T, ctx context.Context, synced bool) webauthn.AuthenticatorID {
 	t.Helper()
-	var id webauthn.AuthenticatorID
-	run(t, ctx, "add a virtual authenticator",
-		webauthn.Enable(),
-		chromedp.ActionFunc(func(ctx context.Context) error {
-			var err error
-			id, err = webauthn.AddVirtualAuthenticator(&webauthn.VirtualAuthenticatorOptions{
-				Protocol:                    webauthn.AuthenticatorProtocolCtap2,
-				Ctap2version:                webauthn.Ctap2versionCtap21,
-				Transport:                   webauthn.AuthenticatorTransportInternal,
-				HasResidentKey:              true,
-				HasUserVerification:         true,
-				IsUserVerified:              true,
-				AutomaticPresenceSimulation: true,
-				DefaultBackupEligibility:    synced,
-				DefaultBackupState:          synced,
-			}).Do(ctx)
-			return err
-		}),
-	)
-	return id
+	return get(t, ctx, "add a virtual authenticator",
+		func(ctx context.Context, tab *chromedp.Target) (webauthn.AuthenticatorID, error) {
+			if _, err := cdp.Call(ctx, tab, webauthn.Enable, webauthn.EnableParams{}); err != nil {
+				return "", err
+			}
+			added, err := cdp.Call(ctx, tab, webauthn.AddVirtualAuthenticator, webauthn.AddVirtualAuthenticatorParams{
+				Options: &webauthn.VirtualAuthenticatorOptions{
+					Protocol:                    webauthn.AuthenticatorProtocolCtap2,
+					Ctap2version:                webauthn.Ctap2versionCtap21,
+					Transport:                   webauthn.AuthenticatorTransportInternal,
+					HasResidentKey:              true,
+					HasUserVerification:         true,
+					IsUserVerified:              true,
+					AutomaticPresenceSimulation: true,
+					DefaultBackupEligibility:    synced,
+					DefaultBackupState:          synced,
+				},
+			})
+			return added.AuthenticatorID, err
+		})
 }
 
 func credentials(t *testing.T, ctx context.Context, id webauthn.AuthenticatorID) []*webauthn.Credential {
 	t.Helper()
-	var creds []*webauthn.Credential
-	run(t, ctx, "list the authenticator's credentials", chromedp.ActionFunc(func(ctx context.Context) error {
-		var err error
-		creds, err = webauthn.GetCredentials(id).Do(ctx)
-		return err
-	}))
-	return creds
+	return get(t, ctx, "list the authenticator's credentials",
+		func(ctx context.Context, tab *chromedp.Target) ([]*webauthn.Credential, error) {
+			listed, err := cdp.Call(ctx, tab, webauthn.GetCredentials, webauthn.GetCredentialsParams{AuthenticatorID: id})
+			return listed.Credentials, err
+		})
 }
 
 // signCount is the counter of the authenticator's one credential.
@@ -307,7 +306,7 @@ func signCount(t *testing.T, ctx context.Context, id webauthn.AuthenticatorID) i
 	if len(creds) != 1 {
 		t.Fatalf("the authenticator holds %d credentials, want 1", len(creds))
 	}
-	return creds[0].SignCount
+	return int64(creds[0].SignCount) // the protocol's number is a float64
 }
 
 // settle waits until neither the counter nor the status line has moved for
@@ -340,8 +339,7 @@ type pageStatus struct {
 // the same task, is still seen.
 func watchStatus(t *testing.T, ctx context.Context) {
 	t.Helper()
-	var initial pageStatus
-	run(t, ctx, "watch the status line", chromedp.Evaluate(`(() => {
+	initial := get(t, ctx, "watch the status line", chromedp.Evaluate[pageStatus](`(() => {
 		const s = document.getElementById("status");
 		window.__status = [];
 		const shown = say;
@@ -350,7 +348,7 @@ func watchStatus(t *testing.T, ctx context.Context) {
 			shown(text, isError);
 		};
 		return { text: s.textContent, error: s.classList.contains("error") };
-	})()`, &initial))
+	})()`))
 	// Navigate returns after the load event, and the page reports a browser it
 	// cannot use while loading, so a refusal is already on screen.
 	if initial.Error {
@@ -360,14 +358,12 @@ func watchStatus(t *testing.T, ctx context.Context) {
 
 func resetStatusLog(t *testing.T, ctx context.Context) {
 	t.Helper()
-	run(t, ctx, "reset the status log", chromedp.Evaluate(`window.__status = []`, nil))
+	run(t, ctx, "reset the status log", chromedp.Evaluate[chromedp.Void](`window.__status = []`))
 }
 
 func statusLog(t *testing.T, ctx context.Context) []pageStatus {
 	t.Helper()
-	var log []pageStatus
-	run(t, ctx, "read the status log", chromedp.Evaluate(`window.__status`, &log))
-	return log
+	return get(t, ctx, "read the status log", chromedp.Evaluate[[]pageStatus](`window.__status`))
 }
 
 // waitStatus waits until the page has shown want at least n times, and fails
@@ -396,12 +392,21 @@ func waitStatus(t *testing.T, ctx context.Context, want string, n int, what stri
 	}
 }
 
-func run(t *testing.T, ctx context.Context, what string, actions ...chromedp.Action) {
+// run runs the actions in order and stops the test at the first that fails.
+func run(t *testing.T, ctx context.Context, what string, actions ...chromedp.Action[chromedp.Void]) {
 	t.Helper()
-	if err := chromedp.Run(ctx, actions...); err != nil {
+	get(t, ctx, what, chromedp.Steps(actions...))
+}
+
+// get runs one action and returns its value, or stops the test when it fails.
+func get[T any](t *testing.T, ctx context.Context, what string, action chromedp.Action[T]) T {
+	t.Helper()
+	v, err := chromedp.Run(ctx, action)
+	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("%s: the browser did not finish within the test's 60s", what)
 		}
 		t.Fatalf("%s: %v", what, fmt.Errorf("chromedp: %w", err))
 	}
+	return v
 }

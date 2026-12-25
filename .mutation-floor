@@ -28,12 +28,15 @@
 amr 98
 attempt 96.2
 audit 98
+challenge 98
 hash 98
+httpmw 97
 hydra 96.6
 internal/outbound 98
 jwtx 98
 keyring 92
 oauthrs 97.3
+recovery 94.6
 session 97.3
 store 98
 token 98
@@ -44,8 +47,10 @@ sqlstore/webauthnstore 96.2
 webauthn 98
 authtest none
 authtest/attempttest none
+authtest/challengetest none
 authtest/flowtest none
 authtest/hashtest none
+authtest/recoverytest none
 authtest/sessiontest none
 authtest/tokentest none
 authtest/totptest none

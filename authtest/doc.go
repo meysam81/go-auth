@@ -11,5 +11,7 @@
 //     memory, and a software authenticator.
 //   - sessiontest: a conformance suite for a session.Store and its optional
 //     capabilities, and one in memory.
+//   - challengetest: a conformance suite for a challenge.Store, and one in memory.
 //   - tokentest: a conformance suite for a token.Store, and one in memory.
+//   - recoverytest: a conformance suite for a recovery.Store, and one in memory.
 package authtest
