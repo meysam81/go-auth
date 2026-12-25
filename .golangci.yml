@@ -109,32 +109,6 @@ linters:
             - github.com/meysam81/go-auth/v2/store$
             - github.com/go-webauthn/webauthn/
 
-        challenge:
-          files:
-            - "${base-path}/challenge/*.go"
-            - "!$test"
-          list-mode: strict
-          allow:
-            - $gostd
-            - github.com/meysam81/go-auth/v2/amr$
-            - github.com/meysam81/go-auth/v2/audit$
-            - github.com/meysam81/go-auth/v2/keyring$
-            - github.com/meysam81/go-auth/v2/store$
-
-        authtest/challengetest:
-          files:
-            - "${base-path}/authtest/challengetest/*.go"
-            - "!$test"
-          list-mode: strict
-          allow:
-            - $gostd
-            - github.com/meysam81/go-auth/v2/amr$
-            - github.com/meysam81/go-auth/v2/challenge$
-            - github.com/meysam81/go-auth/v2/keyring$
-            - github.com/meysam81/go-auth/v2/store$
-            - github.com/meysam81/go-auth/v2/internal/mutant$
-            - github.com/meysam81/go-auth/v2/internal/roundtrip$
-
         audit:
           files:
             - "${base-path}/audit/*.go"
@@ -248,6 +222,18 @@ linters:
             - github.com/meysam81/go-auth/v2/keyring$
             - github.com/meysam81/go-auth/v2/store$
 
+        challenge:
+          files:
+            - "${base-path}/challenge/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/amr$
+            - github.com/meysam81/go-auth/v2/audit$
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/store$
+
         # The root of authtest holds no code. Each suite may import the package
         # whose contract it tests, what that package's types need, and the two
         # internal helpers; none imports another suite.
@@ -266,6 +252,20 @@ linters:
           list-mode: strict
           allow:
             - $gostd
+            - github.com/meysam81/go-auth/v2/internal/mutant$
+            - github.com/meysam81/go-auth/v2/internal/roundtrip$
+
+        authtest/challengetest:
+          files:
+            - "${base-path}/authtest/challengetest/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/amr$
+            - github.com/meysam81/go-auth/v2/challenge$
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/store$
             - github.com/meysam81/go-auth/v2/internal/mutant$
             - github.com/meysam81/go-auth/v2/internal/roundtrip$
 
@@ -361,8 +361,6 @@ linters:
             - $all
             - "!$test"
             - "!${base-path}/amr/*.go"
-            - "!${base-path}/challenge/*.go"
-            - "!${base-path}/authtest/challengetest/*.go"
             - "!${base-path}/store/*.go"
             - "!${base-path}/audit/*.go"
             - "!${base-path}/keyring/*.go"
@@ -371,6 +369,7 @@ linters:
             - "!${base-path}/jwtx/*.go"
             - "!${base-path}/webauthn/*.go"
             - "!${base-path}/session/*.go"
+            - "!${base-path}/challenge/*.go"
             - "!${base-path}/oauthrs/*.go"
             - "!${base-path}/hydra/*.go"
             - "!${base-path}/hash/*.go"
@@ -379,6 +378,7 @@ linters:
             - "!${base-path}/internal/roundtrip/*.go"
             - "!${base-path}/authtest/*.go"
             - "!${base-path}/authtest/attempttest/*.go"
+            - "!${base-path}/authtest/challengetest/*.go"
             - "!${base-path}/authtest/flowtest/*.go"
             - "!${base-path}/authtest/hashtest/*.go"
             - "!${base-path}/authtest/webauthntest/*.go"

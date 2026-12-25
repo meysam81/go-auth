@@ -29,11 +29,13 @@ amr 97
 attempt 96
 audit 96
 authtest/attempttest 91
+authtest/challengetest 92
 authtest/flowtest 91
 authtest/hashtest 88
 authtest/sessiontest 91
 authtest/tokentest 92
 authtest/webauthntest 89
+challenge 97
 hash 97
 hydra 96
 internal/mutant 86
