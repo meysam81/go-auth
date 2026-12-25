@@ -155,6 +155,31 @@ linters:
             - $gostd
             - github.com/meysam81/go-auth/v2/internal/outbound$
 
+        recovery:
+          files:
+            - "${base-path}/recovery/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/audit$
+            - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/amr$
+
+        authtest/recoverytest:
+          files:
+            - "${base-path}/authtest/recoverytest/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/recovery$
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/internal/mutant$
+            - github.com/meysam81/go-auth/v2/internal/roundtrip$
+
         internal/outbound:
           files:
             - "${base-path}/internal/outbound/*.go"
@@ -253,6 +278,8 @@ linters:
             - "!${base-path}/hydra/*.go"
             - "!${base-path}/internal/outbound/*.go"
             - "!${base-path}/internal/mutant/*.go"
+            - "!${base-path}/recovery/*.go"
+            - "!${base-path}/authtest/recoverytest/*.go"
             - "!${base-path}/internal/roundtrip/*.go"
             - "!${base-path}/authtest/*.go"
             - "!${base-path}/authtest/flowtest/*.go"
