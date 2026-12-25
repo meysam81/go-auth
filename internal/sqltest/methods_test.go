@@ -1,0 +1,652 @@
+package sqltest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"maps"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/meysam81/go-auth/v2/store"
+	"github.com/meysam81/go-auth/v2/webauthn"
+)
+
+const rpID = "example.test"
+
+var t0 = time.Date(2026, 1, 2, 3, 4, 5, 6000, time.UTC)
+
+// arg is what the methods of the stores take; each reads what it needs.
+type arg struct {
+	subject, flow string
+	id, handle    []byte
+	prev          uint32
+	at            time.Time
+}
+
+func (a arg) credential() webauthn.Credential {
+	return webauthn.Credential{
+		Version: webauthn.CurrentVersion, ID: a.id, Subject: a.subject, RPID: rpID, PublicKey: []byte{1, 2, 3},
+		Algorithm: -7, Confirmation: webauthn.Unconfirmed, CreatedAt: a.at,
+	}
+}
+
+func (a arg) update() webauthn.AssertionUpdate {
+	return webauthn.AssertionUpdate{
+		Subject: a.subject, CredentialID: a.id, PrevSignCount: a.prev, SignCount: a.prev + 1,
+		BackupEligible: true, BackupState: true, UVInitialized: true, Version: webauthn.CurrentVersion, At: a.at,
+	}
+}
+
+// world is what seed stores: one subject with everything, and one with a handle.
+type world struct{ held, taken, fresh arg }
+
+// seed writes the nth world, which shares nothing with another.
+func seed(t *testing.T, s stores, n byte) world {
+	t.Helper()
+	w := world{
+		held:  arg{subject: fmt.Sprintf("owner-%d", n), flow: fmt.Sprintf("held-%d", n), id: []byte{1, n}, handle: []byte{1, n}, at: t0},
+		taken: arg{subject: fmt.Sprintf("other-%d", n), flow: fmt.Sprintf("taken-%d", n), id: []byte{2, n}, handle: []byte{2, n}, at: t0},
+		fresh: arg{subject: fmt.Sprintf("fresh-%d", n), flow: fmt.Sprintf("fresh-%d", n), id: []byte{3, n}, handle: []byte{3, n}, at: t0},
+	}
+	ctx := t.Context()
+	for _, a := range []arg{w.held, w.taken} {
+		if err := s.flows.Put(ctx, a.flow, store.Flow{Kind: "k", Payload: []byte(a.flow), ExpiresAt: t0.Add(time.Hour)}, t0); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.creds.Insert(ctx, a.credential()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.creds.MarkCloneSuspected(ctx, a.subject, a.id, t0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.handles.Ensure(ctx, a.subject, a.handle); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.flows.Take(ctx, w.taken.flow, "k", t0); err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+// The statements of the stores, as the contract of the package states them.
+const (
+	lockSubject = `INSERT INTO goauth_subjects (subject, rev) VALUES (?, 1) ON CONFLICT (subject) DO UPDATE SET rev = goauth_subjects.rev + 1 RETURNING purged_at`
+
+	putFlow  = `INSERT INTO goauth_flows (id, kind, payload, expires_at) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`
+	takeFlow = `UPDATE goauth_flows SET used_at = ? WHERE id = ? AND kind = ? AND used_at IS NULL AND expires_at > ? RETURNING kind, payload, expires_at`
+
+	passkeyColumns = `credential_id, subject, rp_id, version, public_key, algorithm, aaguid, transports, sign_count, ` +
+		`backup_eligible, backup_state, uv_initialized, confirmation, discoverable, created_at, last_used_at, clone_suspected_at`
+	insertPasskey = `INSERT INTO goauth_webauthn_credentials (` + passkeyColumns + `) ` +
+		`VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (credential_id) DO NOTHING`
+	listPasskeys    = `SELECT ` + passkeyColumns + ` FROM goauth_webauthn_credentials WHERE subject = ? AND rp_id = ?`
+	recordAssertion = `UPDATE goauth_webauthn_credentials SET sign_count = ?, backup_eligible = ?, backup_state = ?, version = ?, last_used_at = ?, ` +
+		`uv_initialized = CASE WHEN ? = 1 THEN 1 ELSE uv_initialized END WHERE subject = ? AND credential_id = ? AND sign_count = ?`
+	markSuspected  = `UPDATE goauth_webauthn_credentials SET clone_suspected_at = ? WHERE subject = ? AND credential_id = ?`
+	clearSuspected = `UPDATE goauth_webauthn_credentials SET clone_suspected_at = NULL WHERE subject = ? AND credential_id = ?`
+	confirm        = `UPDATE goauth_webauthn_credentials SET confirmation = 1 WHERE subject = ? AND credential_id = ?`
+	deletePasskey  = `DELETE FROM goauth_webauthn_credentials WHERE subject = ? AND credential_id = ?`
+
+	insertHandle    = `INSERT INTO goauth_webauthn_handles (subject, handle) VALUES (?, ?) ON CONFLICT DO NOTHING`
+	handleOf        = `SELECT handle FROM goauth_webauthn_handles WHERE subject = ?`
+	handleHeld      = `SELECT 1 FROM goauth_webauthn_handles WHERE handle = ?`
+	subjectOfHandle = `SELECT subject FROM goauth_webauthn_handles WHERE handle = ?`
+)
+
+// outcome is one answer of a method: what it is given, what it answers, and what it
+// runs to find out.
+type outcome struct {
+	name string
+	arg  func(w world) arg
+	err  error // the sentinel, or nil
+	zero bool  // the result is the zero value although err is nil
+	runs []string
+}
+
+// method is one exported method of a store that takes a context. A new method that is
+// missing here fails TestRefusals_EveryMethodIsListed.
+type method struct {
+	name             string // Type.Method
+	call             func(ctx context.Context, s stores, a arg) (any, error)
+	subject, instant bool // what it takes
+	durable          bool // refused inside a transaction
+	unit             bool // several statements
+	writes           bool
+	outcomes         []outcome // the first one succeeds
+}
+
+func theHeld(w world) arg  { return w.held }
+func theTaken(w world) arg { return w.taken }
+func theFresh(w world) arg { return w.fresh }
+
+// strangers names a subject's own credential under another subject.
+func strangers(w world) arg {
+	a := w.held
+	a.subject = w.taken.subject
+	return a
+}
+
+var methods = []method{
+	{
+		name: "FlowStore.Put", instant: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return nil, s.flows.Put(ctx, a.flow, store.Flow{Kind: "k", Payload: []byte{1}, ExpiresAt: t0.Add(time.Hour)}, a.at)
+		},
+		outcomes: []outcome{
+			{name: "stored", arg: theFresh, runs: []string{putFlow}},
+			{name: "held", arg: theHeld, err: store.ErrDuplicate, runs: []string{putFlow}},
+			{name: "held after use", arg: theTaken, err: store.ErrDuplicate, runs: []string{putFlow}},
+		},
+	},
+	{
+		name: "FlowStore.Take", instant: true, durable: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) { return s.flows.Take(ctx, a.flow, "k", a.at) },
+		outcomes: []outcome{
+			{name: "taken", arg: theHeld, runs: []string{takeFlow}},
+			{name: "used", arg: theTaken, err: store.ErrNotFound, runs: []string{takeFlow}},
+			{name: "unknown", arg: theFresh, err: store.ErrNotFound, runs: []string{takeFlow}},
+		},
+	},
+	{
+		name: "CredentialStore.Insert", subject: true, instant: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return nil, s.creds.Insert(ctx, a.credential())
+		},
+		outcomes: []outcome{
+			{name: "stored", arg: theFresh, runs: []string{"Begin", lockSubject, insertPasskey, "Commit"}},
+			{name: "held", arg: strangers, err: store.ErrDuplicate, runs: []string{"Begin", lockSubject, insertPasskey, "Rollback"}},
+		},
+	},
+	{
+		name: "CredentialStore.List", subject: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) { return s.creds.List(ctx, a.subject, rpID) },
+		outcomes: []outcome{
+			{name: "some", arg: theHeld, runs: []string{listPasskeys}},
+			{name: "none", arg: theFresh, zero: true, runs: []string{listPasskeys}},
+		},
+	},
+	{
+		name: "CredentialStore.RecordAssertion", subject: true, instant: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return s.creds.RecordAssertion(ctx, a.update())
+		},
+		outcomes: []outcome{
+			{name: "applied", arg: theHeld, runs: []string{recordAssertion}},
+			{name: "a counter that moved", arg: func(w world) arg { w.held.prev = 9; return w.held }, zero: true, runs: []string{recordAssertion}},
+			{name: "another subject's", arg: strangers, zero: true, runs: []string{recordAssertion}},
+		},
+	},
+	{
+		name: "CredentialStore.MarkCloneSuspected", subject: true, instant: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return nil, s.creds.MarkCloneSuspected(ctx, a.subject, a.id, a.at.Add(time.Second)) // seed marked it already
+		},
+		outcomes: []outcome{
+			{name: "marked", arg: theHeld, runs: []string{markSuspected}},
+			{name: "another subject's", arg: strangers, err: store.ErrNotFound, runs: []string{markSuspected}},
+		},
+	},
+	{
+		name: "CredentialStore.ClearCloneSuspected", subject: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return nil, s.creds.ClearCloneSuspected(ctx, a.subject, a.id)
+		},
+		outcomes: []outcome{
+			{name: "cleared", arg: theHeld, runs: []string{clearSuspected}},
+			{name: "another subject's", arg: strangers, err: store.ErrNotFound, runs: []string{clearSuspected}},
+		},
+	},
+	{
+		name: "CredentialStore.Confirm", subject: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return nil, s.creds.Confirm(ctx, a.subject, a.id)
+		},
+		outcomes: []outcome{
+			{name: "confirmed", arg: theHeld, runs: []string{confirm}},
+			{name: "another subject's", arg: strangers, err: store.ErrNotFound, runs: []string{confirm}},
+		},
+	},
+	{
+		name: "CredentialStore.Delete", subject: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return nil, s.creds.Delete(ctx, a.subject, a.id)
+		},
+		outcomes: []outcome{
+			{name: "deleted", arg: theHeld, runs: []string{"Begin", lockSubject, deletePasskey, "Commit"}},
+			{name: "another subject's", arg: strangers, err: store.ErrNotFound, runs: []string{"Begin", lockSubject, deletePasskey, "Rollback"}},
+			{name: "of a subject without a row", arg: theFresh, err: store.ErrNotFound, runs: []string{"Begin", lockSubject, deletePasskey, "Rollback"}},
+		},
+	},
+	{
+		name: "HandleStore.Ensure", subject: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return s.handles.Ensure(ctx, a.subject, a.handle)
+		},
+		outcomes: []outcome{
+			{name: "stored", arg: theFresh, runs: []string{"Begin", lockSubject, insertHandle, handleOf, "Commit"}},
+			{name: "held by the subject", arg: theHeld, runs: []string{"Begin", lockSubject, insertHandle, handleOf, "Commit"}},
+			{
+				name: "held by another", arg: func(w world) arg { w.fresh.handle = w.held.handle; return w.fresh }, err: store.ErrDuplicate,
+				runs: []string{"Begin", lockSubject, insertHandle, handleOf, handleHeld, "Rollback"},
+			},
+		},
+	},
+	{
+		name: "HandleStore.Subject",
+		call: func(ctx context.Context, s stores, a arg) (any, error) { return s.handles.Subject(ctx, a.handle) },
+		outcomes: []outcome{
+			{name: "found", arg: theHeld, runs: []string{subjectOfHandle}},
+			{name: "unknown", arg: theFresh, err: store.ErrNotFound, runs: []string{subjectOfHandle}},
+		},
+	},
+}
+
+// eachMethod runs a test for every method that takes, on both databases. Each gets a
+// database of its own, with the table notes.
+func eachMethod(t *testing.T, applies func(m method) bool, run func(t *testing.T, p *pool, m method)) {
+	t.Helper()
+	each(t, func(t *testing.T, d db) {
+		for _, m := range methods {
+			if !applies(m) {
+				continue
+			}
+			t.Run(m.name, func(t *testing.T) {
+				t.Parallel()
+				p := d.migrated(t, options{conns: 2})
+				mustExec(t, p, `CREATE TABLE notes (id INTEGER PRIMARY KEY, note TEXT)`)
+				run(t, p, m)
+			})
+		}
+	})
+}
+
+func every(method) bool { return true }
+
+func isZero(v any) bool { return v == nil || reflect.ValueOf(v).IsZero() }
+
+func matchesSentinel(err error) bool {
+	return errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDuplicate)
+}
+
+// requireFault fails unless a call answered an error that a caller cannot take for
+// an answer of the store, and nothing beside it.
+func requireFault(t *testing.T, what string, result any, err error) {
+	t.Helper()
+	if err == nil || matchesSentinel(err) || !isZero(result) {
+		t.Errorf("%s = (%+v, %v), want the zero value and an error that matches no sentinel", what, result, err)
+	}
+}
+
+// snapshot is every row of the tables that the stores write.
+func (p *pool) snapshot(t *testing.T) string {
+	t.Helper()
+	var b strings.Builder
+	for _, table := range []string{"goauth_flows", "goauth_subjects", "goauth_webauthn_handles", "goauth_webauthn_credentials"} {
+		rows, err := p.QueryContext(t.Context(), `SELECT * FROM `+table+` ORDER BY 1`) //nolint:gosec // G202: a name from the list above
+		if err != nil {
+			t.Fatal(err)
+		}
+		columns, err := rows.Columns()
+		if err != nil {
+			t.Fatal(err)
+		}
+		values, into := make([]any, len(columns)), make([]any, len(columns))
+		for i := range values {
+			into[i] = &values[i]
+		}
+		for rows.Next() {
+			if err = rows.Scan(into...); err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintf(&b, "%s %v\n", table, values)
+		}
+		if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return b.String()
+}
+
+func (p *pool) requireUnchanged(t *testing.T, what, want string) {
+	t.Helper()
+	if got := p.snapshot(t); got != want {
+		t.Errorf("%s changed the tables from\n%s\nto\n%s", what, want, got)
+	}
+}
+
+// The statements are the whole of what makes a method atomic, so a change of one is a
+// change of the contract.
+func TestStatements_AreTheStatedOnes(t *testing.T) {
+	t.Parallel()
+	eachMethod(t, every, func(t *testing.T, p *pool, m method) {
+		s := newStores(t, p.handle(t))
+		for i, o := range m.outcomes {
+			w := seed(t, s, byte(i))
+			was := p.snapshot(t)
+			p.w.forget()
+			result, err := m.call(t.Context(), s, o.arg(w))
+			got := p.w.trace()
+			if !errors.Is(err, o.err) || o.err == nil && err != nil {
+				t.Errorf("%s: error = %v, want %v", o.name, err, o.err)
+			}
+			if a := o.arg(w); err != nil && (strings.Contains(err.Error(), a.subject) || strings.Contains(err.Error(), a.flow)) {
+				t.Errorf("%s: the error names whom it is about: %v", o.name, err)
+			}
+			if wantZero := o.err != nil || o.zero; result != nil && isZero(result) != wantZero {
+				t.Errorf("%s: result = %+v, want zero %v", o.name, result, wantZero)
+			}
+			want := make([]string, len(o.runs))
+			for j := range want {
+				want[j] = p.d.marks(o.runs[j])
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s ran\n%s\nwant\n%s", o.name, strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+			if m.unit && (len(got) < 2 || got[1] != p.d.marks(lockSubject)) {
+				t.Errorf("%s: the first statement of the unit is not the subject's lock", o.name)
+			}
+			if o.err != nil || o.zero || !m.writes {
+				p.requireUnchanged(t, o.name, was)
+			}
+		}
+	})
+}
+
+// The attack: the caller's transaction rolls back after a failed ceremony, and the
+// flow it consumed can be used again (replay, CWE-294).
+func TestBoundHandle_RefusesDurableWrites(t *testing.T) {
+	t.Parallel()
+	eachMethod(t, func(m method) bool { return m.durable }, func(t *testing.T, p *pool, m method) {
+		s := newStores(t, p.handle(t))
+		w := seed(t, s, 1)
+		was := p.snapshot(t)
+		tx, h := newBound(t, p, t.Context())
+		bound := newStores(t, h)
+		p.w.forget()
+		result, err := m.call(t.Context(), bound, w.held)
+		requireFault(t, "a durable write in a transaction", result, err)
+		if ran := p.w.trace(); len(ran) != 0 {
+			t.Errorf("it ran %q before it refused", ran)
+		}
+		if err = tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		p.requireUnchanged(t, "the refused write", was)
+		if result, err = m.call(t.Context(), s, w.held); err != nil || isZero(result) {
+			t.Errorf("the same call without a transaction = (%+v, %v), want it to work still", result, err)
+		}
+	})
+}
+
+// A duplicate or a not-found inside a caller's transaction is an answer: it takes
+// back what the method wrote, the subject's row included, and nothing of the caller's.
+func TestAtomic_BoundHandleRollsBackItsOwnWrites(t *testing.T) {
+	t.Parallel()
+	eachMethod(t, func(m method) bool { return m.unit }, func(t *testing.T, p *pool, m method) {
+		s := newStores(t, p.handle(t))
+		for i, o := range m.outcomes {
+			if o.err == nil {
+				continue
+			}
+			w := seed(t, s, byte(i))
+			was := p.snapshot(t)
+			tx, h := newBound(t, p, t.Context())
+			mustExec(t, tx, p.d.marks(`INSERT INTO notes (id) VALUES (?)`), 2*i)
+			if _, err := m.call(t.Context(), newStores(t, h), o.arg(w)); !errors.Is(err, o.err) {
+				t.Errorf("%s in a transaction = %v, want %v", o.name, err, o.err)
+			}
+			mustExec(t, tx, p.d.marks(`INSERT INTO notes (id) VALUES (?)`), 2*i+1)
+			if err := tx.Commit(); err != nil {
+				t.Fatalf("%s: the caller's commit: %v", o.name, err)
+			}
+			p.requireUnchanged(t, o.name, was)
+			if n := p.count(t, "notes WHERE id IN (?, ?)", 2*i, 2*i+1); n != 2 {
+				t.Errorf("%s: %d of the caller's own two rows are kept", o.name, n)
+			}
+		}
+	})
+}
+
+func TestBoundHandle_CommitsWithTheCaller(t *testing.T) {
+	t.Parallel()
+	eachMethod(t, func(m method) bool { return !m.durable }, func(t *testing.T, p *pool, m method) {
+		s, o := newStores(t, p.handle(t)), m.outcomes[0]
+		for i, commits := range []bool{false, true} {
+			w := seed(t, s, byte(i))
+			was := p.snapshot(t)
+			tx, h := newBound(t, p, t.Context())
+			if result, err := m.call(t.Context(), newStores(t, h), o.arg(w)); err != nil || result != nil && isZero(result) {
+				t.Fatalf("in a transaction = (%+v, %v)", result, err)
+			}
+			end := tx.Rollback
+			if commits {
+				end = tx.Commit
+			}
+			if err := end(); err != nil {
+				t.Fatal(err)
+			}
+			if changed := p.snapshot(t) != was; changed != (commits && m.writes) {
+				t.Errorf("the caller commits: %v; the tables changed: %v", commits, changed)
+			}
+		}
+	})
+}
+
+// PostgreSQL refuses two of these with an error of its own and SQLite stores them, so
+// one rule for both comes before the statement (CWE-20, CWE-158).
+func TestSubject_UnstorableRefused(t *testing.T) {
+	t.Parallel()
+	eachMethod(t, func(m method) bool { return m.subject }, func(t *testing.T, p *pool, m method) {
+		s := newStores(t, p.handle(t))
+		w := seed(t, s, 1)
+		p.w.forget()
+		for name, subject := range map[string]string{
+			"empty": "", "256 bytes": strings.Repeat("a", 256), "not UTF-8": "a\xff", "with a NUL": "a\x00b",
+		} {
+			for _, o := range m.outcomes {
+				a := o.arg(w)
+				a.subject = subject
+				result, err := m.call(t.Context(), s, a)
+				requireFault(t, name+", "+o.name, result, err)
+			}
+		}
+		if ran := p.w.trace(); len(ran) != 0 {
+			t.Errorf("a refused subject ran %q", ran)
+		}
+		a := m.outcomes[0].arg(w)
+		a.subject, a.id, a.handle = strings.Repeat("é", 127)+"a", []byte{9}, []byte{9}
+		if _, err := m.call(t.Context(), s, a); err != nil && !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("a subject of 255 bytes: %v, want it to reach the database", err)
+		}
+	})
+}
+
+// Against a zero now every record, an expired one included, has not expired, and a
+// zero mark is no mark (CWE-613).
+func TestZeroInstant_Refused(t *testing.T) {
+	t.Parallel()
+	eachMethod(t, func(m method) bool { return m.instant }, func(t *testing.T, p *pool, m method) {
+		s := newStores(t, p.handle(t))
+		w := seed(t, s, 1)
+		p.w.forget()
+		for _, o := range m.outcomes {
+			a := o.arg(w)
+			a.at = time.Time{}
+			if m.name == "CredentialStore.MarkCloneSuspected" { // its call adds a second
+				a.at = a.at.Add(-time.Second)
+			}
+			result, err := m.call(t.Context(), s, a)
+			requireFault(t, o.name, result, err)
+		}
+		if ran := p.w.trace(); len(ran) != 0 {
+			t.Errorf("a zero instant ran %q", ran)
+		}
+	})
+}
+
+// elsewhere are the exported calls that take a context and are no method of a store,
+// each with tests of its own.
+var elsewhere = []string{"Handle.Atomic", "Migrate", "SchemaVersion"}
+
+// exportedCalls reads from the source of both packages the name of every exported
+// function and method that takes a context: reflection sees no function, and only the
+// stores it is given.
+func exportedCalls(t *testing.T) []string {
+	t.Helper()
+	var names []string
+	for _, dir := range []string{"../../sqlstore", "../../sqlstore/webauthnstore"} {
+		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range files {
+			if strings.HasSuffix(file, "_test.go") {
+				continue
+			}
+			parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, declared := range parsed.Decls {
+				fn, ok := declared.(*ast.FuncDecl)
+				if !ok || !fn.Name.IsExported() || len(fn.Type.Params.List) == 0 || types.ExprString(fn.Type.Params.List[0].Type) != "context.Context" {
+					continue
+				}
+				name := fn.Name.Name
+				if fn.Recv != nil {
+					receiver := strings.TrimPrefix(types.ExprString(fn.Recv.List[0].Type), "*")
+					if !ast.IsExported(receiver) {
+						continue
+					}
+					name = receiver + "." + name
+				}
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
+// A later store, method or function must not be left out of the tables above.
+func TestRefusals_EveryMethodIsListed(t *testing.T) {
+	t.Parallel()
+	listed := map[string]method{}
+	for _, m := range methods {
+		if _, twice := listed[m.name]; twice {
+			t.Errorf("%s is listed twice", m.name)
+		}
+		listed[m.name] = m
+	}
+	exported := exportedCalls(t)
+	for _, name := range exported {
+		if _, ok := listed[name]; !ok && !slices.Contains(elsewhere, name) {
+			t.Errorf("%s is in no table: list it in methods", name)
+		}
+	}
+	for _, name := range slices.Concat(slices.Collect(maps.Keys(listed)), elsewhere) {
+		if !slices.Contains(exported, name) {
+			t.Errorf("%s is listed and does not exist", name)
+		}
+	}
+	contextType, instantType := reflect.TypeFor[context.Context](), reflect.TypeFor[time.Time]()
+	all := reflect.TypeFor[stores]()
+	for i := range all.NumField() {
+		storeType := all.Field(i).Type
+		for j := range storeType.NumMethod() {
+			fn := storeType.Method(j)
+			name := storeType.Elem().Name() + "." + fn.Name
+			if fn.Type.NumIn() < 2 || fn.Type.In(1) != contextType {
+				continue
+			}
+			m, ok := listed[name]
+			if !ok {
+				continue // reported above
+			}
+			instant, subject := false, false
+			for k := 2; k < fn.Type.NumIn(); k++ {
+				in := fn.Type.In(k)
+				instant = instant || in == instantType
+				if in.Kind() == reflect.Struct && in != instantType {
+					_, has := in.FieldByName("Subject")
+					subject = subject || has
+					for f := range in.NumField() {
+						instant = instant || in.Field(f).Type == instantType
+					}
+				}
+				subject = subject || in.Kind() == reflect.String && storeType.Elem().Name() != "FlowStore"
+			}
+			if m.instant != instant || m.subject != subject {
+				t.Errorf("%s is listed with instant %v and subject %v, and takes %v and %v", name, m.instant, m.subject, instant, subject)
+			}
+		}
+	}
+}
+
+// Whatever fails in the middle of a method, it answers an error that is no answer of
+// the store, leaves nothing half done, and spoils no connection. Only a rollback that
+// fails keeps the answer: the connection is closed, and the unit is undone with it.
+func TestFault_EveryEventInTurn(t *testing.T) {
+	t.Parallel()
+	eachMethod(t, every, func(t *testing.T, p *pool, m method) {
+		s := newStores(t, p.handle(t))
+		n := byte(0)
+		for _, o := range m.outcomes {
+			for _, when := range []phase{before, after} {
+				for nth := 1; ; nth++ {
+					n++
+					w := seed(t, s, n)
+					was := p.snapshot(t)
+					p.w.forget()
+					p.w.failAt(nth, when)
+					result, err := m.call(t.Context(), s, o.arg(w))
+					p.w.unhook()
+					events := slices.DeleteFunc(p.w.events(), func(e event) bool { return e.phase == after })
+					if len(events) < nth {
+						if nth == 1 || !errors.Is(err, o.err) {
+							t.Errorf("%s: without a failure, after %d events: %v", o.name, len(events), err)
+						}
+						break
+					}
+					failed := events[nth-1]
+					what := fmt.Sprintf("%s: a failure %s event %d, %s,", o.name, when, nth, describe(failed))
+					if failed.kind == rollback {
+						if !errors.Is(err, o.err) || !isZero(result) {
+							t.Errorf("%s = (%+v, %v), want the zero value and %v", what, result, err, o.err)
+						}
+					} else {
+						requireFault(t, what, result, err)
+					}
+					if committed := when == after && (failed.kind == commit || !m.unit); !committed || o.err != nil || o.zero {
+						p.requireUnchanged(t, what, was)
+					}
+					requireClean(t, p, int(n))
+				}
+			}
+		}
+	})
+}
+
+func TestFault_ClosedDatabase(t *testing.T) {
+	t.Parallel()
+	eachMethod(t, every, func(t *testing.T, p *pool, m method) {
+		s := newStores(t, p.handle(t))
+		w := seed(t, s, 1)
+		if err := p.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range m.outcomes {
+			result, err := m.call(t.Context(), s, o.arg(w))
+			requireFault(t, o.name, result, err)
+		}
+	})
+}

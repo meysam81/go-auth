@@ -44,8 +44,8 @@ contract.
   test, never a standalone program.
 - Every parser reachable with attacker-controlled bytes has a fuzz target.
 - `.coverage-floor` only rises; lowering a floor is its own reviewed change.
-- The root `go test -race ./...` skips two modules: `examples/sqlitestore`
-  (store changes) and `examples/passkeys/e2e` (Chrome, `CHROME_PATH`).
+- The root `go test -race ./...` skips two modules: `internal/sqltest`
+  (`sqlstore` changes; SQLite and PostgreSQL) and `examples/passkeys/e2e` (Chrome, `CHROME_PATH`).
 - Mutation shows a fix is load-bearing, not correct: a security change also gets
   an adversarial review that attacks the fix itself.
 

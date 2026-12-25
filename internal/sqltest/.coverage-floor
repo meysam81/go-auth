@@ -1,0 +1,15 @@
+# Statement-coverage floors of sqlstore, in percent, as its tests on SQLite and
+# PostgreSQL reach it: the profile of this module's tests over the library's packages
+# (-coverpkg). The sql-store job checks them with .github/coverage-floor.awk.
+#
+# The floors of the same packages in the file at the root hold for what runs without a
+# database, so they say nothing about the statements. Measured at the time of writing:
+# sqlstore 92.7, sqlstore/internal/sqlkit 94.5, sqlstore/webauthnstore 91.5; what is
+# left is refusals that the tests beside the packages reach.
+#
+# A floor only rises; lowering one is a reviewed change of its own.
+#
+# Format: <package path relative to the root module> <floor percent>
+sqlstore 90
+sqlstore/internal/sqlkit 92
+sqlstore/webauthnstore 90
