@@ -61,7 +61,7 @@ func (h *harness) enrollKey(t *testing.T, a *webauthntest.Authenticator, sub web
 func (h *harness) enrollOtherRP(t *testing.T, a *webauthntest.Authenticator, sub webauthn.Subject) {
 	t.Helper()
 	other, err := webauthn.New(webauthn.Config{
-		RPID: "app.example.test", RPName: "Other", Origins: []string{origin}, Now: h.clock.Now,
+		RPID: "app.example.test", RPName: "Other", Origins: []string{origin}, Audit: h.log, Now: h.clock.Now,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -136,6 +136,7 @@ func TestSecondFactor_WithoutUV(t *testing.T) {
 	now := h.clock.Now()
 	want := webauthn.Verified{
 		Subject: alice.ID, CredentialID: a.CredentialID(), AAGUID: aaguid,
+		Proof:   webauthn.ProofOf(h.only(t, alice)),
 		Methods: []amr.Method{amr.HWK}, At: now,
 	}
 	if !reflect.DeepEqual(v, want) {
@@ -315,7 +316,7 @@ func TestSecondFactor_Options(t *testing.T) {
 	}
 }
 
-// Check 3: a caller that requires user verification never gets a pass
+// A caller that requires user verification never gets a pass
 // without it.
 func TestSecondFactor_RequireUV_RefusesWithoutUV(t *testing.T) {
 	t.Parallel()
@@ -372,7 +373,7 @@ func TestSecondFactor_NoCredentials(t *testing.T) {
 	}
 }
 
-// Check 6: bob's authenticator answers alice's ceremony. The virtual
+// Bob's authenticator answers alice's ceremony. The virtual
 // authenticator ignores allowCredentials, as an attacker's client would.
 func TestSecondFactor_OtherSubjectsAuthenticator(t *testing.T) {
 	t.Parallel()
@@ -385,7 +386,7 @@ func TestSecondFactor_OtherSubjectsAuthenticator(t *testing.T) {
 	h.requireStepUpRefused(t, err, alice, bob)
 }
 
-// Check 6: a credential alice holds under another RP ID that shares the
+// A credential alice holds under another RP ID that shares the
 // stores and the origin is not one of her credentials here.
 func TestSecondFactor_CredentialOfOtherRPID(t *testing.T) {
 	t.Parallel()
@@ -402,7 +403,7 @@ func TestSecondFactor_CredentialOfOtherRPID(t *testing.T) {
 	}
 }
 
-// Check 1: the flow was begun for alice; an Expect for anyone else, or for
+// The flow was begun for alice; an Expect for anyone else, or for
 // no one, is refused.
 func TestSecondFactor_ExpectWrongSubject(t *testing.T) {
 	t.Parallel()
@@ -426,7 +427,7 @@ func TestSecondFactor_ExpectWrongSubject(t *testing.T) {
 	}
 }
 
-// Check 6 runs against the credentials the subject holds when Finish runs.
+// The lookup runs against the credentials the subject holds when Finish runs.
 // go-webauthn also requires the subject to still hold every credential the
 // options listed, so removing any of them fails the ceremony in flight.
 func TestSecondFactor_CredentialRemovedMidCeremony(t *testing.T) {
@@ -454,7 +455,7 @@ func TestSecondFactor_CredentialRemovedMidCeremony(t *testing.T) {
 	}
 }
 
-// Check 6: a credential registered after Begin was not offered, so it cannot
+// A credential registered after Begin was not offered, so it cannot
 // answer.
 func TestSecondFactor_CredentialAddedMidCeremony(t *testing.T) {
 	t.Parallel()
@@ -468,7 +469,7 @@ func TestSecondFactor_CredentialAddedMidCeremony(t *testing.T) {
 	h.requireStepUpRefused(t, err, alice)
 }
 
-// Check 8 on the second-factor path.
+// The counter rule on the second-factor path.
 func TestSecondFactor_CounterRegression(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
@@ -486,7 +487,7 @@ func TestSecondFactor_CounterRegression(t *testing.T) {
 	}
 }
 
-// Check 8 after the mark, on the second-factor path: a clone-suspected
+// After the mark, on the second-factor path: a clone-suspected
 // credential stays refused even with a counter that advances, records no use
 // and is not marked again.
 func TestSecondFactor_CloneSuspectedCredential_Refused(t *testing.T) {
@@ -546,7 +547,7 @@ func TestSecondFactor_CloneSuspectedCredential_ForgedSignature(t *testing.T) {
 	}
 }
 
-// Check 8 runs only after a verified signature: a forged assertion carrying a
+// The counter is judged only after a verified signature: a forged assertion carrying a
 // lower counter must not mark the credential, or anyone could lock out its
 // holder.
 func TestSecondFactor_ForgedCounterRegression_DoesNotMark(t *testing.T) {
@@ -559,7 +560,7 @@ func TestSecondFactor_ForgedCounterRegression_DoesNotMark(t *testing.T) {
 	h.requireStepUpRefused(t, err, alice)
 }
 
-// Check 7 on the second-factor path: BE is fixed when the credential is
+// On the second-factor path: BE is fixed when the credential is
 // created.
 func TestSecondFactor_BackupEligibilityChanged(t *testing.T) {
 	t.Parallel()
@@ -627,7 +628,7 @@ func TestSecondFactor_Version1Credential_AdoptsFlags(t *testing.T) {
 	}
 }
 
-// Check 9 on the second-factor path: a write the store did not apply is
+// On the second-factor path: a write the store did not apply is
 // never a pass.
 func TestSecondFactor_RecordAssertionNotApplied(t *testing.T) {
 	t.Parallel()
@@ -724,7 +725,7 @@ func TestSecondFactor_FlowOfAnotherKind(t *testing.T) {
 	})
 }
 
-// Check 2: a cross-origin iframe on another site.
+// A cross-origin iframe on another site.
 func TestSecondFactor_TopOrigin(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
@@ -737,7 +738,7 @@ func TestSecondFactor_TopOrigin(t *testing.T) {
 	h.requireStepUpRefused(t, err, alice)
 }
 
-// Check 2: topOrigin present without crossOrigin.
+// TopOrigin present without crossOrigin.
 func TestSecondFactor_TopOriginOnly(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
@@ -922,7 +923,7 @@ func TestBeginSecondFactor_StoreFault(t *testing.T) {
 			creds := listOverride{CredentialStore: h.creds, list: func(string, string) ([]webauthn.Credential, error) {
 				return []webauthn.Credential{{
 					Version: version, ID: []byte{1, 2, 3}, Subject: alice.ID, RPID: rpID, PublicKey: []byte{4, 5, 6},
-					Algorithm: -7, CreatedAt: time.Unix(1_700_000_000, 0),
+					Algorithm: -7, CreatedAt: time.Unix(1_700_000_000, 0), Confirmation: webauthn.Confirmed,
 				}}, nil
 			}}
 			_, err := h.rp.BeginSecondFactor(t.Context(), h.flows, creds, h.creds, alice.ID, stepUp)

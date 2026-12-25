@@ -9,6 +9,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 
+	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -17,6 +18,12 @@ import (
 type SecondFactorOptions struct {
 	Purpose   string // e.g. "login", "stepup"; bound into the flow, FinishSecondFactor's Expect must name it
 	RequireUV bool   // user verification "required" instead of "preferred"
+
+	// TrustUserVerification says the application has verified another factor of
+	// this subject in the same exchange, such as the password. The assertion may
+	// then establish the credential's user verification; see FinishSecondFactor.
+	// Never set it for a step-up that rests on the session alone.
+	TrustUserVerification bool
 }
 
 // BeginSecondFactor starts an assertion for subject, whom the caller has
@@ -37,10 +44,13 @@ type SecondFactorOptions struct {
 // infrastructure failures that match no sentinel. Error text is for logs,
 // never for a client.
 func (rp *RP) BeginSecondFactor(ctx context.Context, flows store.FlowStore, creds CredentialStore, handles HandleStore, subject string, opts SecondFactorOptions) (Begun, error) {
-	switch {
-	case subject == "":
-		return Begun{}, errors.New("webauthn: subject is required")
-	case opts.Purpose == "":
+	if err := rp.usable(); err != nil {
+		return Begun{}, err
+	}
+	if err := checkSubject(subject); err != nil {
+		return Begun{}, err
+	}
+	if opts.Purpose == "" {
 		return Begun{}, errors.New("webauthn: purpose is required")
 	}
 	list, err := rp.credentials(ctx, creds, subject)
@@ -48,7 +58,8 @@ func (rp *RP) BeginSecondFactor(ctx context.Context, flows store.FlowStore, cred
 		return Begun{}, err
 	}
 	if len(list) == 0 {
-		return Begun{}, fail(ErrInvalidCredentials, "subject holds no credential for this RP ID", nil)
+		return Begun{}, rp.refused(ctx, ceremony{purpose: opts.Purpose, subject: subject},
+			fail(ErrInvalidCredentials, audit.ReasonUnknown, "subject holds no credential for this RP ID", nil))
 	}
 	handle, err := ensureHandle(ctx, handles, subject)
 	if err != nil {
@@ -75,6 +86,7 @@ func (rp *RP) BeginSecondFactor(ctx context.Context, flows store.FlowStore, cred
 		Handle:    handle,
 		RPID:      rp.id,
 		RequireUV: session.UserVerification == protocol.VerificationRequired,
+		TrustUV:   opts.TrustUserVerification,
 		Session:   *session,
 	})
 	if err != nil {
@@ -98,46 +110,85 @@ func (rp *RP) BeginSecondFactor(ctx context.Context, flows store.FlowStore, cred
 // Finish enforces what Begin recorded in the flow: user verification is
 // required only when Begin's opts.RequireUV was set, and Expect carries no UV
 // requirement of its own. Give a UV-required ceremony its own purpose, or
-// check that Verified.Methods holds mfa, which it does only when this
-// assertion verified the user.
+// check Verified.UserVerified.
+//
+// Verified.Methods holds mfa only when this assertion verified the user and the
+// credential's UVInitialized was already true (WebAuthn Level 3 section 7.2 step
+// 24). It becomes true at a registration that verified the user, or here, when
+// Begin's opts.TrustUserVerification was set, this assertion verified the user and
+// the credential is Confirmed; that assertion still reports no mfa. Otherwise a
+// security key registered without a PIN and then stolen could be given one by the
+// thief, and would pass for two factors. The cost falls on a credential registered
+// without user verification: until it was once used beside the password, its
+// sign-in is one factor.
 //
 // A valid signature whose counter did not advance past a non-zero stored
-// counter marks the credential clone-suspected and is ErrCloneSuspected; a
+// counter marks a credential that is not backup eligible clone-suspected and is
+// ErrCloneSuspected; a
 // valid signature of a credential already marked is ErrCloneSuspected too,
 // with no new mark and no recorded use. Either is a *CloneSuspectedError. Every
 // other verification failure is ErrInvalidCredentials: a response larger than
-// 64 KiB and an assertion the store did not record included. A store error is
+// 64 KiB, one from an origin that is not a configured one byte for byte, one with
+// a base64url member that is not the one spelling of its bytes (see
+// FinishRegistration), and an assertion the store did not record included. A store error is
 // returned wrapped. The flow is consumed by every attempt that reaches it, a
 // response that fails to parse included. That Take and the mark must persist
 // when Finish fails: pass a FlowStore outside any transaction you roll back on
 // failure, and commit MarkCloneSuspected (or give it a store of its own)
 // before rolling back. Error text is for logs, never for a client.
 func (rp *RP) FinishSecondFactor(ctx context.Context, flows store.FlowStore, creds CredentialStore, e Expect, response []byte) (Verified, error) {
+	if err := rp.usable(); err != nil {
+		return Verified{}, err
+	}
+	v, regressed, err := rp.finishSecondFactor(ctx, flows, creds, e, response)
+	if err != nil {
+		return Verified{}, rp.refused(ctx, ceremony{purpose: e.Purpose, subject: e.Subject}, err)
+	}
+	if err := rp.record(ctx, audit.SecondFactorVerified{
+		Subject: v.Subject, CredentialRef: audit.CredentialRef(v.CredentialID),
+		UserVerified: v.UserVerified, CounterRegressed: regressed,
+	}); err != nil {
+		return Verified{}, err
+	}
+	return v, nil
+}
+
+// finishSecondFactor is FinishSecondFactor without its event. It reports whether
+// the counter of a backup-eligible credential did not advance.
+func (rp *RP) finishSecondFactor(ctx context.Context, flows store.FlowStore, creds CredentialStore, e Expect, response []byte) (Verified, bool, error) {
 	if len(response) > maxResponseSize {
-		return Verified{}, fail(ErrInvalidCredentials, "response larger than 64 KiB", nil)
+		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonInput, "response larger than 64 KiB", nil)
 	}
 	p, err := rp.takeFlow(ctx, flows, e, KindSecondFactor)
 	if err != nil {
-		return Verified{}, err
+		return Verified{}, false, err
 	}
-	err = refuseKeyMaterial(response)
+	err = refuseUnreadable(response)
 	if err != nil {
-		return Verified{}, err
+		return Verified{}, false, err
 	}
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(response)
 	if err != nil {
-		return Verified{}, fail(ErrInvalidCredentials, "unreadable assertion response", err)
+		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonMalformed, "unreadable assertion response", err)
+	}
+	err = rp.exactOrigin(parsed.Response.CollectedClientData.Origin)
+	if err != nil {
+		return Verified{}, false, err
 	}
 
-	// Check 6, against the credentials the subject holds now: one removed
+	// Looked up among the credentials the subject holds now: one removed
 	// since Begin is simply absent.
 	list, err := rp.credentials(ctx, creds, p.Subject)
 	if err != nil {
-		return Verified{}, refuseStoreFault(err)
+		return Verified{}, false, refuseStoreFault(err)
 	}
 	i := indexOf(list, parsed.RawID)
 	if i < 0 {
-		return Verified{}, fail(ErrInvalidCredentials, "credential not among the subject's credentials for this RP ID", nil)
+		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonUnknown, "credential not among the subject's credentials for this RP ID", nil)
+	}
+	err = refuseOversizedKey(list[i].PublicKey)
+	if err != nil {
+		return Verified{}, false, err
 	}
 	u := newUser(p.Handle, "", "", list)
 	u.creds[i] = assertionCredential(&list[i], parsed.Response.AuthenticatorData.Flags)
@@ -150,7 +201,7 @@ func (rp *RP) FinishSecondFactor(ctx context.Context, flows store.FlowStore, cre
 	// BS=1. Its *protocol.ErrorUnknownCredential, like every refusal here, is
 	// ErrInvalidCredentials.
 	if _, err = rp.wa.ValidateLogin(u, p.Session, parsed); err != nil {
-		return Verified{}, fail(ErrInvalidCredentials, "assertion refused", err)
+		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonSignature, "assertion refused", err)
 	}
-	return rp.settle(ctx, creds, list[i], &parsed.Response.AuthenticatorData, rp.now())
+	return rp.settle(ctx, creds, list[i], &parsed.Response.AuthenticatorData, p.TrustUV, rp.now())
 }

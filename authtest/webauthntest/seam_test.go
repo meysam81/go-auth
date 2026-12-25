@@ -113,8 +113,8 @@ func racedCalls(t *testing.T) []racedCall {
 			return s, s
 		},
 	}))
-	if opened != 6 || len(found) != 6 {
-		t.Fatalf("the suite opened %d stores with a seam and ran a call inside %d others, want 6 and 6", opened, len(found))
+	if opened != 7 || len(found) != 7 {
+		t.Fatalf("the suite opened %d stores with a seam and ran a call inside %d others, want 7 and 7", opened, len(found))
 	}
 	return found
 }

@@ -6,6 +6,53 @@ What an application that uses this library changes when it moves to a newer vers
 
 Newest first.
 
+### `webauthn`: a logger, a confirmation state, and stricter ceremonies
+
+`webauthn.Config.Audit` is required: `New` fails without it. Pass `audit.NewSlog(logger)`, your own
+`audit.Logger`, or `audit.Discard()`.
+
+In your credential store:
+
+- Add a column for `Credential.Confirmation` and write 1 (`Confirmed`) for every credential already
+  stored, or 2 (`Unconfirmed`) for one you know was created with `Conditional: true`. A credential read
+  back with 0 is a store fault and fails its ceremonies, so backfill before the new version serves
+  traffic. Write the field in `Insert`, read it in `List`, and never write it in `RecordAssertion`.
+- In `RecordAssertion`, add `uv_initialized = CASE WHEN :uv = 1 THEN 1 ELSE uv_initialized END`. Never
+  assign the value: a later assertion would undo an earlier one.
+- `RecordAssertion` writes `u.Version` as it is given. It is no longer always `CurrentVersion`, so a
+  store that writes that by itself must stop: an imported credential (`ImportedVersion`) with a non-zero
+  counter keeps its version when an assertion claims backup eligibility.
+- `MarkCloneSuspected` gets a context that the end of the request does not cancel and that ends after ten
+  seconds. Pass it to your database. When the assertion runs in a transaction, begin that with a context
+  that outlives the request: `database/sql` rolls back one whose context ends.
+- Run `webauthntest.Suite`: it checks the first three.
+
+What changes without a compile error:
+
+- `Verified.Methods` holds `mfa` only when the stored `UVInitialized` was already true. A key registered
+  without user verification yields one factor until it has been used once as a second factor begun with
+  `TrustUserVerification`, which you set only when you verified another factor, such as the password, in
+  the same exchange.
+- A passkey created with `Conditional: true` is stored `Unconfirmed`. Its assertions verify, but
+  `FingerprintInputs` answers it as suspended. Until sessions are built on that answer, read
+  `Confirmation` from your store before you accept its sign-in (`Verified` does not carry it), and set it
+  to `Confirmed` only after a step-up and an assertion of that same passkey.
+- A backup-eligible credential is no longer marked for its counter. A mark already set stays until you
+  clear it. A synced passkey imported with a non-zero counter stays judged as bound to its device, so it
+  can still be marked.
+- A registration with any attestation but `none` is refused, except packed self attestation with a zero
+  AAGUID. An RSA key under 2048 bits is refused at registration.
+- Origins are compared byte for byte. `New` refuses one that no browser sends, so remove a default port
+  from your configuration: `https://example.com:443` becomes `https://example.com`. A client that is not
+  a browser must send the origin exactly as you configured it.
+- Client code must send unpadded base64url in every member of the response.
+  `PublicKeyCredential.toJSON()` does (measured with Chrome 158). An encoder of your own must drop the
+  `=` padding, use `-` and `_`, and add no line breaks.
+- An RSA key over 8192 bits is refused at registration, and a stored one at its next assertion.
+- `Subject.ID`, and the subject given to `BeginSecondFactor`, are at most 255 bytes.
+- A conditional registration that is open during the upgrade is refused once; the browser offers it
+  again.
+
 ### `hydra`: only Hydra's own answers count
 
 No call changes its signature. A 404 is `ErrInvalidChallenge`, or a done
