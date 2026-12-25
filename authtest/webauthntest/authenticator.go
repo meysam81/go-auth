@@ -2,10 +2,12 @@ package webauthntest
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -14,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"net/url"
 	"sync"
 
@@ -27,9 +30,15 @@ import (
 // at 0.
 type AuthenticatorConfig struct {
 	// Algorithm is the COSE algorithm of the credential key: -7 (ES256, the
-	// default when zero) or -8 (Ed25519). NewAuthenticator refuses any other
-	// value, -257 (RS256) included.
+	// default when zero), -8 (Ed25519) or -257 (RS256). NewAuthenticator
+	// refuses any other value.
 	Algorithm int
+
+	// RSABits is the modulus size of an RS256 key, at least 1024; 0 is 2048.
+	// NewAuthenticator refuses it for any other algorithm. A large key takes
+	// seconds to generate: to show a relying party refusing one by its size,
+	// set [Ceremony].PublicKey instead.
+	RSABits int
 
 	// AAGUID is reported in the attested credential data at registration.
 	AAGUID [16]byte
@@ -137,12 +146,28 @@ type Ceremony struct {
 	// request it.
 	OmitCredProps bool
 
+	// AttestationFormat is fmt of the attestation object. Register sets it to
+	// "none"; Assert ignores it.
+	AttestationFormat string
+
+	// AttestationStatement is attStmt of the attestation object, encoded as it
+	// is: a map, or an array for the format "compound". Register sets an empty
+	// map. Nothing checks or signs it. Assert ignores it.
+	AttestationStatement any
+
+	// PublicKey is the credential public key, a COSE_Key, in the attested
+	// credential data. Register sets the authenticator's own; nothing checks
+	// another. The response's publicKey member stays the authenticator's own.
+	// Assert ignores it.
+	PublicKey []byte
+
 	// CorruptSignature flips one bit of the assertion signature after signing.
-	// Register refuses it: attestation "none" carries no signature.
+	// Register refuses it: a registration carries no signature.
 	CorruptSignature bool
 
 	// RawECDSA encodes an ES256 assertion signature as raw r||s (64 bytes)
-	// instead of ASN.1 DER. Register and Ed25519 authenticators refuse it.
+	// instead of ASN.1 DER. Register and authenticators of another algorithm
+	// refuse it.
 	RawECDSA bool
 }
 
@@ -162,9 +187,10 @@ type Tamper func(*Ceremony)
 // Assert on the Authenticator running it, or the call deadlocks.
 type Authenticator struct {
 	cfg     AuthenticatorConfig
-	alg     int                // the COSE algorithm: -7 or -8
-	ecKey   *ecdsa.PrivateKey  // ES256; nil for Ed25519
-	edKey   ed25519.PrivateKey // Ed25519; nil for ES256
+	alg     int                // the COSE algorithm: -7, -8 or -257
+	ecKey   *ecdsa.PrivateKey  // ES256; nil for another algorithm
+	edKey   ed25519.PrivateKey // Ed25519; nil for another algorithm
+	rsaKey  *rsa.PrivateKey    // RS256; nil for another algorithm
 	coseKey []byte             // the credential public key as a COSE_Key
 	spki    []byte             // the same key as DER SubjectPublicKeyInfo
 	credID  []byte
@@ -174,12 +200,21 @@ type Authenticator struct {
 	handle  []byte
 }
 
+const (
+	minRSABits     = 1024 // the smallest key crypto/rsa generates
+	defaultRSABits = 2048
+)
+
 // NewAuthenticator returns an authenticator with a fresh key pair and a random
 // 32-byte credential ID.
 func NewAuthenticator(cfg AuthenticatorConfig) (*Authenticator, error) {
 	a := &Authenticator{cfg: cfg, counter: cfg.SignCount, credID: make([]byte, 32)}
 	if _, err := rand.Read(a.credID); err != nil {
 		return nil, fmt.Errorf("webauthntest: credential ID: %w", err)
+	}
+
+	if cfg.RSABits != 0 && (cfg.Algorithm != int(webauthncose.AlgRS256) || cfg.RSABits < minRSABits) {
+		return nil, fmt.Errorf("webauthntest: RSABits %d: want at least %d, with algorithm -257 only", cfg.RSABits, minRSABits)
 	}
 
 	var (
@@ -222,8 +257,26 @@ func NewAuthenticator(cfg AuthenticatorConfig) (*Authenticator, error) {
 			Curve:  int64(webauthncose.Ed25519),
 			XCoord: edPub,
 		}
+	case int(webauthncose.AlgRS256):
+		a.alg = int(webauthncose.AlgRS256)
+		bits := cfg.RSABits
+		if bits == 0 {
+			bits = defaultRSABits
+		}
+		if a.rsaKey, err = rsa.GenerateKey(rand.Reader, bits); err != nil {
+			return nil, fmt.Errorf("webauthntest: generate RS256 key: %w", err)
+		}
+		pub = &a.rsaKey.PublicKey
+		key = webauthncose.RSAPublicKeyData{
+			PublicKeyData: webauthncose.PublicKeyData{
+				KeyType:   int64(webauthncose.RSAKey),
+				Algorithm: int64(webauthncose.AlgRS256),
+			},
+			Modulus:  a.rsaKey.N.Bytes(),
+			Exponent: big.NewInt(int64(a.rsaKey.E)).Bytes(),
+		}
 	default:
-		return nil, fmt.Errorf("webauthntest: algorithm %d is not supported; use -7 (ES256) or -8 (Ed25519)", cfg.Algorithm)
+		return nil, fmt.Errorf("webauthntest: algorithm %d is not supported; use -7 (ES256), -8 (Ed25519) or -257 (RS256)", cfg.Algorithm)
 	}
 
 	if a.coseKey, err = webauthncbor.Marshal(key); err != nil {
@@ -253,7 +306,7 @@ func (a *Authenticator) SetSignCount(n uint32) {
 // PublicKeyCredentialCreationOptionsJSON object (the "publicKey" member, not
 // the object wrapping it); the result is the browser's
 // PublicKeyCredential.toJSON() of the new credential, with attestation "none"
-// and the Level 3 members authenticatorData, publicKey (DER
+// unless a Tamper names another, and the Level 3 members authenticatorData, publicKey (DER
 // SubjectPublicKeyInfo) and publicKeyAlgorithm. The authenticator remembers
 // user.id as the credential's user handle. The counter does not move.
 func (a *Authenticator) Register(optionsJSON []byte, origin string, t ...Tamper) ([]byte, error) {
@@ -282,25 +335,29 @@ func (a *Authenticator) Register(optionsJSON []byte, origin string, t ...Tamper)
 		CredentialID:      bytes.Clone(a.credID),
 		UserHandle:        bytes.Clone(opts.User.ID),
 		ReportedAlgorithm: a.alg,
+
+		AttestationFormat:    string(protocol.AttestationFormatNone),
+		AttestationStatement: map[string]any{},
+		PublicKey:            bytes.Clone(a.coseKey),
 	}
 	apply(&c, t)
 	if c.CorruptSignature || c.RawECDSA {
-		return nil, errors.New("webauthntest: attestation none carries no signature; CorruptSignature and RawECDSA apply to Assert")
+		return nil, errors.New("webauthntest: a registration carries no signature; CorruptSignature and RawECDSA apply to Assert")
 	}
 	if len(c.CredentialID) > math.MaxUint16 {
 		return nil, fmt.Errorf("webauthntest: credential ID of %d bytes does not fit attested credential data", len(c.CredentialID))
 	}
 
-	attested := make([]byte, 0, len(a.cfg.AAGUID)+2+len(c.CredentialID)+len(a.coseKey))
+	attested := make([]byte, 0, len(a.cfg.AAGUID)+2+len(c.CredentialID)+len(c.PublicKey))
 	attested = append(attested, a.cfg.AAGUID[:]...)
 	attested = binary.BigEndian.AppendUint16(attested, uint16(len(c.CredentialID)))
 	attested = append(attested, c.CredentialID...)
-	attested = append(attested, a.coseKey...)
+	attested = append(attested, c.PublicKey...)
 
 	authData := authenticatorData(&c, attested)
-	attestationObject, err := webauthncbor.Marshal(noneAttestation{
-		Format:    "none",
-		Statement: map[string]any{},
+	attestationObject, err := webauthncbor.Marshal(attestationObjectCBOR{
+		Format:    c.AttestationFormat,
+		Statement: c.AttestationStatement,
 		AuthData:  authData,
 	})
 	if err != nil {
@@ -467,12 +524,20 @@ func (a *Authenticator) attachment() (attachment, transport string) {
 }
 
 // sign signs data as WebAuthn requires: ES256 over its SHA-256 digest (ASN.1
-// DER, or raw r||s when raw is set), Ed25519 over the data itself.
+// DER, or raw r||s when raw is set), RS256 over the same digest, Ed25519 over the
+// data itself.
 func (a *Authenticator) sign(data []byte, raw bool) ([]byte, error) {
-	if a.ecKey == nil {
+	if a.edKey != nil {
 		return ed25519.Sign(a.edKey, data), nil
 	}
 	digest := sha256.Sum256(data)
+	if a.rsaKey != nil {
+		sig, err := rsa.SignPKCS1v15(rand.Reader, a.rsaKey, crypto.SHA256, digest[:])
+		if err != nil {
+			return nil, fmt.Errorf("webauthntest: sign: %w", err)
+		}
+		return sig, nil
+	}
 	if !raw {
 		sig, err := ecdsa.SignASN1(rand.Reader, a.ecKey, digest[:])
 		if err != nil {
@@ -582,11 +647,11 @@ type collectedClientData struct {
 	TopOrigin   string `json:"topOrigin,omitempty"`
 }
 
-// noneAttestation is an attestation object in the "none" format.
-type noneAttestation struct {
-	Format    string         `cbor:"fmt"`
-	Statement map[string]any `cbor:"attStmt"`
-	AuthData  []byte         `cbor:"authData"`
+// attestationObjectCBOR is an attestation object of any format.
+type attestationObjectCBOR struct {
+	Format    string `cbor:"fmt"`
+	Statement any    `cbor:"attStmt"`
+	AuthData  []byte `cbor:"authData"`
 }
 
 // credentialJSON is PublicKeyCredential.toJSON().

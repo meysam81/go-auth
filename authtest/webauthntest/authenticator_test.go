@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"strings"
 	"testing"
 
@@ -256,6 +257,122 @@ func TestAuthenticator_Ed25519_RegistersAndAsserts(t *testing.T) {
 	})
 }
 
+func TestAuthenticator_RS256_RegistersAndAsserts(t *testing.T) {
+	t.Parallel()
+	testRegistersAndAsserts(t, webauthntest.AuthenticatorConfig{
+		Algorithm:    -257,
+		AAGUID:       aaguid,
+		UserVerified: true,
+		CounterStep:  1,
+	})
+}
+
+// attested registers a with opts of its own and returns what go-webauthn's
+// parser reads back: nothing is verified, so any attestation object passes.
+func attested(t *testing.T, a *webauthntest.Authenticator, tampers ...webauthntest.Tamper) protocol.AttestationObject {
+	t.Helper()
+	creation, _, err := newRP(t).BeginRegistration(&user{id: []byte("user-handle")})
+	if err != nil {
+		t.Fatalf("BeginRegistration: %v", err)
+	}
+	resp, err := a.Register(marshal(t, creation.Response), origin, tampers...)
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	parsed, err := protocol.ParseCredentialCreationResponseBytes(resp)
+	if err != nil {
+		t.Fatalf("ParseCredentialCreationResponseBytes: %v", err)
+	}
+	return parsed.Response.AttestationObject
+}
+
+func TestAuthenticator_RSABits(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ bits, want int }{{0, 2048}, {1024, 1024}, {2047, 2047}, {2048, 2048}, {3072, 3072}} {
+		a := newAuthenticator(t, webauthntest.AuthenticatorConfig{Algorithm: -257, RSABits: tt.bits})
+		cose := attested(t, a).AuthData.AttData.CredentialPublicKey
+		key, err := webauthncose.ParsePublicKey(cose)
+		if err != nil {
+			t.Fatalf("RSABits %d: ParsePublicKey: %v", tt.bits, err)
+		}
+		pk, ok := key.(webauthncose.RSAPublicKeyData)
+		if !ok {
+			t.Fatalf("RSABits %d: the attested key is a %T", tt.bits, key)
+		}
+		if got := new(big.Int).SetBytes(pk.Modulus).BitLen(); got != tt.want || pk.Algorithm != -257 {
+			t.Errorf("RSABits %d: modulus of %d bits, algorithm %d, want %d and -257", tt.bits, got, pk.Algorithm, tt.want)
+		}
+	}
+	for _, cfg := range []webauthntest.AuthenticatorConfig{
+		{Algorithm: -257, RSABits: 1023},
+		{Algorithm: -257, RSABits: -1},
+		{RSABits: 2048},
+		{Algorithm: -7, RSABits: 2048},
+		{Algorithm: -8, RSABits: 2048},
+	} {
+		if _, err := webauthntest.NewAuthenticator(cfg); err == nil {
+			t.Errorf("NewAuthenticator(Algorithm %d, RSABits %d) = nil error, want an error", cfg.Algorithm, cfg.RSABits)
+		}
+	}
+}
+
+// Register encodes any attestation a test names, so a relying party can be
+// shown refusing it. The untampered ceremony has none.
+func TestAuthenticator_AttestationShapes(t *testing.T) {
+	t.Parallel()
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{})
+	if o := attested(t, a); o.Format != "none" || o.AttStatement == nil || len(o.AttStatement) != 0 {
+		t.Errorf("untampered: format %q, statement %v, want none and an empty map", o.Format, o.AttStatement)
+	}
+	for _, format := range []string{"none", "packed", "tpm", "android-key", "apple", "fido-u2f", "compound", "made-up"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			var statement any = map[string]any{"sig": []byte{1, 2, 3}}
+			if format == "compound" {
+				statement = []any{map[string]any{"fmt": "none", "attStmt": map[string]any{}}}
+			}
+			o := attested(t, a, func(c *webauthntest.Ceremony) { c.AttestationFormat, c.AttestationStatement = format, statement })
+			if o.Format != format {
+				t.Errorf("format = %q, want %q", o.Format, format)
+			}
+			if format == "compound" {
+				if len(o.SubStatements) != 1 || o.SubStatements[0].Format != "none" || len(o.AttStatement) != 0 {
+					t.Errorf("compound statement = %+v, %v, want one of format none", o.SubStatements, o.AttStatement)
+				}
+				return
+			}
+			sig, ok := o.AttStatement["sig"].([]byte)
+			if !ok || !bytes.Equal(sig, []byte{1, 2, 3}) || len(o.AttStatement) != 1 {
+				t.Errorf("statement = %v, want the one given", o.AttStatement)
+			}
+		})
+	}
+}
+
+func TestAuthenticator_AttestedPublicKey(t *testing.T) {
+	t.Parallel()
+	a := newAuthenticator(t, webauthntest.AuthenticatorConfig{})
+	var own []byte
+	got := attested(t, a, func(c *webauthntest.Ceremony) { own = c.PublicKey }).AuthData.AttData.CredentialPublicKey
+	if len(own) == 0 || !bytes.Equal(got, own) || keyAlgorithm(t, got) != -7 {
+		t.Errorf("untampered: attested key %x, want the authenticator's own %x", got, own)
+	}
+	forged, err := webauthncbor.Marshal(webauthncose.RSAPublicKeyData{
+		PublicKeyData: webauthncose.PublicKeyData{KeyType: int64(webauthncose.RSAKey), Algorithm: int64(webauthncose.AlgRS256)},
+		Modulus:       bytes.Repeat([]byte{0xff}, 256),
+		Exponent:      []byte{1, 0, 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got = attested(t, a, func(c *webauthntest.Ceremony) { c.PublicKey = forged }).AuthData.AttData.CredentialPublicKey; !bytes.Equal(got, forged) {
+		t.Errorf("attested key = %x, want the one given, %x", got, forged)
+	}
+	if got = attested(t, a).AuthData.AttData.CredentialPublicKey; !bytes.Equal(got, own) {
+		t.Error("a tampered key outlived its ceremony")
+	}
+}
+
 func TestNewAuthenticator_Algorithms(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -265,7 +382,7 @@ func TestNewAuthenticator_Algorithms(t *testing.T) {
 		{0, -7},
 		{-7, -7},
 		{-8, -8},
-		{-257, 0}, // RS256: valid COSE, not offered by the virtual authenticator
+		{-257, -257},
 		{-35, 0},
 		{1, 0},
 	}
@@ -309,7 +426,7 @@ func TestAuthenticator_TamperOrigin_FailsVerification(t *testing.T) {
 
 func TestAuthenticator_CorruptSignature_FailsSignature(t *testing.T) {
 	t.Parallel()
-	for _, alg := range []int{-7, -8} {
+	for _, alg := range []int{-7, -8, -257} {
 		w := newRP(t)
 		a := newAuthenticator(t, webauthntest.AuthenticatorConfig{Algorithm: alg})
 		u, _ := register(t, w, a)
@@ -744,15 +861,17 @@ func TestAuthenticator_SignatureTampers_RefusedWhereNothingIsSigned(t *testing.T
 		}
 	}
 
-	edAuth := newAuthenticator(t, webauthntest.AuthenticatorConfig{Algorithm: -8})
-	u, _ := register(t, w, edAuth)
-	request, _, err := w.BeginLogin(u)
-	if err != nil {
-		t.Fatalf("BeginLogin: %v", err)
-	}
-	raw := func(c *webauthntest.Ceremony) { c.RawECDSA = true }
-	if _, err = edAuth.Assert(marshal(t, request.Response), origin, raw); err == nil {
-		t.Error("Ed25519 Assert with RawECDSA = nil error, want an error")
+	for _, alg := range []int{-8, -257} {
+		a := newAuthenticator(t, webauthntest.AuthenticatorConfig{Algorithm: alg})
+		u, _ := register(t, w, a)
+		request, _, err := w.BeginLogin(u)
+		if err != nil {
+			t.Fatalf("BeginLogin: %v", err)
+		}
+		raw := func(c *webauthntest.Ceremony) { c.RawECDSA = true }
+		if _, err = a.Assert(marshal(t, request.Response), origin, raw); err == nil {
+			t.Errorf("Assert with algorithm %d and RawECDSA = nil error, want an error", alg)
+		}
 	}
 }
 

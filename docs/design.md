@@ -127,7 +127,7 @@ what its row lists, beside the standard library.
 | `audit`                                                                 | built                   | the closed event vocabulary, a required `Logger`, `Discard`, a `log/slog` adapter                                                                                     | `amr`                                                                                     | none                                                                      |
 | `keyring`                                                               | built                   | key ids and states, per-purpose subkeys, self-describing digests and sealed values, two-phase rotation, the `Secret` type                                             | none                                                                                      | `golang.org/x/crypto`                                                     |
 | `httpx`                                                                 | designed                | outbound clients                                                                                                                                                      | none                                                                                      | none                                                                      |
-| `hash`                                                                  | built                   | password hashing: argon2id written, bcrypt imported, parameter bounds, a concurrency limiter, equal-cost verification                                                 | none                                                                                      | `golang.org/x/crypto` (`argon2`, `bcrypt`)                                |
+| `hash`                                                                  | designed                | password hashing: argon2id written, bcrypt imported, parameter bounds, a concurrency limiter, equal-cost verification                                                 | none                                                                                      | `golang.org/x/crypto` (`argon2`, `bcrypt`)                                |
 | `token`                                                                 | designed                | one-time secrets: mint, keyed digest, check, single-winner consume, invalidation per subject                                                                          | `keyring`, `audit`, `store`                                                               | none                                                                      |
 | `attempt`                                                               | built                   | attempt budgets: fixed-window counters, keyed budget keys, the password sign-in guard, its step-up marks, client network buckets                                      | `keyring`, `audit`                                                                        | none                                                                      |
 | `jwtx`                                                                  | built                   | typed JWT issue and verify, one issuer and verifier per token family                                                                                                  | `keyring`, `amr`                                                                          | none                                                                      |
@@ -135,7 +135,7 @@ what its row lists, beside the standard library.
 | `totp`                                                                  | designed                | RFC 6238 enrolment and verification, sealed secrets, durable replay guard, failure cap                                                                                | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `recovery`                                                              | designed                | single-use codes, keyed subject-bound digests, atomic spend                                                                                                           | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `challenge`                                                             | designed                | typed second-step and step-up store, opaque hand-off token, per-class budgets, the step-up rule                                                                       | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
-| `webauthn`                                                              | built, changes designed | registration, second-factor and passkey ceremonies                                                                                                                    | `store`, `amr`, `audit`                                                                   | `github.com/go-webauthn/webauthn`                                         |
+| `webauthn`                                                              | built                   | registration, second-factor and passkey ceremonies                                                                                                                    | `store`, `amr`, `audit`                                                                   | `github.com/go-webauthn/webauthn`                                         |
 | `oidcrp`                                                                | designed                | relying party for OpenID Connect and plain OAuth 2.0; presets as data: handshake in, verified facts out                                                               | `keyring`, `audit`, `store`, `httpx`                                                      | `github.com/coreos/go-oidc/v3` (with `go-jose/v4`), `golang.org/x/oauth2` |
 | `httpmw`                                                                | designed                | the session cookie, origin guards, client address, credential extraction, session and access-token middleware                                                         | `keyring`, `audit`, `amr`, `session`, `jwtx`                                              | none                                                                      |
 | `oauthrs`                                                               | built                   | bearer extraction, introspection under required choices, protected-resource metadata, challenges                                                                      | `internal/outbound`                                                                       | none                                                                      |
@@ -1022,281 +1022,7 @@ part boundaries, and printing: `Secret`, `Key` and `Ring`, bare and nested, unde
 
 ### 6.5 `hash`: password hashing
 
-`hash` turns a password into a stored string and checks a password against one, under one policy value
-built at start-up: argon2id is written, bcrypt is read so that existing rows keep working. It never
-stores, looks up or changes anything, never applies a lockout or counts an attempt, never rewrites a
-stored string by itself, and never decides which minimum length a subject needs.
-
-#### Surface
-
-```go
-package hash
-
-type Argon2id struct { // cost of the strings Hash writes; all required
-	MemoryKiB uint32 // 19456 to 1048576
-	Time      uint32 // 2 to 10
-	Threads   uint8  // 1 to 16, a constant of the deployment
-}
-
-func RecommendedArgon2id() Argon2id // m=19456 KiB, t=2, p=1
-
-type BcryptImport struct{ /* unexported */ } // zero value refused
-func NoBcrypt() BcryptImport
-func ImportBcrypt(dummyCost int) BcryptImport // verifies up to cost 15; dummyCost 4 to 15
-
-type OtherParams struct{ /* unexported */ } // other argon2id sets stored strings use; zero refused
-func NoOtherParams() OtherParams
-func StoredAlso(sets ...Argon2id) OtherParams // 1 to 3 sets
-
-type Blocklist interface {
-	// Blocked is asked when a password is set, never at sign-in. It must not keep or log password.
-	Blocked(ctx context.Context, password []byte, words []string) (bool, error)
-}
-
-func NoBlocklist() Blocklist
-
-type Config struct { // every field required
-	Params             Argon2id
-	MaxStoredMemoryKiB uint32 // Params.MemoryKiB to 1048576: a stored string asking for more is not run
-	Bcrypt             BcryptImport
-	Other              OtherParams
-	Blocklist          Blocklist
-	MaxBytes           int // 256 to 4096: longer input is refused unhashed
-	Concurrency        int // at least 1: calls running a KDF at once
-}
-
-type Policy struct{ /* unexported */ } // the only way to hash or verify
-
-func New(cfg Config) (*Policy, error)
-
-type NewPassword struct {
-	Password []byte
-	MinRunes int      // required, 8 to MaxBytes: the floor for this account
-	Words    []string // words of this account, handed to the Blocklist
-}
-
-type Result struct {
-	NeedsRehash bool
-	NewEncoded  string // set iff NeedsRehash; write by compare-and-swap on the string verified
-}
-
-func (p *Policy) Check(ctx context.Context, np NewPassword) error
-func (p *Policy) Hash(ctx context.Context, np NewPassword) (string, error) // Check, then argon2id
-func (p *Policy) Verify(ctx context.Context, password []byte, encoded string) (Result, error)
-func (p *Policy) Equalise(ctx context.Context, password []byte) error // Verify's work, ErrMismatch
-func (p *Policy) ValidateImported(encoded string) error            // runs no KDF
-
-// RejectedError carries the reason a person must be told; it matches ErrRejected.
-type RejectedError struct {
-	Reason             Rejection // RejectionUnset, TooShort, TooLong, ContainsNUL, Blocklisted
-	MinRunes, MaxBytes int
-}
-
-var (
-	ErrMismatch    = errors.New("hash: mismatch")             // every refusal of Verify and Equalise
-	ErrRejected    = errors.New("hash: password rejected")    // Check
-	ErrUnsupported = errors.New("hash: unsupported encoding") // ValidateImported
-)
-```
-
-`New` refuses a parameter outside its bounds, a zero `BcryptImport` or `OtherParams`, a set the parser
-would refuse or whose `m`, `t`, `p` equal those of `Params` or of another set, and a nil `Blocklist`.
-A nil or zero `Policy` errors and runs nothing. One `Policy` per process, because the concurrency bound
-is per value. `MaxBytes` starts at 256 because 64 characters must be accepted (NIST SP 800-63B-4
-3.1.1.2), which in UTF-8 can take 256 bytes.
-
-`Verify` and `Equalise` answer every refusal with `ErrMismatch`: wrong, empty or over-long password,
-unreadable stored string, none at all. A context ended while waiting for a slot or before the first run,
-and a `Blocklist` error, are infrastructure failures (the context error stays findable with
-`errors.Is`); a `MinRunes` out of range is a plain error. No error text holds the password or the string.
-
-**`Check`**, first refusal winning: over `MaxBytes` bytes; holds a NUL (bcrypt and many clients treat it
-as an end or a repeat); fewer than `MinRunes` code points (an invalid byte counts as one); blocklisted.
-No composition rules. The blocklist compares the whole password, and `Words` is how the account's name
-and address reach it. `Check` finishes before `Hash` takes a concurrency slot, so a blocklist service
-outage cannot stop sign-ins. NIST asks 15 characters where the password is the only factor and 8 where
-it is one of two: the application passes `MinRunes`, and on dropping a last second factor checks the
-length at the next password sign-in, the only time the password is in hand.
-
-#### Stored formats
-
-| Written by           | Exact form                                                                                                                     |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `Hash`, `NewEncoded` | `$argon2id$v=19$m=<m>,t=<t>,p=<p>$<salt>$<tag>`: 16 random salt bytes, 32-byte tag, unpadded standard base64, no leading zeros |
-| imported only        | `$2a$`, `$2b$` or `$2y$`, two-digit cost, `$`, 53 characters of `./A-Za-z0-9` (60 bytes)                                       |
-
-`Verify` reads only these forms. argon2id: at most 255 bytes; `v=19`; `m`, `t`, `p` in that order and no
-other, digits only, within their types; `p` 1 to 16, `t` 1 to 10, `m` from `8*p` to
-`MaxStoredMemoryKiB`; salt 8 to 64 bytes, tag 16 to 64 bytes; strict unpadded base64 with CR and LF
-refused first (Go's decoder skips them). bcrypt: cost 04 to 15, and the two unused bits of the last
-character zero (bcrypt compares the tag as text, so no password matches a tag with one set). Anything
-else is unreadable: no KDF runs with its parameters, the answer is that of a wrong password, and
-`ValidateImported` is how an operator finds it. The tag is compared in constant time. The parser is strict because `argon2` panics on a zero
-tag length, a large `m` is gigabytes for one call, and `bcrypt` accepts unknown prefixes and trailing
-bytes. The verify bounds sit far below the `Params` bounds so a weak import verifies once and is
-rewritten. Strings are unkeyed: no key id, no rotation.
-
-`NeedsRehash` is true for every bcrypt match (the NUL case below excepted) and for an argon2id match
-whose `m`, `t`, `p`, salt or tag length differs from what `Hash` writes, in either direction: rewriting
-only upward would leave stronger rows costing more for good. An operator who wants them kept raises
-`Params`.
-
-**Rollback and parameter changes ship in two releases.** A binary that cannot read an algorithm cannot
-sign those subjects in. Moving from another writer: first verify with `Policy` while still setting with
-the old writer and writing no `NewEncoded`; then set with `Hash` and write rehashes. Changing
-parameters or `MaxBytes`: first raise `MaxStoredMemoryKiB` and `MaxBytes` (still accepting only the old
-password length); then change `Params`, list the old set in `StoredAlso` and accept longer passwords.
-Going back one release is safe, two is not. A dormant account keeps its old string; a set stays listed
-until no string uses it or the operator accepts that those accounts are tellable by time. Lowering a
-maximum, or moving to `NoBcrypt` with bcrypt strings left, locks their owners out; `ValidateImported`
-over the column finds them first.
-
-#### Work and time
-
-**The KDF runs a call makes depend on the stored string and the input length, never on whether the
-password matches**, or a right guess is told apart by time past a sign-in ceiling and on a refused
-account. One attempt has fixed places: one argon2id run at `Params`, one per `StoredAlso` set, and under
-`ImportBcrypt` one bcrypt run at `dummyCost`. Each is filled once. A stored string takes its place, the
-rest run dummies, except that the `Params` place hashes the real password under a fresh salt when the
-stored string is elsewhere (which is also how `NewEncoded` is made). An argon2id string at no listed set
-costs one run more. An empty or over-long password runs nothing, for every string alike.
-
-- Every bcrypt run gets the first 72 bytes, and a longer password never matches a bcrypt string however
-  the run ended (CVE-2025-22228 class). A writer that truncated at 72 leaves strings whose owners reset.
-- Input to which bcrypt gives the key of a shorter input never matches a bcrypt string: bcrypt puts a NUL
-  after its input and repeats the whole to 72 bytes, so the password, a NUL and the password again has the
-  key of the password, and NUL bytes alone have the key of the empty password. One input at most matches a
-  bcrypt string, and none matches the string of an empty password.
-- A bcrypt match on input holding a NUL reports no rehash: `Check` would refuse to set that password.
-- One concurrency slot covers a whole call, its runs one after another. A length refusal takes none. The
-  context is checked after the slot and before the first run.
-
-Equal cost covers: unknown identifier, no password, unreadable string, current argon2id, listed set,
-bcrypt at `dummyCost`. It does not cover a string no place matches (other argon2id parameters or
-lengths, another bcrypt cost) until it is rewritten, nor the application's own work around the call.
-
-#### The application's two writes
-
-The package declares no store and calls none. The password string and version sit on the subject's own
-row and take two atomic writes, each judged by the affected-row count:
-
-| Write                                     | Guarantee                                                                                                                  |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| rehash                                    | compare-and-swap on the verified string; changes the string and nothing else                                               |
-| set, change, reset, invalidation, removal | compare-and-swap on the password version, raising it by one; the subject's credential epoch (`amr`) rises in the same unit |
-
-A store without transactions does each as one script. `authtest/hashtest` races them:
-
-```go
-type Store interface {
-	Add(ctx context.Context, subject string) error // no password, version 0
-	Read(ctx context.Context, subject string) (encoded string, version uint64, err error) // "" is none
-	// Write sets encoded ("" removes) and raises the version, only while the version is version.
-	Write(ctx context.Context, subject string, version uint64, encoded string) (bool, error)
-	// Swap replaces old with new and changes nothing else; "" is never old.
-	Swap(ctx context.Context, subject, old, new string) (bool, error)
-}
-```
-
-#### Orders the application keeps
-
-The numbered sign-in order with its budgets is `attempt`'s. After a match it runs: invalidation check,
-account checks, `Succeeded`, rehash, second factor, mint. `Succeeded` resets budgets, so it waits until
-the sign-in is not refused.
-
-**Signing in.**
-
-1. Read the session fingerprint first, then string and version in one read, so a change landing after the
-   fingerprint refuses the mint.
-2. Call `Verify`; call `Equalise` for an unknown identifier, a subject with no password, and past the
-   budget's `Stop` (`Closed`), where the stored string is never compared: one answer at one cost whatever
-   the counters say. `Stop` bounds guesses, not work; the request limiter and source budgets bound work.
-   A `Blocked` attempt is answered before the lookup and runs neither.
-3. An invalidated password is answered and counted exactly as `ErrMismatch`, at every decision: no
-   `Succeeded`, sources charged, no step-up mail flagged, no rehash. Anything else confirms a leak.
-4. Apply every other account refusal only after a match: before it, the refusal tells a stranger the
-   account exists.
-5. Write `NewEncoded` after 3, 4 and `Succeeded` and before any second factor, while the password is in
-   hand. Past the sign-in ceiling write nothing: a write there happens only for a right password.
-6. The rehash fails closed. Unless one row changed with no error, read string and version again, outside
-   any failed transaction; continue only if the read succeeds, the version is the one verified, the
-   string is unchanged or `Verify` accepts the new one, and the account checks pass. A failed write on an
-   unchanged row denies nobody; a reset that raced it does. No loop.
-7. The session proof is `amr.PasswordVersion(v)` of the row the sign-in continued on. The version rises
-   on every set, change, reset, invalidation and removal, never on a rehash, and never restarts: a
-   repeated value would revive an old fingerprint. The credential epoch rises with it, so that an earlier
-   credential set never matches again when a revoke is late or lost. After a restore from backup, revoke
-   every session. An application not using `session` compares the version again when it issues one.
-
-**Setting, changing, removing.**
-
-8. A signed-in person proves first, or a stolen session adds a way in that outlives it. With a current
-   password, verify it under an `attempt.Limiter` keyed on the subject, hit before the compare and apart
-   from the sign-in budgets; a holder of a second factor proves that too. Without one, a sign-in is no
-   proof, however recent: the proof is a passkey assertion that verified the user (`challenge`), or the
-   mailed single-use link of the reset path, which sets a first password and never creates or removes a
-   factor.
-9. Hash outside any transaction.
-10. In one transaction: invalidate reset tokens and every token the change makes stale, write string and
-    next version predicated on the `v` read before the proof, raise the epoch, end other sessions; then
-    re-stamp the acting one. No row changed refuses the whole change. The predicate is the version
-    because a sign-in may rehash meanwhile. Split stores: invalidate, write, revoke; the write's commit
-    records the revoke as owed, which is retried until acknowledged and runs before any further change,
-    and the change is not reported done before it. Every error fails the request.
-11. An operator's set, change or removal follows rule 10: a surviving link or session keeps an intruder.
-12. After a set, change, removal or reset, tell the subject at an address on record.
-
-**Resetting.** It also serves an account that has no password: it sets one, and never creates or removes a
-factor.
-
-13. Reset needs a token store with `Finder`. Check the token unspent, then read `v`, before `Hash`: a bad
-    token costs no KDF, and the subject gives `MinRunes` and `Words`.
-14. `Hash` outside any transaction; a refused password leaves the link working.
-15. In one transaction: lock the account row first, as every credential change does, so a reset and a
-    change cannot deadlock; consume (one caller wins), invalidate other reset tokens, write predicated on
-    `v`, raise the epoch, revoke sessions. No row changed means a change landed first: error. Any error
-    undoes all.
-16. Split stores: consume, invalidate, write predicated on `v`, revoke, the owed revoke recorded as in
-    rule 10. Any error, or no row changed, fails the request. A crash before the write leaves dead links
-    and the old password.
-
-**Registration and import.**
-
-17. Where an existing address is answered like a new one, both build `NewPassword` from the request alone
-    and both call `Hash`, the existing one discarding the string: a floor or word from the stored account
-    would name it, and `Equalise` does not cost what `Hash` does. An attempt budget stands in front.
-18. An import calls `ValidateImported` on every string. `Verify` and rehash never apply `Check`.
-
-#### Audit, dependencies
-
-No events: the package holds no subject; the application records sign-in failures and password changes.
-It imports the standard library and `golang.org/x/crypto` (`argon2`, `bcrypt`), no package of this module.
-
-#### Out, and residuals
-
-Out: scrypt and PBKDF2 importers (no population needs them); a pepper or keyed pre-hash (its loss voids
-every password, and pre-hashing another system's hash invites shucking); Unicode normalisation (the
-bytes given are the bytes hashed; adding it later changes which bytes existing strings were made from,
-so an application that normalises does so from its first password); a compromised-password service (a
-`Blocklist` the application writes); exporting the salt (nothing needs it).
-
-Residuals: the equal-cost limits above; `Concurrency` times `MaxStoredMemoryKiB` is the least memory
-hostile rows can claim; waiting callers are unbounded, so requests carry deadlines and sit behind a
-budget; whoever writes the stored string sets the password; a bcrypt string made from the form
-password, NUL, password is matched by the single password alone, not by the longer form; a sign-in
-past the ceiling does not rehash.
-
-#### How it is proven
-
-The package records every KDF run (algorithm, parameters, input length), and tests compare the records
-across right and wrong passwords and account kinds; duration tests, run in a CI step without the race
-detector, compare medians across account kinds and `Verify` against `Equalise`. Hostile parameters,
-forms and base64 are refused without running, golden strings come from other implementations, and the
-parser and `Check` are fuzzed. The rehash order is a compiled sample raced in the package's tests.
-The mutant stores of `authtest/hashtest` (read-then-write `Swap` or `Write`, a `Swap` ignoring the old
-string or raising the version, a restarting version) must fail it; `sqlstore` brings its run on SQLite
-and Postgres. The rules of the application (invalidation, check order, `Closed`, fresh proof, reset
-races, the decoy, the epoch) become named tests of the complete example.
+Designed; not yet built. Its contract is published with the package.
 
 ### 6.6 `token`: one-time secrets
 
@@ -2416,120 +2142,360 @@ Designed; not yet built. Its contract is published with the package.
 
 ### 6.16 `webauthn`: ceremonies
 
-A thin, opinionated layer over `github.com/go-webauthn/webauthn`. go-webauthn
-does the parsing and the cryptography; this package decides what is allowed,
-binds every ceremony to its purpose, and owns the checks go-webauthn leaves to
-its caller. The types and store interfaces are in the package's doc comments.
+#### Purpose
 
-**Configuration.** `New` refuses a configuration where an origin's host is
-neither the RP ID nor a subdomain of it, and an origin with a trailing slash, a
-path or an uppercase host (never normalised). Origins are compared exactly and
-are `https`, except `http://localhost` for development; the RP ID is never
-derived from a request header and is fixed for the life of every credential.
-Cross-origin iframes are refused (`topOrigin` present). Algorithms default to
-EdDSA, ES256, RS256 (`-8, -7, -257`); the timeout defaults to five minutes, at
-most fifteen. Attestation conveyance is `none`.
+Registration, second-factor and discoverable sign-in ceremonies over `github.com/go-webauthn/webauthn`.
+The package decides what is allowed, binds every ceremony to its purpose, and owns the checks
+go-webauthn leaves to its caller. It never sees a user record, never serves HTTP, never mints a session
+and never treats a registration as a proof of anything about who is signed in.
 
-**Subjects and user handles.** The library never sees a user record: a ceremony
-takes a `Subject` (the application's opaque key, a name a credential manager
-shows, a display name). The user handle (`user.id`) is 64 bytes from
-`crypto/rand`, created once per subject through `HandleStore.Ensure` and never
-changed, and never the subject ID. Reusing it means a second registration on the
-same authenticator replaces that authenticator's discoverable credential instead
-of piling up a duplicate.
+#### Surface
 
-**Credential versions.** `Version` is the credential's schema version, set by the
-library. Version 1 (`ImportedVersion`) marks a credential imported from v1,
-whose backup flags were never recorded: its first assertion records the flags
-instead of comparing them and moves it to the current version. The adoption has
-one race: two concurrent assertions of a synced Version 1 credential (counter
-0), both read before either writes, carrying valid signatures with different BE.
-Both match the conditional update (`sign_count = 0` still holds), so the last
-write's flags stand; an assertion that reads the credential after the first
-write sees the current version and is refused on BE. Two valid signatures with
-different flags need the credential's private key, so this is not an outside
-attack; closing it would add a version condition to `RecordAssertion` and change
-the store contract.
+```go
+type Config struct {
+	RPID       string           // required; fixed for the life of every credential
+	RPName     string           // required
+	Origins    []string         // required, compared exactly; https, or http://localhost when RPID is localhost
+	Audit      audit.Logger     // required; audit.Discard() records nothing by name
+	Algorithms []int            // nil = -8, -7, -257; otherwise a subset without duplicates
+	Timeout    time.Duration    // 0 = 5 minutes; 30 seconds to 15 minutes
+	Now        func() time.Time // nil = time.Now
+}
 
-**Ceremonies.**
+type RP struct{ /* unexported */ }
 
-| Functions                                  | When                                                         | Options sent                                                                                                                                                                                                                                        | UV                                                                                |
-| ------------------------------------------ | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `BeginRegistration` / `FinishRegistration` | an authenticated subject adds a credential                   | `excludeCredentials` = the subject's credentials; passkey: `residentKey: required`; security key: `residentKey: discouraged`, `hints: ["security-key"]`, `authenticatorAttachment: "cross-platform"`; optional `mediation: "conditional"` (passkey) | required for a passkey (preferred when conditional), preferred for a security key |
-| `BeginPasskey` / `FinishPasskey`           | sign-in with no identifier                                   | no `allowCredentials`; usable with `mediation: "conditional"` (autofill) or modal                                                                                                                                                                   | required                                                                          |
-| `BeginSecondFactor` / `FinishSecondFactor` | a subject the caller has already authenticated, or a step-up | `allowCredentials` = the subject's credentials                                                                                                                                                                                                      | preferred; the caller may require it                                              |
+func New(cfg Config) (*RP, error)
 
-Every `Begin` writes one flow holding the ceremony kind, the caller's purpose
-(`"login"`, `"stepup"`, …), the subject when known, the RP ID and the
-go-webauthn session data, and returns options the browser's
-`PublicKeyCredential.parseCreationOptionsFromJSON` /
-`parseRequestOptionsFromJSON` accepts. Every `Finish` takes the flow (single
-use), checks kind, purpose and subject against the caller's `Expect`, accepts
-the browser's `toJSON()` output, refuses a response over 64 KiB unparsed, and
-returns verified facts only: subject, credential ID, user verification, backup
-flags, AAGUID, the `amr` methods and the time.
+// The store.Flow kinds. A Finish takes only its own.
+const (
+	KindRegistration = "webauthn.register"
+	KindPasskey      = "webauthn.passkey"
+	KindSecondFactor = "webauthn.second_factor"
+)
 
-**Checks the package owns.** go-webauthn verifies the signature, the challenge,
-`type`, the origin against the configured list, the RP ID hash and the flags it
-is asked to require. This package adds, in order, each a test named for the
-attack:
+type CredentialStore interface {
+	Insert(ctx context.Context, c Credential) error
+	List(ctx context.Context, subject, rpID string) ([]Credential, error)
+	RecordAssertion(ctx context.Context, u AssertionUpdate) (applied bool, err error)
+	MarkCloneSuspected(ctx context.Context, subject string, id []byte, at time.Time) error
+}
 
-1. The flow exists, is unexpired and unconsumed (atomic `Take`), of the expected
-   kind and purpose, and, when the ceremony names a subject, for that subject.
-2. `topOrigin` absent.
-3. User presence set, except for a conditional create (WebAuthn Level 3 §7.1
-   verifies UP only when mediation is not conditional). User verification set
-   when the ceremony requires it; a passkey sign-in without it is refused, never
-   downgraded.
-4. Registration: algorithm in the allow-list; credential ID absent for every
-   subject (`Insert` → `ErrDuplicate`, which the application must not resolve
-   by re-binding); BE=0 with BS=1 refused.
-5. Discoverable assertion: the user handle is present (a response without one is
-   malformed, `ErrInvalidCredentials`) and resolves to a subject; the credential
-   ID is among that subject's credentials for this RP ID. Either miss is
-   `ErrUnknownCredential`. The lookup runs only after the client data's type,
-   challenge, origin, crossOrigin and topOrigin, the RP ID hash, UP and UV pass:
-   a response failing one is `ErrInvalidCredentials` and reads neither store.
-6. Second-factor assertion: the credential was listed in `allowCredentials` and
-   is among the flow subject's credentials for this RP ID when `Finish` runs. A
-   miss is `ErrInvalidCredentials`, never `ErrUnknownCredential`: the caller
-   already knows the subject.
-7. BE equals the stored value (it never changes; a change is refused and
-   logged); BE=0 with BS=1 refused; a new BS is stored.
-8. Counter: stored and received both 0 is normal (synced passkeys never count).
-   Received greater than stored advances. Otherwise, with a non-zero stored
-   counter, the credential is marked clone-suspected and the ceremony fails with
-   `ErrCloneSuspected`. A credential already marked is refused with
-   `ErrCloneSuspected` once its signature verifies, whatever its counter, with no
-   new mark or recorded use, until the application clears the mark after the
-   owner confirms, or deletes the credential. The
-   error is a `*CloneSuspectedError` naming the subject and the credential,
-   with `New` set when this ceremony set the mark. A canonical DER ECDSA
-   signature is required.
-9. `RecordAssertion` must apply; `applied=false` fails the ceremony. A failed
-   write is never a pass.
+type HandleStore interface {
+	Ensure(ctx context.Context, subject string, h []byte) ([]byte, error)
+	Subject(ctx context.Context, handle []byte) (string, error)
+}
 
-**Not included.** An attestation policy (`direct`/`enterprise`, an AAGUID
-allow-list, FIDO MDS3 the operator downloads under its own terms); an AAGUID
-naming table (the community list carries no license, so the application supplies
-names); a Related Origin Requests helper; PRF and largeBlob support.
+type CredentialKind uint8
 
-**Key material is refused.** Whatever go-webauthn's unsolicited-output policy,
-no `Finish` accepts a response whose `clientExtensionResults` carries PRF
-results (a `prf` object whose `results` member is anything but `null`, `{}`
-included) or `hmacGetSecret` output (a member of that name that is anything but
-`null`): that is key material the authenticator derived for the client, which a
-server must never receive. The names `clientExtensionResults`, `prf`, `results`
-and `hmacGetSecret` are compared after JSON unescaping under Unicode simple
-case folding (`strings.EqualFold`), the folding `encoding/json` applies to
-member names, so `ſ` (U+017F) matches `s`; every member of a duplicated name is
-examined, so no spelling a decoder might accept passes; a response the check
-cannot read is refused, never passed.
-`prf.enabled` alone, and a `prf` whose `results` is `null`, are left to the
-configured policy. The check runs right after the flow is taken and checked
-(check 1), before go-webauthn parses the response, so a refused response has
-consumed the flow; the answer is `ErrInvalidCredentials`. A client that uses
-PRF removes its output before it posts the response.
+const (
+	KindUnset   CredentialKind = 0 // refused
+	Passkey     CredentialKind = 1
+	SecurityKey CredentialKind = 2
+)
+
+const (
+	ImportedVersion uint16 = 1
+	CurrentVersion  uint16 = 2
+)
+
+type RegistrationOptions struct {
+	Kind        CredentialKind
+	Purpose     string // required
+	Conditional bool   // Passkey only
+}
+
+type PasskeyOptions struct {
+	Purpose     string // required
+	Conditional bool
+}
+
+type SecondFactorOptions struct {
+	Purpose   string // required
+	RequireUV bool
+	// TrustUserVerification says the application has verified another factor of
+	// this subject in the same exchange, such as the password.
+	TrustUserVerification bool
+}
+
+func (rp *RP) ID() string // "" on a nil or zero RP
+
+type Confirmation uint8 // zero is a store fault; Confirmed = 1, Unconfirmed = 2
+
+// Credential is persisted one column per field.
+type Credential struct {
+	Version          uint16 // 0 or above CurrentVersion on load is a store fault
+	ID               []byte
+	Subject          string
+	RPID             string
+	PublicKey        []byte // COSE_Key
+	Algorithm        int
+	AAGUID           [16]byte // an unsigned claim of the client
+	Transports       []string
+	SignCount        uint32
+	BackupEligible   bool  // fixed at creation; an unsigned claim at registration
+	BackupState      bool
+	UVInitialized    bool  // an unsigned claim at registration; false after a conditional one
+	Confirmation     Confirmation // Unconfirmed after a conditional create, until the owner confirms it
+	Discoverable     *bool // a hint
+	CreatedAt        time.Time
+	LastUsedAt       time.Time
+	CloneSuspectedAt time.Time // non-zero: refused until the application clears it
+}
+
+type Verified struct {
+	Subject        string
+	CredentialID   []byte
+	Proof          amr.Proof // {amr.PasskeyInput, the credential's input id}
+	UserVerified   bool      // the flag of this assertion
+	BackupEligible bool
+	BackupState    bool
+	AAGUID         [16]byte     // never a basis for policy
+	Methods        []amr.Method // hwk or swk, plus mfa when user verification counts
+	At             time.Time
+}
+
+type Subject struct {
+	ID          string // the application's opaque key; 1 to 255 bytes
+	Name        string // required: shown by credential managers
+	DisplayName string
+}
+
+// AssertionUpdate is the one write an assertion makes.
+type AssertionUpdate struct {
+	Subject        string
+	CredentialID   []byte
+	PrevSignCount  uint32 // applies only while the stored counter equals this
+	SignCount      uint32 // never lower than PrevSignCount
+	BackupEligible bool
+	BackupState    bool
+	UVInitialized  bool // true sets the stored value; false leaves it
+	Version        uint16
+	At             time.Time
+}
+
+type Begun struct {
+	FlowID    string
+	Options   json.RawMessage
+	Mediation string // "" or "conditional"
+}
+
+// Expect names what a Finish requires of the flow. Write keyed literals.
+type Expect struct{ FlowID, Purpose, Subject string }
+
+func (rp *RP) BeginRegistration(ctx context.Context, flows store.FlowStore, creds CredentialStore, handles HandleStore, sub Subject, opts RegistrationOptions) (Begun, error)
+func (rp *RP) FinishRegistration(ctx context.Context, flows store.FlowStore, creds CredentialStore, e Expect, response []byte) (Credential, error)
+func (rp *RP) BeginPasskey(ctx context.Context, flows store.FlowStore, opts PasskeyOptions) (Begun, error)
+func (rp *RP) FinishPasskey(ctx context.Context, flows store.FlowStore, creds CredentialStore, handles HandleStore, e Expect, response []byte) (Verified, error)
+func (rp *RP) BeginSecondFactor(ctx context.Context, flows store.FlowStore, creds CredentialStore, handles HandleStore, subject string, opts SecondFactorOptions) (Begun, error)
+func (rp *RP) FinishSecondFactor(ctx context.Context, flows store.FlowStore, creds CredentialStore, e Expect, response []byte) (Verified, error)
+
+func ProofOf(c Credential) amr.Proof                    // the one builder of a passkey proof
+func FingerprintInputs(creds []Credential) amr.Inputs   // all held; marked and unconfirmed suspended
+
+var (
+	ErrInvalidCredentials = errors.New("webauthn: invalid credentials")
+	ErrUnknownCredential  = errors.New("webauthn: unknown credential")
+	ErrCloneSuspected     = errors.New("webauthn: clone suspected")
+)
+
+type CloneSuspectedError struct {
+	Subject      string
+	CredentialID []byte
+	New          bool // this ceremony set the mark
+}
+```
+
+`New` refuses an empty relying party, a nil `Audit`, an incoherent RP ID and origin set, and an origin
+that is not written as a browser writes it (a default port, for instance); every
+method of a nil or zero `RP` returns a plain error. `RegistrationOptions` holds `Kind`, `Purpose`
+(required) and `Conditional` (passkeys only); `SecondFactorOptions` holds `Purpose`, `RequireUV` and
+`TrustUserVerification`, which says the application verified another factor of this subject in the same
+exchange. A required `Audit` makes an existing `New` fail at run time while an API diff shows only an
+added field, so the change is declared as breaking.
+
+A passkey's input id is its credential id followed by `CreatedAt` in microseconds, truncated before the
+insert. An authenticator chooses its credential id, so the id alone is not new on every change: removing
+a credential and registering the same id again would restore an earlier fingerprint.
+`FingerprintInputs` must be given every credential that can sign the subject in, unconfirmed ones and
+clone-marked ones
+included: a credential left out is not held, and the floor falls. A failed list is an error of the
+credential reader, never an empty list.
+
+#### Invariants and orders
+
+The checks of a ceremony are the flow, `topOrigin`, user presence and verification, algorithm and
+credential id, discoverable lookup, listed credential, backup flags, counter and recorded assertion. In
+addition:
+
+1. **Attestation is `none`.** A registration is accepted only with `fmt` `none` and an empty statement,
+   or with packed self attestation and an all-zero AAGUID, which a client passes through unchanged when
+   `none` was asked. That statement is discarded unverified and everything else is refused, before
+   go-webauthn verifies anything, so no attestation verifier ever runs on client input.
+2. **RSA keys under 2048 bits or over 8192 bits are refused at registration**, before go-webauthn
+   verifies anything. The cost of one verification grows with the modulus: measured, 1.3 ms at 8192 bits
+   and 2.2 s at 360000 bits, a key that fits in a response. The upper bound also holds for a stored key at
+   every assertion, before its signature is checked; the lower bound is a rule of registration only.
+3. **User verification counts only once established** (WebAuthn Level 3 sections 4 and 7.2).
+   - A registration that is not conditional sets `UVInitialized` from its own flag. Passkey
+     registrations require user verification unless conditional.
+     - A conditional registration leaves it false, since nothing shows a person was asked for anything,
+       and stores the credential `Unconfirmed` (rule 15). No assertion of an unconfirmed credential sets
+       it.
+   - `mfa` is reported only when this assertion has UV and the stored value is true.
+   - A second-factor ceremony with `TrustUserVerification` establishes it (and reports no `mfa` that
+     time). Nothing else sets it and nothing clears it.
+     The reason: a key registered without a PIN and then stolen can be given one by the thief.
+4. **Signature counter.** A backup-eligible credential is never marked for its counter, because synced
+   passkeys copy it; the stored value keeps the higher of the two. A device-bound credential whose
+   counter does not advance past a non-zero stored one is marked. A marked credential stays refused.
+   Backup eligibility comes from the stored credential.
+   - For an imported credential it was never recorded. An assertion records it and adopts the credential,
+     unless the stored counter is not zero and the assertion claims backup eligibility: then only the
+     counter is recorded, and the credential keeps its imported version and its stored backup flags.
+   - Until it is adopted, an imported credential with a non-zero counter is judged device-bound, whatever
+     its row or the assertion says. So a copy of its key cannot exempt itself, and the real key is not
+     refused for what the copy claimed.
+   - The cost: a genuinely synced passkey that was imported with a non-zero counter stays judged
+     device-bound.
+5. **PRF results, `hmacGetSecret` output and every unrequested extension output are refused.**
+6. **A registration proves nothing about the session.** No signature of the new key is checked, so an
+   application adds no method for it; it asserts the new credential.
+7. **Every `Finish` sits behind the origin guard.** A flow is not bound to a browser.
+8. **Every registration, removal and clone mark set or cleared raises the credential epoch** in the same
+   unit, and registration and removal revoke the other sessions. The epoch stops an earlier set of
+   credentials from returning and fences a late or lost revoke.
+9. **Ceremony flows.** A `Finish` checks the flow id's grammar and then takes with its own kind, so an
+   application's own flow cannot be burned through a ceremony. Flow stores sit outside any transaction
+   a failure rolls back, or the flow is taken first with `store.TakeFirst`.
+10. **Enrolment order.** A _step-up_ is a `challenge` one-shot for one action. A _mailbox proof_ is a
+    single-use `token`, mailed to a verified address and redeemed in the same session, bound to the
+    session family, the action and the epoch; it is no factor.
+    1. Step up before `BeginRegistration`, with the ceremony purpose naming the session family. A sign-in
+       is no proof: a subject without a password uses a passkey that verifies the user, or first sets a
+       password through a mailed link.
+    2. A subject with no second factor also needs a mailbox proof (so do TOTP enrolment and recovery
+       code generation). Without it someone who knows only the password plants a factor that a reset
+       does not remove, and the owner is locked out.
+    3. Read the state (`before`) before the first write. In one transaction with the insert: raise the epoch
+       once, revoke the other sessions, and generate a recovery sheet when this is the first factor. The
+       floor rises at once although nothing shows the authenticator kept the key, so once that committed the
+       codes are returned even if a later step of the request fails.
+    4. Keep the acting session. When it meets the new floor, `session.Restamp`. When it does not, it
+       asserts the new credential in a confirming request and re-authenticates with the cookie and the
+       `session.ConfirmTicket` sealed after the commit. `Added` holds every credential the transaction added,
+       the sheet included. `AuthTime` moves only when the
+       request verified a credential held before the change, or a stolen session could chain changes.
+    5. A conditional create is offered only to a session that meets `amr.MultiFactor` and is fresh within a
+       window the application names, and only when the subject holds a usable TOTP secret or passkey and no
+       suspended second-factor entry (else the inert key would raise a floor nothing meets). Its ceremony
+       purpose names the session family, its transaction is that of step 3 conditional on the epoch recorded
+       at `BeginRegistration`, and the session is kept with `Restamp`. The key is unconfirmed (rule 15).
+11. **Removal order.** Step up (the credential being removed may supply a proof); delete, raise the
+    epoch, revoke the other sessions and discard open challenges; re-authenticate without that
+    credential's proof, or end the session. A password alone never removes the only passkey. A removal never leaves only suspended second-factor
+    entries: a migration placeholder is cleared with it, and a removal that would leave only a marked or
+    unconfirmed passkey is refused.
+12. **Clone marks.** The owner is notified of a new mark. A client that hangs up does not lose it:
+    `MarkCloneSuspected` is called with the request's values, without its cancellation, and with ten
+    seconds of its own. A store that does not answer in that time is an infrastructure error, and no event
+    is recorded. A transaction around an assertion is begun with a context that outlives the request, since
+    `database/sql` rolls back one whose context ends. The mark survives a rolled-back request (the transaction commits on
+    `ErrCloneSuspected`, or the mark is written again). A new mark raises the epoch, so every session of
+    the subject ends at its next request. To clear one: step up with something else, revoke every
+    family, and clear only if that succeeded, raising the epoch.
+13. **The unknown-credential signal** (`signalUnknownCredential`) is sent only when the credential store
+    is known complete; after a restore it would make browsers delete live passkeys.
+14. **Cap the credential count** in the application: every ceremony loads all of a subject's credentials.
+
+15. **A conditionally created credential is unconfirmed and proves nothing.** It is stored `Unconfirmed`
+    and `FingerprintInputs` answers it as held and suspended, so no sign-in, second step, step-up or
+    re-authentication accepts it. A conditional create asks no gesture and no proof: whoever holds a
+    stolen session can plant a software key, and a key worth one factor would be the second factor of a
+    step-up, or complete a sign-in beside a known password. The owner confirms it behind the ordinary
+    step-up, which it cannot satisfy, plus an assertion of that very credential (purpose naming the
+    session family), in one transaction conditional on the step-up's epoch that marks it `Confirmed`,
+    raises the epoch and revokes the other sessions; the session is kept with `Reauthenticate`. Cost: a
+    silently created passkey signs nobody in until confirmed once.
+16. **Origins are compared byte for byte**, in every ceremony and before go-webauthn compares them its own
+    way, which folds letter case and ignores a default port, a path, a query, a fragment and user
+    information. Each of those spellings is refused.
+17. **One spelling per value.** Every base64url member of a response must be canonical: no padding, no
+    white space or line break, no non-zero trailing bits. Measured: Chrome 158.0.8127.88 sends every
+    member that way through `PublicKeyCredential.toJSON()`. Client code that encodes by itself sends
+    unpadded base64url.
+
+#### Store methods
+
+- `Insert`: a credential id is held by at most one subject; `store.ErrDuplicate` means that and nothing else.
+- `List`: a read of the writer, never a replica.
+- `RecordAssertion`: compare-and-set on the counter, counting matched rows; only ever raises
+  `UVInitialized`; writes the version it is given, which is not always the current one; never writes the
+  clone mark.
+- `MarkCloneSuspected`: one update; `store.ErrNotFound` when no row matches. Its context is not ended by
+  the request (rule 12).
+- `HandleStore.Ensure`: create-if-absent; a handle held by another subject is an error and is never moved.
+- `HandleStore.Subject`: exact byte comparison.
+
+No method takes `now`: a write carries its time in its arguments and none decides expiry.
+
+#### Persisted formats
+
+The flow payload is JSON (`purpose`, `subject`, `handle`, `rp_id`, `require_uv`, `trust_uv`,
+`conditional`, go-webauthn's session data; an absent flag is false). A go-webauthn bump may fail the
+ceremonies in flight once. Flow ids are 32 random bytes in base64url. User handles are 64 random bytes
+and never change. A clone mark already set stays set until the application clears it. The passkey input id is part of session records: changing it ends every session proved by a passkey. `Confirmation` is one column; `RecordAssertion`
+never writes it.
+
+#### Audit events
+
+`passkey_registered` (recorded before the insert, so no credential exists without its event),
+`passkey_signed_in` and `second_factor_verified` (with whether a synced counter regressed),
+`passkey_clone_suspected` (after the mark) and `webauthn_refused` (with a reason). Events name a
+credential by `audit.CredentialRef`. `passkey_registered` means a registration verified and offered to the
+store; a duplicate id is followed by a refusal. A refusal that cannot be recorded keeps its sentinel and also
+matches `audit.ErrNotRecorded`; a success that cannot be recorded returns nothing and matches only that
+error. An infrastructure failure or a programming error emits nothing.
+
+#### Dependencies
+
+`github.com/go-webauthn/webauthn` (pinned exactly); `store`, `amr`, `audit`.
+
+#### Out, and residuals
+
+- Attestation policy, AAGUID allow-lists and the metadata service: later; no AAL3 claim until then.
+- No option to ignore unrequested extension output, no stored credential kind, no session-stamp function
+  (the input id replaces it).
+- The counter rule reads assertions in the order in which they arrive. Backup eligibility is what the
+  authenticator states at registration; vouching for it takes attestation, which is out (above).
+- Enrolling a first second factor takes the password and the mailbox (rule 10). The owner is mailed about
+  a conditionally created passkey, which proves nothing until it is confirmed (rule 15).
+- A recovery sheet the user does not keep, with a lost passkey, needs an operator.
+- `RecordAssertion` applies one assertion per non-zero stored counter. A concurrent one that was not applied
+  is begun again.
+- `UVInitialized` set by a registration is the client's unsigned claim, made by whoever registered the
+  credential.
+- A discoverable sign-in finds the credential before it checks the signature, which needs the stored key;
+  section 5 (F-29) covers what its refusals say.
+- Every `Begin` writes a flow; rate-limit unauthenticated ones.
+
+#### Proof
+
+What an application does with a conditional passkey, and the enrolment order, need a session, so their tests
+come with the complete example (`examples/complete`), which is not yet built
+(`TestStepUp_ConditionalKeyIsNotASecondFactor`, `TestSignIn_ConditionalKeyDoesNotCompletePassword`,
+`TestConditional_DoesNotRestartUpgradeWindow`, `TestConfirmConditional_NeedsStepUpAndItsOwnAssertion`,
+`TestEnrol_ConditionalFinishFromAnotherSessionRefused`,
+`TestEnrol_ConditionalNotOfferedWithPlaceholder`, `TestEnrol_RestampAddedIncludesGeneratedSheet`,
+`TestEnrolPasskey_ConfirmSetupFailureStillReturnsCodes`).
+
+The package's own attack tests cover every attestation shape, the counter and user-verification rules (conditional create
+included), an imported credential's clone that claims backup eligibility, a request canceled before and during
+the mark, weak and oversized keys, every spelling of an origin and of a base64url member that is not the
+canonical one, the negative table of WebAuthn Level 3 sections 7.1 and 7.2 for all three
+ceremonies, the W3C section 16 vectors, the flow rules, the proof id and each audit row with a failing
+logger. Fuzz targets cover the three `Finish` paths, the key-material guard, the strict base64url check and the
+assertion behind a known challenge. `authtest/webauthntest` fails mutant stores for read-then-write assertion recording, a cleared mark, the current version written whatever the update says, a lowered `UVInitialized`, a written or dropped `Confirmation`, per-subject uniqueness, a moved handle, a collated handle
+comparison and a silent mark of no row.
 
 ### 6.17 `oauthrs`: protected resource
 
@@ -2809,17 +2775,15 @@ that ignores the kind among others; for `webauthntest` a store that loses `Confi
 moving `Ensure`, case-folded handles and a mark that succeeds on no row. Mutants never run inside an
 application's own `Suite` call. The seam rules have their own tests.
 
-**A virtual authenticator.** `webauthntest.NewAuthenticator` (ES256 and Ed25519,
-attestation `none`, settable flags and counters, and hooks that forge a wrong
+**A virtual authenticator.** `webauthntest.NewAuthenticator` (ES256, Ed25519 and RS256,
+any attestation shape, settable flags and counters, and hooks that forge a wrong
 origin, RP ID hash, challenge or type) gives every check in §6.16 a test that
 produces the attack, not a mock that pretends to. A real browser drives the
 example in CI, because only a browser shows that what `toJSON()` sends is what
 the library accepts, and the suites run against a reference SQLite store
 (`examples/sqlitestore`).
 
-Built today: `flowtest`, `webauthntest`, `sessiontest`, `attempttest` and `hashtest`; every other suite
-arrives with its package, and the broken stores for `Confirmation` and `UVInitialized` with the change
-that adds the fields they need.
+Built today: `flowtest`, `webauthntest`, `sessiontest` and `attempttest`; every other suite arrives with its package.
 
 ### 6.22 Examples
 

@@ -2,6 +2,7 @@ package webauthn
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 
+	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -66,6 +68,9 @@ func validPayload(rp *RP) flowPayload {
 		Handle:    []byte{1, 2, 3},
 		RPID:      rp.ID(),
 		RequireUV: true,
+
+		Conditional: true, // as the session's mediation
+
 		Session: gowebauthn.SessionData{
 			Challenge:            "Y2hhbGxlbmdlLWNoYWxsZW5nZQ",
 			RelyingPartyID:       rp.ID(),
@@ -144,6 +149,9 @@ func TestTakeFlow_StoreFaults(t *testing.T) {
 		{"register flow names no subject", func(p *flowPayload) { p.Subject = "" }},
 		{"session user ID differs from the handle", func(p *flowPayload) { p.Session.UserID = []byte{9} }},
 		{"handle differs from the session user ID", func(p *flowPayload) { p.Handle = nil }},
+		{"conditional without the session's mediation", func(p *flowPayload) { p.Session.Mediation = "" }},
+		{"the session's mediation without conditional", func(p *flowPayload) { p.Conditional = false }},
+		{"register flow trusts user verification", func(p *flowPayload) { p.TrustUV = true }},
 		{"session requested prf", func(p *flowPayload) { p.Session.Extensions.Requested = append(p.Session.Extensions.Requested, "prf") }},
 		{"session requested hmacCreateSecret", func(p *flowPayload) {
 			p.Session.Extensions.Requested = append(p.Session.Extensions.Requested, "hmacCreateSecret")
@@ -214,13 +222,15 @@ func TestTakeFlow_PasskeyStoreFaults(t *testing.T) {
 			p.RequireUV = false
 			p.Session.UserVerification = protocol.VerificationPreferred
 		}, true},
+		{"passkey flow trusts user verification", func(p *flowPayload) { p.TrustUV = true }, true},
+		{"passkey flow records a conditional create", func(p *flowPayload) { p.Conditional = true }, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rp := newTestRP(t)
 			p := validPayload(rp)
-			p.Subject, p.Handle, p.Session.UserID = "", nil, nil
+			p.Subject, p.Handle, p.Session.UserID, p.Conditional = "", nil, nil, false
 			tc.edit(&p)
 			flows := newMapFlows()
 			id, err := rp.putFlow(t.Context(), flows, KindPasskey, &p)
@@ -255,6 +265,8 @@ func TestTakeFlow_SecondFactorStoreFaults(t *testing.T) {
 		{"valid", func(*flowPayload) {}, false},
 		{"second-factor flow names no subject", func(p *flowPayload) { p.Subject = "" }, true},
 		{"user verification records disagree", func(p *flowPayload) { p.RequireUV = false }, true},
+		{"without trust in user verification", func(p *flowPayload) { p.TrustUV = false }, false},
+		{"second-factor flow records a conditional create", func(p *flowPayload) { p.Conditional = true }, true},
 		{"no allowed credentials", func(p *flowPayload) { p.Session.AllowedCredentialIDs = nil }, true},
 		{"session user ID differs from the handle", func(p *flowPayload) { p.Session.UserID = []byte{9} }, true},
 		{"handle differs from the session user ID", func(p *flowPayload) { p.Handle = nil }, true},
@@ -265,6 +277,7 @@ func TestTakeFlow_SecondFactorStoreFaults(t *testing.T) {
 			rp := newTestRP(t)
 			p := validPayload(rp)
 			p.Session.Extensions, p.Session.CredParams, p.Session.Mediation = protocol.SessionExtensions{}, nil, ""
+			p.Conditional, p.TrustUV = false, true
 			tc.edit(&p)
 			flows := newMapFlows()
 			id, err := rp.putFlow(t.Context(), flows, KindSecondFactor, &p)
@@ -282,5 +295,107 @@ func TestTakeFlow_SecondFactorStoreFaults(t *testing.T) {
 				t.Fatalf("err = %v, want a store-fault ErrInvalidCredentials", err)
 			}
 		})
+	}
+}
+
+// take stores p as a flow of kind and takes it back.
+func take(t *testing.T, kind string, p *flowPayload) (flowPayload, error) {
+	t.Helper()
+	rp, flows := newTestRP(t), newMapFlows()
+	id, err := rp.putFlow(t.Context(), flows, kind, p)
+	if err != nil {
+		t.Fatalf("putFlow: %v", err)
+	}
+	return rp.takeFlow(t.Context(), flows, Expect{FlowID: id, Purpose: p.Purpose, Subject: p.Subject}, kind)
+}
+
+func requireFlowRefused(t *testing.T, err error) {
+	t.Helper()
+	requireInvalidOnly(t, err)
+	if f, ok := errors.AsType[*failure](err); !ok || f.why != audit.ReasonFlow {
+		t.Fatalf("err = %v, want a refusal for %s", err, audit.ReasonFlow)
+	}
+}
+
+// The attack: a conditional create that is read as an ordinary one stores a key
+// nobody asked for as its owner's. A flow written before the package kept the
+// record names only the mediation, and is refused once; the reverse is a store
+// fault.
+func TestTakeFlow_ConditionalRecordsDisagree(t *testing.T) {
+	t.Parallel()
+	for _, conditional := range []bool{true, false} {
+		for _, mediation := range []protocol.CredentialMediationRequirement{protocol.MediationConditional, protocol.MediationDefault} {
+			p := validPayload(newTestRP(t))
+			p.Conditional, p.Session.Mediation = conditional, mediation
+			_, err := take(t, KindRegistration, &p)
+			if conditional == (mediation == protocol.MediationConditional) {
+				if err != nil {
+					t.Errorf("conditional %v, mediation %q: %v", conditional, mediation, err)
+				}
+				continue
+			}
+			requireFlowRefused(t, err)
+		}
+	}
+}
+
+// Each flag belongs to one ceremony. In a flow of another it is a store fault, not
+// something to ignore: a trust nobody gave must not wait for a reader.
+func TestTakeFlow_FlagsOfAnotherCeremony(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		kind string
+		edit func(*flowPayload)
+	}{
+		{KindRegistration, func(p *flowPayload) { p.TrustUV = true }},
+		{KindPasskey, func(p *flowPayload) { p.TrustUV, p.Conditional = true, false }},
+		{KindPasskey, func(*flowPayload) {}}, // conditional, as validPayload is
+		{KindSecondFactor, func(*flowPayload) {}},
+	} {
+		p := validPayload(newTestRP(t))
+		if tc.kind == KindPasskey {
+			p.Subject, p.Handle, p.Session.UserID = "", nil, nil
+		}
+		tc.edit(&p)
+		_, err := take(t, tc.kind, &p)
+		requireFlowRefused(t, err)
+	}
+}
+
+// A flow of an ordinary ceremony reads the same before and after the flags
+// existed, so the ceremonies in flight during an upgrade go on.
+func TestFlow_AbsentFlagsAreFalse(t *testing.T) {
+	t.Parallel()
+	p := validPayload(newTestRP(t))
+	p.Conditional, p.Session.Mediation = false, ""
+	b, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var members map[string]json.RawMessage
+	if err = json.Unmarshal(b, &members); err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{"trust_uv", "conditional"} {
+		if v, ok := members[flag]; ok {
+			t.Errorf("the payload of an ordinary ceremony names %s: %s", flag, v)
+		}
+	}
+	got, err := take(t, KindRegistration, &p)
+	if err != nil || got.TrustUV || got.Conditional {
+		t.Fatalf("TrustUV %v, Conditional %v, err %v; want false, false, nil", got.TrustUV, got.Conditional, err)
+	}
+
+	for _, p := range []flowPayload{{TrustUV: true}, {Conditional: true}} {
+		if b, err = json.Marshal(p); err != nil {
+			t.Fatal(err)
+		}
+		var back flowPayload
+		if err = json.Unmarshal(b, &back); err != nil {
+			t.Fatal(err)
+		}
+		if back.TrustUV != p.TrustUV || back.Conditional != p.Conditional {
+			t.Errorf("TrustUV %v, Conditional %v after a round trip of %v, %v", back.TrustUV, back.Conditional, p.TrustUV, p.Conditional)
+		}
 	}
 }
