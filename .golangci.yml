@@ -127,6 +127,18 @@ linters:
             - $gostd
             - golang.org/x/crypto/chacha20poly1305$
 
+        totp:
+          files:
+            - "${base-path}/totp/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/audit$
+            - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/amr$
+
         oauthrs:
           files:
             - "${base-path}/oauthrs/*.go"
@@ -191,6 +203,19 @@ linters:
             - github.com/meysam81/go-auth/v2/internal/mutant$
             - github.com/meysam81/go-auth/v2/internal/roundtrip$
 
+        authtest/totptest:
+          files:
+            - "${base-path}/authtest/totptest/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/totp$
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/internal/mutant$
+            - github.com/meysam81/go-auth/v2/internal/roundtrip$
+
         authtest/webauthntest:
           files:
             - "${base-path}/authtest/webauthntest/*.go"
@@ -237,6 +262,7 @@ linters:
             - "!${base-path}/store/*.go"
             - "!${base-path}/audit/*.go"
             - "!${base-path}/keyring/*.go"
+            - "!${base-path}/totp/*.go"
             - "!${base-path}/webauthn/*.go"
             - "!${base-path}/oauthrs/*.go"
             - "!${base-path}/hydra/*.go"
@@ -245,6 +271,7 @@ linters:
             - "!${base-path}/internal/roundtrip/*.go"
             - "!${base-path}/authtest/*.go"
             - "!${base-path}/authtest/flowtest/*.go"
+            - "!${base-path}/authtest/totptest/*.go"
             - "!${base-path}/authtest/webauthntest/*.go"
             - "!${base-path}/examples/**/*.go"
           list-mode: strict
@@ -351,6 +378,11 @@ linters:
         text: "httptest\\.NewRequest must not be called"
         linters:
           - noctx
+      # Enrol is a method name in the published contract of totp. The word is
+      # still reported in any other spelling.
+      - text: "`Enrol` is a misspelling of `Enroll`"
+        linters:
+          - misspell
 
 issues:
   # golangci-lint reports at most one issue per line by default, so when gosec's
