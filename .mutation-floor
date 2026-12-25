@@ -32,9 +32,11 @@ internal/outbound 98
 keyring 92
 oauthrs 87.2
 store 98
+totp 98
 webauthn 96.8
 authtest none
 authtest/flowtest none
+authtest/totptest none
 authtest/webauthntest none
 examples/passkeys none
 internal/mutant none
