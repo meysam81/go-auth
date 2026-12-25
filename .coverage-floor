@@ -29,6 +29,7 @@ amr 97
 attempt 96
 audit 96
 authtest/attempttest 91
+authtest/challengetest 92
 authtest/flowtest 91
 authtest/hashtest 88
 authtest/recoverytest 92
@@ -36,6 +37,7 @@ authtest/sessiontest 91
 authtest/tokentest 92
 authtest/totptest 91
 authtest/webauthntest 89
+challenge 97
 hash 97
 httpmw 97
 hydra 96
