@@ -53,12 +53,13 @@ are planned and described in [`docs/design.md`](docs/design.md).
 | [`keyring`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/keyring)   | One ring of keys for keyed digests and sealed values, a subkey per use, two-phase rotation, and a `Secret` type that never prints.                      |
 | [`jwtx`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/jwtx)         | JSON Web Tokens, one typed issuer and verifier per token family: the key decides the algorithm, every claim is required, a maximum lifetime.            |
 | [`session`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/session)   | Server-side sessions: minting against a credential fingerprint, refresh rotation with reuse detection, re-authentication, revocation, device lists.     |
+| [`httpmw`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/httpmw)     | The HTTP edge: one hardened cookie, two origin guards, the client address behind proxies, and middleware for session and access tokens.                 |
 | [`oauthrs`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/oauthrs)   | The protected-resource side of OAuth 2.0: bearer tokens (RFC 6750), token introspection (RFC 7662), resource metadata (RFC 9728), challenges.           |
 | [`hydra`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/hydra)       | A client for the Ory Hydra admin API: login and consent answers, session revocation, registered clients.                                                |
 | [`authtest`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/authtest) | Test support, one sub-package per contract: conformance suites for your stores, in-memory stores, a software authenticator. Use it in tests only.       |
 
 `amr`, `store`, `audit`, `oauthrs` and `hydra` import the standard library and this module only;
-`keyring`, `jwtx`, `session` and `authtest/sessiontest` also build
+`keyring`, `jwtx`, `session`, `httpmw` and `authtest/sessiontest` also build
 `golang.org/x/crypto/chacha20poly1305`; `webauthn` and `authtest/webauthntest` also build go-webauthn and
 its dependencies (`.dependency-footprint` lists them).
 
