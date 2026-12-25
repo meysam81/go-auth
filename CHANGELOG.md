@@ -1,5 +1,52 @@
 # Changelog
 
+## [2.0.0-alpha.5](https://github.com/meysam81/go-auth/compare/v2.0.0-alpha.4...v2.0.0-alpha.5) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* **webauthn:** required logger, counter rule, attestation rule, confirmation state, fingerprint inputs, user-verification field ([#153](https://github.com/meysam81/go-auth/issues/153))
+* **hydra:** 404 handling, audience in consent; real-Hydra interop job ([#145](https://github.com/meysam81/go-auth/issues/145))
+* **oauthrs:** required audience choice, introspection policy, bounded upstream calls, negative cache, nbf ([#144](https://github.com/meysam81/go-auth/issues/144))
+* **authtest:** give each suite its own package and prove it with broken stores ([#142](https://github.com/meysam81/go-auth/issues/142))
+* **store:** take the clock and the flow kind on every call, and add the flow id grammar ([#141](https://github.com/meysam81/go-auth/issues/141))
+* **amr:** credential state with the epoch, factor inputs, fingerprint type, the federated class ([#138](https://github.com/meysam81/go-auth/issues/138))
+
+### Features
+
+* **amr:** credential state with the epoch, factor inputs, fingerprint type, the federated class ([#138](https://github.com/meysam81/go-auth/issues/138)) ([52063ad](https://github.com/meysam81/go-auth/commit/52063adcd669eafe2b78c6414602e3f646f6200f))
+* **attempt:** add attempt budgets, the password sign-in guard and step-up marks ([#149](https://github.com/meysam81/go-auth/issues/149)) ([a93ac6b](https://github.com/meysam81/go-auth/commit/a93ac6b3a7caf69e7cc3df124cc37ce4088d62bb))
+* **jwtx:** add typed token issuers and verifiers with keys bound to their algorithm ([#146](https://github.com/meysam81/go-auth/issues/146)) ([9770431](https://github.com/meysam81/go-auth/commit/977043141c44d802691635964f4638bc1bda278b))
+* **oauthrs:** required audience choice, introspection policy, bounded upstream calls, negative cache, nbf ([#144](https://github.com/meysam81/go-auth/issues/144)) ([63aa701](https://github.com/meysam81/go-auth/commit/63aa701c736d6db355f3ddb59cbadb673e18e8a0))
+* **session:** add families, minting, rotation with grace, re-authentication and revocation ([#148](https://github.com/meysam81/go-auth/issues/148)) ([3ea8668](https://github.com/meysam81/go-auth/commit/3ea8668963618a2ac77bf43b522564548f1d4faa))
+* **store:** take the clock and the flow kind on every call, and add the flow id grammar ([#141](https://github.com/meysam81/go-auth/issues/141)) ([5ec6c96](https://github.com/meysam81/go-auth/commit/5ec6c9693505ba5ab2d1e37338837cacb71c8179))
+* **webauthn:** required logger, counter rule, attestation rule, confirmation state, fingerprint inputs, user-verification field ([#153](https://github.com/meysam81/go-auth/issues/153)) ([3ca7aab](https://github.com/meysam81/go-auth/commit/3ca7aab8679499db3d76afae23fd82b8694598a3))
+
+
+### Bug Fixes
+
+* **hydra:** 404 handling, audience in consent; real-Hydra interop job ([#145](https://github.com/meysam81/go-auth/issues/145)) ([488a980](https://github.com/meysam81/go-auth/commit/488a980e491c325a1bd10695a45a6e831606f7ab))
+
+
+### Build & Dependencies
+
+* **deps:** update pre-commit hooks (v2) ([#120](https://github.com/meysam81/go-auth/issues/120)) ([1afbc19](https://github.com/meysam81/go-auth/commit/1afbc197597283d5580b4d889059acde3b564d41))
+
+
+### CI
+
+* fuzz matrix and mutation floor in the gate ([#143](https://github.com/meysam81/go-auth/issues/143)) ([ab13279](https://github.com/meysam81/go-auth/commit/ab13279fecf562a672d90cdc7fd524590b27dcab))
+
+
+### Refactoring
+
+* **authtest:** give each suite its own package and prove it with broken stores ([#142](https://github.com/meysam81/go-auth/issues/142)) ([a173739](https://github.com/meysam81/go-auth/commit/a1737399e202ac853f0a7aa95a93df760fd06455))
+
+
+### Tests
+
+* **outbound:** give each test its own transport ([#139](https://github.com/meysam81/go-auth/issues/139)) ([807c3f3](https://github.com/meysam81/go-auth/commit/807c3f3e841a1368647417f99649975f4fb207e1))
+
 ## [2.0.0-alpha.4](https://github.com/meysam81/go-auth/compare/v2.0.0-alpha.3...v2.0.0-alpha.4) (2026-12-24)
 
 

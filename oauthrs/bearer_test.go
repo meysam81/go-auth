@@ -38,6 +38,8 @@ func TestBearerToken(t *testing.T) {
 		{"query token with a broken escape", "/mcp?access_token=x%", nil, ""},
 		{"query token after a semicolon pair", "/mcp?a=1;access_token=x", []string{"Bearer tok"}, ""},
 		{"query token with an escaped key", "/mcp?access%5Ftoken=x", nil, ""},
+		{"query token with an escaped key beside a header", "/mcp?access%5Ftoken=x", []string{"Bearer tok"}, ""},
+		{"query token with a broken escape beside a header", "/mcp?access_token=x%", []string{"Bearer tok"}, ""},
 		{"query that merely mentions it in a value", "/mcp?q=access_token", []string{"Bearer tok"}, "tok"},
 		{"query token beside a header", "/mcp?access_token=tok", []string{"Bearer tok"}, ""},
 	}
@@ -109,5 +111,56 @@ func TestHasBearer_RFC6750Section3_1(t *testing.T) {
 				t.Fatalf("HasBearer = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// CWE-180: a token has one spelling and one length bound, so two parties that
+// read the same header never disagree on the token or on its cache key.
+func TestBearerToken_OneSpellingBounded(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		token string
+		ok    bool
+	}{
+		"4096 bytes":             {strings.Repeat("a", 4096), true},
+		"4097 bytes":             {strings.Repeat("a", 4097), false},
+		"padding at the end":     {"ab==", true},
+		"percent-encoded":        {"%41", false},
+		"= inside":               {"a=b", false},
+		"two joined by a comma":  {"a, Bearer b", false},
+		"comma without a space":  {"a,b", false},
+		"trailing space":         {"a ", false},
+		"trailing tab":           {"a\t", false},
+		"NUL":                    {"a\x00", false},
+		"DEL":                    {"a\x7f", false},
+		"a letter outside ASCII": {"a\u00e9", false},
+		"a Cyrillic look-alike":  {"\u0430", false},
+		"an invalid UTF-8 byte":  {"a\xff", false},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/mcp", http.NoBody)
+		r.Header["Authorization"] = []string{"Bearer " + tt.token}
+		got, err := oauthrs.BearerToken(r)
+		if tt.ok && (err != nil || got != tt.token) {
+			t.Errorf("%s: BearerToken = %.20q, %v; want it byte for byte", name, got, err)
+		}
+		if !tt.ok && (got != "" || !errors.Is(err, oauthrs.ErrInvalidToken)) {
+			t.Errorf("%s: BearerToken = %.20q, %v; want a refusal", name, got, err)
+		}
+	}
+}
+
+// RFC 6750 section 2.1 names the bytes of a b64token; each one is accepted and
+// every other byte is refused, "=" anywhere but at the end included.
+func TestBearerToken_Alphabet(t *testing.T) {
+	t.Parallel()
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/"
+	for c := range 256 {
+		token := "a" + string([]byte{byte(c)}) + "a"
+		r := httptest.NewRequest(http.MethodPost, "/mcp", http.NoBody)
+		r.Header["Authorization"] = []string{"Bearer " + token}
+		got, err := oauthrs.BearerToken(r)
+		if want := strings.IndexByte(alphabet, byte(c)) >= 0; (err == nil) != want || (want && got != token) {
+			t.Errorf("byte %#02x: BearerToken = %q, %v; want accepted %v", c, got, err, want)
+		}
 	}
 }

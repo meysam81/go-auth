@@ -7,4 +7,6 @@
 //     codes an authenticator app shows.
 //   - webauthntest: a conformance suite for the two WebAuthn stores, both in
 //     memory, and a software authenticator.
+//   - sessiontest: a conformance suite for a session.Store and its optional
+//     capabilities, and one in memory.
 package authtest

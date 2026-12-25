@@ -2,6 +2,7 @@ package oauthrs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -10,11 +11,19 @@ import (
 
 type key = [32]byte // sha256 of a token; the token itself is never kept
 
-// cache holds verified tokens only, each until min(TTL, exp). It keeps at
-// most size entries and evicts the oldest insertion first.
+// verdict is what one answer says of a token: the token, or why it is not
+// accepted.
+type verdict struct {
+	tok  Token
+	err  error
+	keep bool // may be cached; never set for an infrastructure failure
+}
+
+// cache holds verdicts, each until its own instant. It keeps at most size
+// entries and evicts the oldest insertion first. A nil cache is off: it holds
+// nothing.
 type cache struct {
 	mu      sync.Mutex
-	ttl     time.Duration
 	size    int
 	entries map[key]cacheEntry
 	order   []key // insertion order; order[next] is the oldest once full
@@ -22,29 +31,33 @@ type cache struct {
 }
 
 type cacheEntry struct {
-	tok     Token
+	v       verdict
 	expires time.Time
 }
 
-func newCache(ttl time.Duration, size int) *cache {
-	return &cache{ttl: ttl, size: size, entries: make(map[key]cacheEntry)}
+func newCache(size int) *cache {
+	return &cache{size: size, entries: make(map[key]cacheEntry)}
 }
 
-func (c *cache) get(k key, now time.Time) (Token, bool) {
+func (c *cache) get(k key, now time.Time) (verdict, bool) {
+	if c == nil {
+		return verdict{}, false
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.entries[k]
 	if !ok || !now.Before(e.expires) {
-		return Token{}, false
+		return verdict{}, false
 	}
-	return e.tok.clone(), true
+	e.v.tok = e.v.tok.clone()
+	return e.v, true
 }
 
-func (c *cache) put(k key, t Token, now time.Time) {
-	expires := now.Add(c.ttl)
-	if t.ExpiresAt.Before(expires) {
-		expires = t.ExpiresAt
+func (c *cache) put(k key, v verdict, expires time.Time) {
+	if c == nil {
+		return
 	}
+	v.tok = v.tok.clone()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, ok := c.entries[k]; !ok {
@@ -56,7 +69,7 @@ func (c *cache) put(k key, t Token, now time.Time) {
 			c.next = (c.next + 1) % c.size
 		}
 	}
-	c.entries[k] = cacheEntry{tok: t.clone(), expires: expires}
+	c.entries[k] = cacheEntry{v: v, expires: expires}
 }
 
 func (t Token) clone() Token {
@@ -64,44 +77,70 @@ func (t Token) clone() Token {
 	return t
 }
 
-// flight runs one introspection per token at a time. The call runs on a
-// context that keeps the first caller's values but not its cancellation (the
-// client's Timeout bounds it), and every waiter stops at its own context.
+// flight runs one introspection per token at a time and at most max at once.
+// An entry of calls is a slot: it is taken before the goroutine starts and
+// freed when the request ends, so a flood of distinct tokens grows neither
+// requests nor goroutines, and a caller that hangs up frees nothing. The call
+// runs on a context that keeps the first caller's values but not its
+// cancellation (the client's Timeout bounds it), and every waiter stops at its
+// own context.
 type flight struct {
 	mu    sync.Mutex
+	max   int
 	calls map[key]*call
 }
 
 type call struct {
 	done chan struct{}
-	tok  Token
-	err  error
+	v    verdict
 }
 
-func (f *flight) do(ctx context.Context, k key, fn func(context.Context) (Token, error)) (Token, error) {
-	f.mu.Lock()
-	c, ok := f.calls[k]
-	if !ok {
-		if f.calls == nil {
-			f.calls = make(map[key]*call)
-		}
-		c = &call{done: make(chan struct{})}
-		f.calls[k] = c
-		go f.run(context.WithoutCancel(ctx), k, c, fn)
+var errNoAnswer = errors.New("oauthrs: introspection: the request ended without an answer")
+
+func (f *flight) do(ctx context.Context, k key, fn func(context.Context) verdict) (Token, error) {
+	c, err := f.join(ctx, k, fn)
+	if err != nil {
+		return Token{}, err
 	}
-	f.mu.Unlock()
 	select {
 	case <-c.done:
-		return c.tok.clone(), c.err
+		return c.v.tok.clone(), c.v.err
 	case <-ctx.Done():
 		return Token{}, fmt.Errorf("oauthrs: introspection: %w", context.Cause(ctx))
 	}
 }
 
-func (f *flight) run(ctx context.Context, k key, c *call, fn func(context.Context) (Token, error)) {
-	c.tok, c.err = fn(ctx)
+// join returns the call in flight for k, or starts one if a slot is free.
+func (f *flight) join(ctx context.Context, k key, fn func(context.Context) verdict) (*call, error) {
 	f.mu.Lock()
-	delete(f.calls, k)
-	f.mu.Unlock()
-	close(c.done)
+	defer f.mu.Unlock()
+	if c, ok := f.calls[k]; ok {
+		return c, nil
+	}
+	if len(f.calls) >= f.max {
+		return nil, fmt.Errorf("oauthrs: introspection: all %d requests are in use", f.max)
+	}
+	c, detached := &call{done: make(chan struct{})}, context.WithoutCancel(ctx) // panics on a nil ctx, so before the slot
+	f.calls[k] = c
+	go f.run(detached, k, c, fn)
+	return c, nil
+}
+
+// run frees the slot however fn ends. A transport belongs to the application:
+// one that panics must not end the process, and one that ends the goroutine
+// (runtime.Goexit, which recover does not see) must not leave a zero verdict,
+// which would be a pass. The value of a panic may hold the request, and so the
+// token: only its type is named.
+func (f *flight) run(ctx context.Context, k key, c *call, fn func(context.Context) verdict) {
+	c.v = verdict{err: errNoAnswer}
+	defer func() {
+		if p := recover(); p != nil {
+			c.v = verdict{err: fmt.Errorf("oauthrs: introspection: the HTTP client panicked with a %T", p)}
+		}
+		f.mu.Lock()
+		delete(f.calls, k)
+		f.mu.Unlock()
+		close(c.done)
+	}()
+	c.v = fn(ctx)
 }

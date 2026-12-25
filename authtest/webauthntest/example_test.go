@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/webauthn"
@@ -44,7 +45,9 @@ func (o *oneFlow) Take(context.Context, string, string, time.Time) (store.Flow, 
 func ExampleNewAuthenticator() {
 	ctx := context.Background()
 	const origin = "https://app.example.test"
-	rp, err := webauthn.New(webauthn.Config{RPID: "example.test", RPName: "Example", Origins: []string{origin}})
+	rp, err := webauthn.New(webauthn.Config{
+		RPID: "example.test", RPName: "Example", Origins: []string{origin}, Audit: audit.Discard(),
+	})
 	if err != nil {
 		fmt.Println(err)
 		return

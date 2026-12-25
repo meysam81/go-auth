@@ -25,10 +25,13 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   refuses.
 - **What a consumer compiles.** `.dependency-footprint` lists, per importable
   package, every package outside the standard library and this module that it
-  compiles in on linux/amd64, darwin/arm64 or windows/amd64. depguard only sees
+  compiles in on linux/amd64, darwin/arm64 or windows/amd64. A line reads
+  `<compiled package> <- <importable package>`, in that order because a secret
+  scanner takes a package name such as `token` followed by a path for a
+  credential; the script fails on a line of that shape. depguard only sees
   this module's own imports, so a dependency upgrade that starts pulling in a
   new package is invisible to it; here it is an added line in the diff.
-  Regenerate with `.github/dependency-footprint.sh > .dependency-footprint`.
+  Regenerate with `.github/dependency-footprint.sh -w`.
   Every package also has a depguard rule of its own that names each package of
   this module it may import (`docs/design.md` section 2).
 - **The Go floor.** `test` runs on the Go version go.mod declares as well as on
@@ -53,6 +56,13 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   `.github/mutation-floor-test.sh`, which feeds the script the input it must
   refuse. The floor shows that a check is tested, not that it is the right
   check.
+- **The real server.** `hydra-interop` runs `internal/interop`, the tests of
+  `hydra` and `oauthrs` against a real Ory Hydra, pinned by digest: the bodies
+  and statuses the packages compare, and whole authorization-code flows. To run
+  them locally, start the image with the environment the job names, set
+  `GOAUTH_TEST_HYDRA_ADMIN_URL` and `GOAUTH_TEST_HYDRA_PUBLIC_URL`, and run
+  `go test -tags interop ./internal/interop`; without a server they fail, never
+  skip.
 - **The release.** Squash merges take the pull request's title and leave the
   body out (the settings below), so the commit release-please reads is exactly
   the title `pr-title` checked.
@@ -92,7 +102,8 @@ release, and every fuzz target for up to ten minutes (40 minutes shared across
 all targets) from a corpus carried
 between nights, and zizmor's online audits (an action pinned to a commit outside
 its repository, an action version with an advisory), which the gate leaves out
-so it cannot go red on a network failure. Every Monday the same file runs
+so it cannot go red on a network failure. It also repeats the gate's
+`hydra-interop` job. Every Monday the same file runs
 mutation testing (gremlins) on every package with a floor and writes the test
 efficacy and every surviving mutant into one run summary; the floors are
 enforced by the gate, not here. A failure, a timeout included, opens one issue per run and branch,

@@ -6,6 +6,92 @@ What an application that uses this library changes when it moves to a newer vers
 
 Newest first.
 
+### `webauthn`: a logger, a confirmation state, and stricter ceremonies
+
+`webauthn.Config.Audit` is required: `New` fails without it. Pass `audit.NewSlog(logger)`, your own
+`audit.Logger`, or `audit.Discard()`.
+
+In your credential store:
+
+- Add a column for `Credential.Confirmation` and write 1 (`Confirmed`) for every credential already
+  stored, or 2 (`Unconfirmed`) for one you know was created with `Conditional: true`. A credential read
+  back with 0 is a store fault and fails its ceremonies, so backfill before the new version serves
+  traffic. Write the field in `Insert`, read it in `List`, and never write it in `RecordAssertion`.
+- In `RecordAssertion`, add `uv_initialized = CASE WHEN :uv = 1 THEN 1 ELSE uv_initialized END`. Never
+  assign the value: a later assertion would undo an earlier one.
+- `RecordAssertion` writes `u.Version` as it is given. It is no longer always `CurrentVersion`, so a
+  store that writes that by itself must stop: an imported credential (`ImportedVersion`) with a non-zero
+  counter keeps its version when an assertion claims backup eligibility.
+- `MarkCloneSuspected` gets a context that the end of the request does not cancel and that ends after ten
+  seconds. Pass it to your database. When the assertion runs in a transaction, begin that with a context
+  that outlives the request: `database/sql` rolls back one whose context ends.
+- Run `webauthntest.Suite`: it checks the first three.
+
+What changes without a compile error:
+
+- `Verified.Methods` holds `mfa` only when the stored `UVInitialized` was already true. A key registered
+  without user verification yields one factor until it has been used once as a second factor begun with
+  `TrustUserVerification`, which you set only when you verified another factor, such as the password, in
+  the same exchange.
+- A passkey created with `Conditional: true` is stored `Unconfirmed`. Its assertions verify, but
+  `FingerprintInputs` answers it as suspended. Until sessions are built on that answer, read
+  `Confirmation` from your store before you accept its sign-in (`Verified` does not carry it), and set it
+  to `Confirmed` only after a step-up and an assertion of that same passkey.
+- A backup-eligible credential is no longer marked for its counter. A mark already set stays until you
+  clear it. A synced passkey imported with a non-zero counter stays judged as bound to its device, so it
+  can still be marked.
+- A registration with any attestation but `none` is refused, except packed self attestation with a zero
+  AAGUID. An RSA key under 2048 bits is refused at registration.
+- Origins are compared byte for byte. `New` refuses one that no browser sends, so remove a default port
+  from your configuration: `https://example.com:443` becomes `https://example.com`. A client that is not
+  a browser must send the origin exactly as you configured it.
+- Client code must send unpadded base64url in every member of the response.
+  `PublicKeyCredential.toJSON()` does (measured with Chrome 158). An encoder of your own must drop the
+  `=` padding, use `-` and `_`, and add no line breaks.
+- An RSA key over 8192 bits is refused at registration, and a stored one at its next assertion.
+- `Subject.ID`, and the subject given to `BeginSecondFactor`, are at most 255 bytes.
+- A conditional registration that is open during the upgrade is refused once; the browser offers it
+  again.
+
+### `hydra`: only Hydra's own answers count
+
+No call changes its signature. A 404 is `ErrInvalidChallenge`, or a done
+deletion, only with the error body Ory Hydra v26.2.0 sends for that call; any other 404 is now a plain error, so a
+test double must answer `{"error":"Not Found","error_description":"Unable to locate the requested resource"}` for a
+challenge and `{"error":"Unable to locate the resource","error_description":""}` for a client. The revocations and
+`DeleteClient` need status 204 exactly. An accept or reject whose `redirect_to` is not an absolute `http` or `https` URL is
+an error, and so is a page token the server repeats. `AcceptConsent` gains `GrantAudience`: leave it nil to grant
+none, as before; set it when the resource server uses `oauthrs.RequireAudience`. The package comment said that a later
+answer to a challenge overwrites the first. Each answer has a redirect of its own, and the one the browser follows
+counts (measured on Ory Hydra v26.2.0). An accept is final once issued, so run every check before it. A sign-in or a
+grant begins when the browser follows the accept's redirect, and a revocation covers those that have begun. When it must
+also cover what was accepted just before it, revoke again once `ttl.login_consent_request` has passed since the accept.
+`DeleteClient` refuses an id that ends in a slash, as it did an empty one, `.` and `..`: such an id does not survive as a
+path segment. Its error matches no sentinel.
+
+### `oauthrs`: `NewIntrospector` requires seven more choices
+
+Code compiles and then fails at start-up until `Audience`, `Auth`, `TokenUse`, `ClientTokens`,
+`MaxConcurrent`, `RefusalCacheTTL` and `Leeway` are set. To keep the earlier behaviour as closely as v2
+allows:
+
+| Field             | Value                                                                                                          |
+| ----------------- | -------------------------------------------------------------------------------------------------------------- |
+| `Audience`        | `AudienceCheckedByCaller()`; then choose `RequireAudience` if the server grants audiences                      |
+| `Auth`            | `NoIntrospectionAuth()`                                                                                        |
+| `TokenUse`        | `RequireAccessTokenUse`                                                                                        |
+| `ClientTokens`    | `AcceptSubjectIsClientID`                                                                                      |
+| `MaxConcurrent`   | `1024`                                                                                                         |
+| `RefusalCacheTTL` | `NoRefusalCache`                                                                                               |
+| `Leeway`          | `time.Minute` (`nbf` was not read before; `NoLeeway` refuses a fresh token when this host's clock runs behind) |
+
+Still new under those values: a token bound to a key (`cnf`, or `token_type` `DPoP`) and one whose `nbf`
+is ahead are refused, `Verify` fails with a plain error while every request slot is in use, `CacheTTL`
+counts from the start of the request, and a token whose `ext`, scope and audience exceed 8 KiB together is
+not cached. An answer whose `nbf` is not a whole number, or whose `token_type` is not a string, is now a
+plain error. So is an answer that repeats a member the package reads or spells it in another case (`Sub`
+for `sub`), and any call while `Now` returns the zero time. The scope member splits on spaces only.
+
 ### `authtest`: one package per suite
 
 | Before                                                                                    | After                                                                                                                                                |
