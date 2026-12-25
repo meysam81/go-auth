@@ -49,6 +49,10 @@ github.com/tinylib/msgp/msgp <- authtest/webauthntest
 github.com/tinylib/msgp/msgp <- webauthn
 github.com/x448/float16 <- authtest/webauthntest
 github.com/x448/float16 <- webauthn
+golang.org/x/crypto/argon2 <- hash
+golang.org/x/crypto/bcrypt <- hash
+golang.org/x/crypto/blake2b <- hash
+golang.org/x/crypto/blowfish <- hash
 golang.org/x/crypto/chacha20 <- attempt
 golang.org/x/crypto/chacha20 <- authtest/attempttest
 golang.org/x/crypto/chacha20 <- authtest/sessiontest
@@ -78,6 +82,7 @@ golang.org/x/crypto/ocsp <- webauthn
 golang.org/x/sys/cpu <- attempt
 golang.org/x/sys/cpu <- authtest/attempttest
 golang.org/x/sys/cpu <- authtest/sessiontest
+golang.org/x/sys/cpu <- hash
 golang.org/x/sys/cpu <- jwtx
 golang.org/x/sys/cpu <- keyring
 golang.org/x/sys/cpu <- session
