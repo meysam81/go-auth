@@ -127,6 +127,18 @@ linters:
             - $gostd
             - golang.org/x/crypto/chacha20poly1305$
 
+        totp:
+          files:
+            - "${base-path}/totp/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/audit$
+            - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/amr$
+
         attempt:
           files:
             - "${base-path}/attempt/*.go"
@@ -164,18 +176,6 @@ linters:
           allow:
             - $gostd
             - github.com/meysam81/go-auth/v2/internal/outbound$
-
-        totp:
-          files:
-            - "${base-path}/totp/*.go"
-            - "!$test"
-          list-mode: strict
-          allow:
-            - $gostd
-            - github.com/meysam81/go-auth/v2/keyring$
-            - github.com/meysam81/go-auth/v2/audit$
-            - github.com/meysam81/go-auth/v2/store$
-            - github.com/meysam81/go-auth/v2/amr$
 
         internal/outbound:
           files:
@@ -224,6 +224,17 @@ linters:
           allow:
             - $gostd
 
+        authtest/flowtest:
+          files:
+            - "${base-path}/authtest/flowtest/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/internal/mutant$
+            - github.com/meysam81/go-auth/v2/internal/roundtrip$
+
         authtest/totptest:
           files:
             - "${base-path}/authtest/totptest/*.go"
@@ -233,17 +244,6 @@ linters:
             - $gostd
             - github.com/meysam81/go-auth/v2/totp$
             - github.com/meysam81/go-auth/v2/keyring$
-            - github.com/meysam81/go-auth/v2/store$
-            - github.com/meysam81/go-auth/v2/internal/mutant$
-            - github.com/meysam81/go-auth/v2/internal/roundtrip$
-
-        authtest/flowtest:
-          files:
-            - "${base-path}/authtest/flowtest/*.go"
-            - "!$test"
-          list-mode: strict
-          allow:
-            - $gostd
             - github.com/meysam81/go-auth/v2/store$
             - github.com/meysam81/go-auth/v2/internal/mutant$
             - github.com/meysam81/go-auth/v2/internal/roundtrip$
@@ -321,17 +321,17 @@ linters:
             - "!${base-path}/keyring/*.go"
             - "!${base-path}/attempt/*.go"
             - "!${base-path}/jwtx/*.go"
+            - "!${base-path}/totp/*.go"
             - "!${base-path}/webauthn/*.go"
             - "!${base-path}/session/*.go"
             - "!${base-path}/oauthrs/*.go"
             - "!${base-path}/hydra/*.go"
-            - "!${base-path}/totp/*.go"
             - "!${base-path}/internal/outbound/*.go"
             - "!${base-path}/internal/mutant/*.go"
             - "!${base-path}/internal/roundtrip/*.go"
-            - "!${base-path}/authtest/totptest/*.go"
             - "!${base-path}/authtest/*.go"
             - "!${base-path}/authtest/attempttest/*.go"
+            - "!${base-path}/authtest/totptest/*.go"
             - "!${base-path}/authtest/flowtest/*.go"
             - "!${base-path}/authtest/webauthntest/*.go"
             - "!${base-path}/authtest/sessiontest/*.go"
