@@ -128,11 +128,11 @@ what its row lists, beside the standard library.
 | `keyring`                                                               | built                   | key ids and states, per-purpose subkeys, self-describing digests and sealed values, two-phase rotation, the `Secret` type                                             | none                                                                                      | `golang.org/x/crypto`                                                     |
 | `httpx`                                                                 | designed                | outbound clients                                                                                                                                                      | none                                                                                      | none                                                                      |
 | `hash`                                                                  | built                   | password hashing: argon2id written, bcrypt imported, parameter bounds, a concurrency limiter, equal-cost verification                                                 | none                                                                                      | `golang.org/x/crypto` (`argon2`, `bcrypt`)                                |
-| `token`                                                                 | designed                | one-time secrets: mint, keyed digest, check, single-winner consume, invalidation per subject                                                                          | `keyring`, `audit`, `store`                                                               | none                                                                      |
+| `token`                                                                 | built                   | one-time secrets: mint, keyed digest, check, single-winner consume, invalidation per subject                                                                          | `keyring`, `audit`, `store`                                                               | none                                                                      |
 | `attempt`                                                               | built                   | attempt budgets: fixed-window counters, keyed budget keys, the password sign-in guard, its step-up marks, client network buckets                                      | `keyring`, `audit`                                                                        | none                                                                      |
 | `jwtx`                                                                  | built                   | typed JWT issue and verify, one issuer and verifier per token family                                                                                                  | `keyring`, `amr`                                                                          | none                                                                      |
 | `session`                                                               | built                   | server-side session families: keyed token digests, minting against a credential fingerprint, rotation with reuse detection, re-authentication, revocation, attributes | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
-| `totp`                                                                  | built                   | RFC 6238 enrolment and verification, sealed secrets, durable replay guard, failure cap                                                                                | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
+| `totp`                                                                  | designed                | RFC 6238 enrolment and verification, sealed secrets, durable replay guard, failure cap                                                                                | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `recovery`                                                              | designed                | single-use codes, keyed subject-bound digests, atomic spend                                                                                                           | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `challenge`                                                             | designed                | typed second-step and step-up store, opaque hand-off token, per-class budgets, the step-up rule                                                                       | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `webauthn`                                                              | built                   | registration, second-factor and passkey ceremonies                                                                                                                    | `store`, `amr`, `audit`                                                                   | `github.com/go-webauthn/webauthn`                                         |
@@ -1300,7 +1300,245 @@ races, the decoy, the epoch) become named tests of the complete example.
 
 ### 6.6 `token`: one-time secrets
 
-Designed; not yet built. Its contract is published with the package.
+`token` issues the secrets behind password reset, address verification, invitations and
+similar links, returns each plaintext once, and hands a store only their keyed digests
+(F-05). It never looks up or changes an account, never sends a message and never performs
+the action a token permits.
+
+```go
+package token
+
+type Purpose string // 1 to 48 lowercase letters, digits, '.', '-', '_', letter first
+
+type Older uint8
+
+const (
+	OlderUnset  Older = iota // refused
+	RevokeOlder              // each Issue leaves one live token per subject
+	KeepOlder                // tokens live beside each other
+)
+
+type Config struct {
+	Ring    *keyring.Ring // required
+	Audit   audit.Logger  // required
+	Purpose Purpose       // required
+	TTL     time.Duration // required, 1 minute to 30 days
+	Older   Older         // required
+	Prefix  string        // at most 32 of letters, digits, '_', '-'; "" is none
+}
+
+type Record struct {
+	Digest    keyring.Digest
+	Purpose   Purpose
+	Subject   string
+	Binding   []byte // application bytes bound to the token, at most 1 KiB
+	IssuedAt  time.Time
+	ExpiresAt time.Time
+	UsedAt    time.Time // zero while unused
+}
+
+type Store interface {
+	Insert(ctx context.Context, r Record, now time.Time) error
+	Replace(ctx context.Context, r Record, now time.Time) error
+	Consume(ctx context.Context, p Purpose, digests []keyring.Digest, now time.Time) (Record, error)
+	Invalidate(ctx context.Context, p Purpose, subject string, now time.Time) (int, error)
+}
+
+type Importer interface {
+	Import(ctx context.Context, r Record, digests []keyring.Digest, now time.Time) error
+}
+
+type Finder interface {
+	Find(ctx context.Context, p Purpose, digests []keyring.Digest, now time.Time) (Record, error)
+}
+
+type Manager struct{ /* one purpose */ }
+
+func New(cfg Config) (*Manager, error)
+
+func (m *Manager) Issue(ctx context.Context, st Store, req IssueRequest, now time.Time) (Issued, error)
+func (m *Manager) Consume(ctx context.Context, st Store, t keyring.Secret, now time.Time) (Grant, error)
+func (m *Manager) Check(ctx context.Context, f Finder, t keyring.Secret, now time.Time) (Grant, error)
+func (m *Manager) Invalidate(ctx context.Context, st Store, subject string, now time.Time) (int, error)
+// Import moves a secret the application still holds in plaintext into the store, once.
+func (m *Manager) Import(ctx context.Context, st Importer, req ImportRequest, now time.Time) error
+
+type Grant struct {
+	Subject  string
+	Binding  []byte
+	IssuedAt time.Time
+}
+
+var ErrInvalidToken = errors.New("token: invalid token")
+```
+
+`IssueRequest` carries a subject and a binding and `Issued` the plaintext, as a
+`keyring.Secret`, with its expiry. `ImportRequest` carries the secret, subject, binding and
+both instants: issued before expiry, expiry after now and at most 30 days after it.
+
+#### Behaviour
+
+1. **Required means required.** Every `Config` field but `Prefix` has no default; a zero
+   `Older` is refused, so whether a new link kills the last one is a written choice. A nil
+   or zero `Manager` refuses every call.
+2. **Refused before the store is called**, with a plain error: a zero `now` (every expired
+   token would pass as live, and a `used_at` of zero spends nothing), and in `Issue`,
+   `Import` and `Invalidate` a subject that is empty, over 255 bytes, not valid UTF-8 or
+   holding a NUL. An invalidation of nobody would report success and leave the links alive;
+   PostgreSQL text refuses what SQLite accepts, and one rule keeps a database movable. An
+   over-long binding is refused the same way.
+3. **The token** is `Prefix` followed by 32 random bytes in unpadded base64url. The digest
+   covers the whole string under `token.<Purpose>`, so a reset token is never a
+   verification token, even in one table. A keyed digest permits no precomputation; a
+   password KDF on a random value would only be a denial-of-service lever.
+4. **A presented token** is digested only if it is 22 to 256 printable ASCII bytes starting
+   with `Prefix`; anything else is `ErrInvalidToken` without a store call. The bound is
+   wider than what `Issue` mints so that imported secrets verify; 22 is the shortest
+   spelling of 128 bits.
+5. **`Issue`** calls `Replace` or `Insert` as `Older` says, then logs, and returns the
+   plaintext only if both succeed.
+6. **`Consume` and `Check`** compute one digest per ring key and require the returned record
+   to carry one of them, this purpose, a non-empty subject, a non-zero `IssuedAt` and an
+   unexpired `ExpiresAt` (`Check` also an unused record). A record that fails is a store
+   fault, never a pass. Unknown, used and expired are one answer, because the difference
+   tells a stranger that a link existed. **A secret with more than one live record is
+   refused the same way**: a faulty move can leave two, for two subjects, and picking one
+   would let the holder into an account that may not be theirs (a confused deputy, CWE-441).
+   A refused `Consume` spends them all, so none is granted later, when the others are gone;
+   in a caller's transaction that lasts only if the caller commits.
+7. **Events go through `audit.Record`**, which detaches the context. A grant whose event
+   cannot be recorded is not handed out: the error matches `audit.ErrNotRecorded` and no
+   sentinel of this package. On a store that commits on its own, a consumed token stays
+   spent, and so do the links `RevokeOlder` spent. A spend that rides the caller's
+   transaction rolls back with it: nothing was granted and nothing changed. A refusal stays
+   a refusal, matching `ErrInvalidToken` and also `audit.ErrNotRecorded`, so a broken sink
+   changes no answer. A transaction can still roll back after `token_consumed`: the event
+   says the token was accepted, not that the action committed.
+8. **`Import`** applies the presented-string rule, digests under every ring key and hands all
+   the digests to the store, which refuses if any is held, spent or not. A digest names its
+   key, so a second run after a rotation would otherwise revive a spent secret. It logs
+   nothing. **No ring key is removed while a moved secret's plaintext source can still be
+   read again.** **One secret is moved in for exactly one subject**, a duty of the caller:
+   the lock is per subject, so two moves of one secret at once, for two subjects and under
+   two active keys, do not see each other (measured on PostgreSQL 17.12, READ COMMITTED: two
+   live records). Neither is granted while both are live and the ring holds both keys; once
+   only one is left to see, it is. After an `Import` a subject can have two live tokens, also
+   under `RevokeOlder`, until the next `Issue`.
+9. **`Check` is for an action that grants nothing and may be repeated**: showing a form,
+   picking the password rule before the KDF, or setting a flag that may stay set (mail
+   scanners open links first). A sign-in, session, password, address or credential change
+   `Consume`s.
+10. **A `Check`-gated effect is conditional on the value compared.** `Check` takes no lock,
+    so the value in `Binding` can change between comparison and write, and `Invalidate`
+    comes too late (CWE-367). The action writes in one statement that names the compared
+    value, or reads, compares and writes in a transaction whose first statement locks the
+    account row. A write that finds no row because the value changed is a refused link; a
+    second opening with an unchanged value succeeds.
+
+#### Store methods
+
+Records are keyed by digest under a unique index. Times are kept to the microsecond; a
+token is live while `used_at` is zero and `expires_at > now`. A nil and an empty `Binding`
+are one value.
+
+| Method       | Guarantee                                                                                                                                                                                                          |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Insert`     | adds one record; `store.ErrDuplicate` on a held digest                                                                                                                                                             |
+| `Replace`    | afterwards `r` is the only unused record of (purpose, subject); a duplicate changes nothing                                                                                                                        |
+| `Consume`    | one winner among concurrent callers; marks every live match and returns the only one; missing, used, expired, another purpose and more than one match are `store.ErrNotFound`, and in the last case the marks stay |
+| `Invalidate` | every record unused when it runs is used afterwards; returns how many had not expired                                                                                                                              |
+| `Import`     | adds `r` only if none of the digests is held, used or not, else `store.ErrDuplicate`                                                                                                                               |
+| `Find`       | returns the only live match, else `store.ErrNotFound`, also for more than one; writes nothing                                                                                                                      |
+
+Every writing method is one transaction, or a savepoint inside the caller's, that **first
+writes one lock row for the record's subject** and holds it to the end:
+
+- without it two issues under READ COMMITTED leave two live tokens;
+- it is a row write, not an advisory lock or `SELECT ... FOR UPDATE`: at a stricter level a
+  transaction keeps its old snapshot after waiting, and a row write fails it instead;
+- `Consume`, which knows digests and not the subject, takes the lock by digest before it
+  touches the token row, or a reset that spends and then invalidates deadlocks against
+  `Replace`. A record that an `Import` commits between that lock and the update is spent
+  without the lock of its subject, and a transaction that then writes for the subject can
+  still deadlock (measured on PostgreSQL 17.12): the database ends one, an infrastructure
+  error that grants nothing, and the caller may repeat it;
+- it is per subject, not per purpose, so invalidating several purposes takes one lock. A
+  transaction that handles several subjects can still deadlock with another; the database
+  ends one and it is repeated.
+
+A database with one writer serialises these methods, and the lock statement is still first.
+On Redis each method is one script and the keys of a purpose share a hash tag. Used and
+expired records are garbage that the application sweeps.
+
+**Persisted:** the stored digest is a `keyring.Digest` under `token.<Purpose>`, so dropping
+its key voids the links in flight. The plaintext is never stored; changing `Prefix` voids
+links in flight unless a second `Manager` with the old prefix still verifies them. A release
+that stops writing this format cannot verify the links it issued: they are requested again.
+
+#### Invariants an application keeps
+
+1. **One `Manager` per purpose.** Two actions under one purpose let either link do the other.
+2. The subject is what the application invalidates by (the account, or an invitation's own
+   id), an opaque identifier and never an address.
+3. **Issuing, completing the action and changing what it guards all invalidate**, in the
+   same transaction. Otherwise a link mailed before a change still works after it.
+4. **Read the delivery address after `Issue` returns, in the same transaction, and compare
+   it again at the spend.** A store bound to the caller's transaction holds the subject lock
+   to commit, so an address change waits and invalidates the link, or has committed and is
+   read; a store that commits each method releases it inside `Issue`, and no order is safe
+   there. A mailed link carries the address in `Binding`, and the effect is conditional on
+   the value compared (behaviour rule 10).
+5. **Password reset order:** `Check` (garbage costs no KDF, and the subject decides the
+   rule); check the password against policy and hash it; then in one transaction lock the
+   account row, `Consume`, write, `Invalidate` the other reset tokens and revoke the sessions. A refused
+   password does not burn the link and the KDF never runs under a write lock. **Reset
+   requires a store with `Finder`**: without `Check` the minimum length and banned words are
+   unknown before the hash.
+6. With split stores, consume first: a crash leaves a dead link, the other order a reusable
+   one.
+7. A link carries its token in the URL fragment and a `POST` after a user action spends it,
+   so a mail scanner spends nothing and the token stays out of logs, history and `Referer`.
+8. A link is built from a configured origin, never from `Host` or forwarding headers: a
+   forged header would mail the owner a link that delivers their token to a stranger.
+9. A request for a link is answered alike, in alike time, whether or not the address has an
+   account: issue and send off the request path, because a difference in status, body or
+   latency lists the accounts.
+10. **Budget the sending, not the guessing**: an `attempt` budget per address in front of
+    `Issue`, so a refused request spends no earlier link.
+11. A queued message holding a token is a secret for as long as the token lives: a queue or
+    archive that keeps bodies longer keeps them without the token.
+12. A record is data about its subject. `Store` has no delete: `sqlstore.DeleteSubject`
+    removes a subject's tokens, and another store deletes its own rows. Personal data in
+    `Binding` is held as a keyed digest under an `app.` purpose.
+
+`Consume` rides the caller's transaction, unlike a flow `Take`: a rolled-back action leaves
+the link good. A deadlock with the application's own row locks is an infrastructure
+failure; repeat the request.
+
+**Audit events:** `token_issued` and `token_consumed` (purpose, subject), `token_refused`
+(purpose, reason `malformed` or `unknown`). `Check` logs only refusals; `Import` and
+`Invalidate` log nothing, because the change that caused an invalidation is the event and
+the application records it. No event carries a token, digest or binding.
+
+**Dependencies:** `keyring`, `audit`, `store` and the standard library.
+
+**Out:** sending and routing; a verifier for another digest format (plaintext secrets move
+in with `Import`, others expire); API keys and long-lived credentials (they need scopes and
+revocation records); short typed codes (`challenge` and `attempt`); a Redis store.
+
+**Residual:** whoever can write the token table can change a subject or binding. The store
+is trusted as the credential store is.
+
+**Proof.** `authtest/tokentest` races every writing method, checks isolation, exact expiry
+and field round-trips, and with a caller's transaction proves the lock is held to its end.
+Broken stores must fail it (a select-then-update `Consume`, a writer without the subject
+lock, a purpose- or subject-blind method, one that picks one of two live records of a secret
+and others). PostgreSQL tests cover deadlock, strict isolation and two moves of one secret at
+once, package tests the refusals and audit failures, examples the application's
+order, and a fuzz target the presented string.
+
+Built today: the package and `tokentest`. The PostgreSQL tests and `DeleteSubject` arrive with
+`sqlstore`, the tests of the application's order with the complete example.
 
 ### 6.7 `attempt`: budgets for failed attempts
 
@@ -2408,199 +2646,7 @@ Designed; not yet built. Its contract is published with the package.
 
 ### 6.14 `totp`: RFC 6238 with a durable replay guard
 
-`totp` enrols an authenticator app and verifies its codes: a secret is pending until a code proves
-possession, each time step is accepted once, and consecutive failures disable the secret. It draws no QR
-code, stores nothing but sealed secrets and never decides who may enrol or remove one.
-
-#### Surface
-
-```go
-type State uint8
-
-const (
-	StateUnset State = iota // refused
-	Pending                 // not usable until a code proves possession
-	Enabled
-	Disabled // too many consecutive failures: still held; enrol again
-)
-
-// Record is one secret of one subject.
-type Record struct {
-	Subject     string
-	ID          string // new for every enrolment: the fingerprint input
-	Secret      keyring.Sealed
-	State       State
-	LastStep    uint64 // the highest time step accepted
-	Failures    int    // consecutive attempts not yet cleared by a success
-	CreatedAt   time.Time
-	ConfirmedAt time.Time // zero while pending
-	ExpiresAt   time.Time // pending only
-}
-// The sealed secret authenticates pending against confirmed; Disabled, Failures and LastStep are
-// plain fields the store is trusted with.
-
-// Store holds per subject at most one pending and one current (enabled or disabled) record.
-// CountAttempt and AdvanceStep are committed when they return; a store bound to a caller's
-// transaction refuses AdvanceStep, and CountAttempt on an enabled record.
-type Store interface {
-	PutPending(ctx context.Context, r Record, now time.Time) error
-	Pending(ctx context.Context, subject string, now time.Time) (Record, error)
-	Current(ctx context.Context, subject string) (Record, error)
-	CountAttempt(ctx context.Context, subject, id string, max int, now time.Time) (failures int, counted bool, err error)
-	AdvanceStep(ctx context.Context, subject, id string, step uint64, now time.Time) (bool, error)
-	Enable(ctx context.Context, subject, id string, secret keyring.Sealed, step uint64, now time.Time) (bool, error)
-	Reseal(ctx context.Context, subject, id string, old, sealed keyring.Sealed, now time.Time) (bool, error)
-	Delete(ctx context.Context, subject string, now time.Time) error
-}
-
-// Importer is the capability of a store that can take a secret enrolled elsewhere. Insert writes
-// only when the subject has no current record, else store.ErrDuplicate.
-type Importer interface {
-	Insert(ctx context.Context, r Record, now time.Time) error
-}
-
-type Config struct {
-	Ring        *keyring.Ring
-	Audit       audit.Logger
-	Issuer      string        // 1 to 64 bytes, no colon
-	PendingTTL  time.Duration // 1 to 30 minutes
-	MaxFailures int           // 5 to 100 consecutive
-}
-
-func New(cfg Config) (*Manager, error)
-func (m *Manager) Enrol(ctx context.Context, st Store, subject, account string, now time.Time) (Enrolment, error)
-func (m *Manager) Confirm(ctx context.Context, st Store, subject, code string, now time.Time) (Verified, error)
-func (m *Manager) Verify(ctx context.Context, st Store, subject, code string, now time.Time) (Verified, error)
-func (m *Manager) Remove(ctx context.Context, st Store, subject string, now time.Time) error
-func (m *Manager) Reseal(ctx context.Context, st Store, subject string, now time.Time) error
-func (m *Manager) Import(ctx context.Context, st Importer, subject string, secret keyring.Secret, lastStep uint64, now time.Time) (Record, error)
-func FingerprintInputs(current ...Record) amr.Inputs
-
-var (
-	ErrInvalidCode error // wrong, replayed, malformed or unenrolled alike
-	ErrLocked      error // no attempt left; reachable only after a first factor
-)
-```
-
-`Enrolment` (id, base32 secret, `otpauth` URI, expiry) is shown once. `Verified` carries subject, method
-`otp`, proof (`TOTPInput`, the record id) and instant.
-
-#### Behaviour
-
-**The profile is fixed** (RFC 4226, RFC 6238): HMAC-SHA-1, 6 digits, 30-second steps from the Unix epoch,
-the current step and one either side; an instant before the epoch matches nothing. A configurable profile is a way to enrol a secret that never
-verifies. All three candidates are compared in constant time with no early exit and the highest match
-wins, so the guard retires every step the code could stand for. `account` is 1 to 256 bytes, no colon.
-
-**Code input** is at most 64 bytes; spaces and format characters are removed and six ASCII digits remain.
-The replay guard is keyed on the time step, never the string.
-
-**Order inside `Verify`:**
-
-1. A malformed code is refused and writes nothing.
-2. Read `Current`. None: `ErrInvalidCode`. `Disabled` or `Failures` at `MaxFailures`: `ErrLocked`.
-3. Open the secret; one that does not open or is outside 16 to 64 bytes is a store fault.
-4. `CountAttempt`, before any comparison, so concurrent guesses cannot pass the cap.
-5. Compare. No match: `ErrInvalidCode`, or `ErrLocked` on the last allowed attempt.
-6. `AdvanceStep`; false (step used or record changed): `ErrInvalidCode`.
-
-A success clears the count. `Confirm` follows the same order on the pending record, reseals it as
-`Enabled` and calls `Enable` with the matched step, so the confirming code cannot be used again. Failures
-on a pending record never touch the current one. `totp_disabled` is logged whenever this call's count
-reached `MaxFailures` and the call did not clear it, so a replayed code sent last cannot disable silently.
-A record that another `Confirm` has just promoted is the current one, and a late attempt at it counts there:
-a `Confirm` whose attempt took the last place and did not succeed therefore reads `Current` once more,
-detached from the request's cancellation, to learn whether it disabled that record.
-
-**Disabled is not absent and not suspended.** `FingerprintInputs` answers a disabled record as held, so the
-floor stays at two factors; no new proof can be made from it; sessions it already proved continue, because
-guesses show that someone is guessing and not that the secret is known, and ending sessions would let a
-password holder sign the owner out. It can be enrolled over. Every enrolment gets a new id, so once a
-confirmed enrolment replaces a secret, every session minted while the old one was held stops verifying. An
-unset or empty record leaves the kind unanswered.
-
-`Import` takes base32, 16 to 64 bytes decoded, and a last step at most one past now's. It logs nothing:
-it moves an existing enrolment, and `totp_confirmed` would claim a proof nobody gave.
-
-#### Atomic store methods
-
-| Method               | Guarantee                                                                                                                                                                                 |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PutPending`         | replaces the pending record, never the current one                                                                                                                                        |
-| `Pending`, `Current` | the unexpired pending record; the enabled or disabled one; an error is never "none"                                                                                                       |
-| `CountAttempt`       | adds a failure only below `max`, on a live pending or enabled record; an enabled one reaching `max` is disabled in the same statement                                                     |
-| `AdvanceStep`        | only a step greater than `LastStep`, on enabled or disabled; sets enabled, zero failures (a disabled record is reached only by an attempt counted before a later one took the last place) |
-| `Enable`             | promotes that pending id over the current record, all or nothing, one winner                                                                                                              |
-| `Reseal`             | replaces the sealed bytes only while they equal the old ones                                                                                                                              |
-| `Delete`             | removes both slots                                                                                                                                                                        |
-| `Insert`             | writes the current slot only when empty                                                                                                                                                   |
-
-#### Persisted formats
-
-The sealed secret is a `keyring.Sealed` under `totp.secret` with associated data `Frame(subject, record id,
-state byte)`: `Pending` (1) for the pending record, `Enabled` (2) for the current one, disabled included.
-State numbers are 1, 2, 3 and never change. Record id: 16 random bytes. New secrets are 20 bytes; 16 to 64
-are accepted. `LastStep` is Unix seconds divided by 30. The URI is
-`otpauth://totp/{issuer}:{account}?secret=...&issuer={issuer}&algorithm=SHA1&digits=6&period=30`,
-percent-encoded. A secret copied to another subject or record does
-not open. Dropping a ring key loses the enrolments under it, so `Reseal` first; a new key reaches every
-instance before it becomes active.
-
-#### Order of operations
-
-1. **Enrolling, replacing and removing each require a fresh proof,** since a stolen session must not plant
-   or drop a factor. Adding the first second factor to an account with none also requires a proof of the
-   mailbox, or a password holder plants a factor that a reset does not remove and locks the owner out.
-2. **Spend a `challenge` attempt before `Verify`:** the cap here is per secret and permanent, the budget
-   there per window.
-3. **`Enrol` returns the secret once;** that response is not cached or logged.
-4. **`Confirm` and `Remove` are credential changes** under the `amr` credential-state contract: do what
-   it asks in the same unit, revoke the other sessions, move the acting one with `session.Reauthenticate`.
-   So is `Import`, whose caller runs one unit that locks the subject, requires the source value unconsumed,
-   imports, consumes it and raises the epoch, or a secret since replaced or removed comes back.
-5. **A store error is never "not enrolled";** the credential reader returns it.
-6. **After `Remove`** with no second factor left, the application decides about the recovery sheet and
-   treats sessions as in 4. A removal never leaves only suspended second-factor entries: a migration
-   placeholder is cleared with it, and a removal that would leave only a marked or unconfirmed passkey is
-   refused.
-7. **On `totp_disabled` tell the owner:** someone holds the first factor. The event is lost if the process
-   dies between count and comparison, so the settings page also shows a `Disabled` state from `Current`.
-8. **The first enrolment leaves a recovery sheet;** without one, a disabled secret and no passkey leaves no
-   way in.
-
-`CountAttempt` and `AdvanceStep` are committed whatever happens to the request, so `Verify` gets a store
-outside the request transaction. `Confirm` counts too: give it such a store, or commit on `ErrInvalidCode`
-and `ErrLocked`.
-
-#### Audit, dependencies, limits
-
-Events: `totp_enrolled`, `totp_confirmed`, `totp_verified`, `totp_refused` (`malformed`, `unknown`,
-`replayed`, `locked`), `totp_disabled` (`too_many_failures`), `totp_removed`, through `audit.Record`. A
-refusal keeps its sentinel and also matches `ErrNotRecorded`; a disable stands. When the last read of
-`Confirm` fails, the refusal, or the error of a failed `Enable`, also matches `ErrNotRecorded`. Otherwise a logging failure
-fails the call: `Enrol` returns no secret and `Verify` no fact. `Confirm` returns no fact but the
-enrolment stands (undoing it would leave no factor or restore a replaced secret) unless the caller's
-transaction rolls back. A removal stands; in a caller's transaction the caller commits it.
-
-Dependencies: the standard library; `keyring`, `audit`, `store`, `amr`.
-
-Out: QR rendering; SHA-256, eight digits or other periods (uneven authenticator support); recovery.
-Residuals: a code is usable for up to 90 seconds (RFC 6238 section 5.2 permits one step; ASVS 6.5.5 asks
-30 seconds). A first-factor holder can disable the secret (NIST SP 800-63B-4 section 3.2.2 requires
-disabling); a subject with no passkey or recovery code then needs an operator to verify them and `Remove`.
-A session alone cannot disable when order 7 of `challenge` is kept: no code is verified before the
-password, and an account without a password is not stepped up on a code. A change of the record that races
-the count of a `Confirm` can leave a disabling unlogged, or logged twice. TOTP is not phishing-resistant.
-
-#### How it is proven
-
-The RFC 4226 appendix D and RFC 6238 appendix B vectors; tests for single use, the respaced replay, the
-concurrent cap, the disabled floor, copied and pending seals, import and re-enrolment.
-`authtest/totptest` round-trips every field, computes codes with its own implementation, races
-`CountAttempt`, `AdvanceStep`, `Enable`, `Reseal` and `Insert`, checks that the harness's `Importer`
-declaration matches the store, and fails mutant stores (read then write, an equal step accepted, a cap
-that never disables, among others). Fuzz: `FuzzCode`, `FuzzImportSecret`, the URI, the store's answers, and
-a Manager beside a plain model of this contract.
+Designed; not yet built. Its contract is published with the package.
 
 ### 6.15 `recovery`: single-use codes
 
@@ -3249,7 +3295,7 @@ example in CI, because only a browser shows that what `toJSON()` sends is what
 the library accepts, and the suites run against a reference SQLite store
 (`examples/sqlitestore`).
 
-Built today: `flowtest`, `webauthntest`, `sessiontest`, `attempttest`, `hashtest` and `totptest`; every other suite arrives with its
+Built today: `flowtest`, `webauthntest`, `tokentest`, `sessiontest`, `attempttest` and `hashtest`; every other suite arrives with its
 package.
 
 ### 6.22 Examples

@@ -159,6 +159,17 @@ linters:
             - github.com/meysam81/go-auth/v2/amr$
             - github.com/meysam81/go-auth/v2/keyring$
 
+        token:
+          files:
+            - "${base-path}/token/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/audit$
+            - github.com/meysam81/go-auth/v2/store$
+
         oauthrs:
           files:
             - "${base-path}/oauthrs/*.go"
@@ -306,6 +317,19 @@ linters:
             - github.com/meysam81/go-auth/v2/internal/mutant$
             - github.com/meysam81/go-auth/v2/internal/roundtrip$
 
+        authtest/tokentest:
+          files:
+            - "${base-path}/authtest/tokentest/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/token$
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/internal/mutant$
+            - github.com/meysam81/go-auth/v2/internal/roundtrip$
+
         # An example shows how the packages fit together, so it may import any of
         # them. No package may import an example.
         examples:
@@ -339,6 +363,7 @@ linters:
             - "!${base-path}/store/*.go"
             - "!${base-path}/audit/*.go"
             - "!${base-path}/keyring/*.go"
+            - "!${base-path}/token/*.go"
             - "!${base-path}/attempt/*.go"
             - "!${base-path}/jwtx/*.go"
             - "!${base-path}/totp/*.go"
@@ -356,6 +381,7 @@ linters:
             - "!${base-path}/authtest/flowtest/*.go"
             - "!${base-path}/authtest/hashtest/*.go"
             - "!${base-path}/authtest/webauthntest/*.go"
+            - "!${base-path}/authtest/tokentest/*.go"
             - "!${base-path}/authtest/sessiontest/*.go"
             - "!${base-path}/examples/**/*.go"
           list-mode: strict
