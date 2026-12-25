@@ -33,6 +33,7 @@ authtest/flowtest 91
 authtest/hashtest 88
 authtest/recoverytest 92
 authtest/sessiontest 91
+authtest/tokentest 92
 authtest/webauthntest 89
 hash 97
 hydra 96
@@ -45,5 +46,6 @@ oauthrs 96
 recovery 96
 session 95
 store 94
+token 94
 webauthn 95
 examples/passkeys 0
