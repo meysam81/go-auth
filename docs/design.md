@@ -137,7 +137,7 @@ what its row lists, beside the standard library.
 | `challenge`                                                             | built                   | typed second-step and step-up store, opaque hand-off token, per-class budgets, the step-up rule                                                                       | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `webauthn`                                                              | built                   | registration, second-factor and passkey ceremonies                                                                                                                    | `store`, `amr`, `audit`                                                                   | `github.com/go-webauthn/webauthn`                                         |
 | `oidcrp`                                                                | designed                | relying party for OpenID Connect and plain OAuth 2.0; presets as data: handshake in, verified facts out                                                               | `keyring`, `audit`, `store`, `httpx`                                                      | `github.com/coreos/go-oidc/v3` (with `go-jose/v4`), `golang.org/x/oauth2` |
-| `httpmw`                                                                | designed                | the session cookie, origin guards, client address, credential extraction, session and access-token middleware                                                         | `keyring`, `audit`, `amr`, `session`, `jwtx`                                              | none                                                                      |
+| `httpmw`                                                                | built                   | the session cookie, origin guards, client address, credential extraction, session and access-token middleware                                                         | `keyring`, `audit`, `amr`, `session`, `jwtx`                                              | none                                                                      |
 | `oauthrs`                                                               | built                   | bearer extraction, introspection under required choices, protected-resource metadata, challenges                                                                      | `internal/outbound`                                                                       | none                                                                      |
 | `hydra`                                                                 | built                   | Ory Hydra admin client: login and consent answers with audience, revocation, clients                                                                                  | `internal/outbound`                                                                       | none                                                                      |
 | `sqlstore`                                                              | designed                | the typed stores and the flow store on SQLite and PostgreSQL                                                                                                          | `store`, `keyring`, `amr`, `session`, `token`, `attempt`, `challenge`, `totp`, `recovery` | none, no driver; PostgreSQL 15+ and SQLite 3.37+                          |
@@ -2634,7 +2634,178 @@ those stores.
 
 ### 6.11 `httpmw`: credentials around the application's handlers
 
-Designed; not yet built. Its contract is published with the package.
+`httpmw` writes and reads one hardened cookie, refuses cross-origin state changes, resolves the
+client address under a stated proxy policy and authenticates a request from a session token or a JWT
+access token. It serves no route, never creates a session, never writes a cookie on a request it
+authenticates and decides no authorization.
+
+```go
+type SameSite uint8 // zero refused; Strict, Lax; None does not exist
+type CookieConfig struct{ Name string; SameSite SameSite } // both required
+func NewCookie(cfg CookieConfig) (*Cookie, error)         // "__Host-" name; forces Secure, HttpOnly, Path=/
+func NewLoopbackCookie(cfg CookieConfig) (*Cookie, error) // development: no "__", no Secure, loopback Host only
+func (c *Cookie) Set(w http.ResponseWriter, r *http.Request, value keyring.Secret, expires, now time.Time) error
+func (c *Cookie) Clear(w http.ResponseWriter, r *http.Request) error
+func (c *Cookie) Read(r *http.Request) (keyring.Secret, bool)
+
+type GuardConfig struct { // every field required
+	Trusted []string
+	Audit   audit.Logger
+	Refuse  func(w http.ResponseWriter, r *http.Request, reason audit.Reason, logErr error)
+}
+func NewOriginGuard(cfg GuardConfig) (func(http.Handler) http.Handler, error)
+func NewStrictOriginGuard(cfg GuardConfig) (func(http.Handler) http.Handler, error)
+
+func Direct() ProxyPolicy
+func TrustedProxies(header string, nets ...netip.Prefix) ProxyPolicy
+func NewClientAddr(p ProxyPolicy) (*ClientAddr, error) // refuses the zero policy
+func (c *ClientAddr) Addr(r *http.Request) (netip.Addr, error) // never invalid with a nil error
+func CleanPath(r *http.Request) string // path.Clean, no trailing slash, lower case
+
+type Extractor func(r *http.Request) (value keyring.Secret, present bool) // zero Secret: unusable
+func Bearer() Extractor
+func FromCookie(c *Cookie) Extractor
+type Stores func(r *http.Request) (session.Store, session.CredentialReader, error)
+
+type SessionConfig struct {
+	Extractors   []Extractor
+	Manager      *session.Manager
+	Stores       Stores
+	Unauthorized http.Handler
+	Unavailable  func(w http.ResponseWriter, r *http.Request, err error)
+	Now          func() time.Time // nil is time.Now
+}
+func NewSessionMiddleware(cfg SessionConfig) (func(http.Handler) http.Handler, error)
+func SessionFrom(ctx context.Context) (session.Session, bool)
+
+type AccessConfig[T any] struct { // as SessionConfig, plus
+	Verifier *jwtx.Verifier[T]    // the Manager must revoke by LiveSessions
+	// ...
+}
+func NewAccessMiddleware[T any](cfg AccessConfig[T]) (func(http.Handler) http.Handler, error)
+type StatelessConfig[T any] struct { /* no Stores; Manager must be Stateless */ }
+func NewStatelessAccessMiddleware[T any](cfg StatelessConfig[T]) (func(http.Handler) http.Handler, error)
+func ClaimsFrom[T any](ctx context.Context) (jwtx.Claims[T], bool)
+```
+
+Every config field but `Now` is required; a nil or typed-nil dependency, an empty extractor list or a
+nil extractor is refused at construction. The stateless constructor also refuses a verifier whose
+`MaxLifetime` exceeds the manager's bound.
+
+#### The cookie
+
+`__Host-` makes the browser require `Secure`, `Path=/` and no `Domain`, so neither a sibling subdomain
+nor plain HTTP can plant or overwrite it. `SameSite` is a required choice; `None` would send the
+cookie cross-site. The value is 1 to 3072 characters of `A-Za-z0-9-_.` (opaque tokens and compact
+JWS). Two cookies of the name read as present and unusable, since which is genuine cannot be known; so
+does a value in quotes, which `net/http` strips, because one value has one spelling. The length of the
+name is not limited: a browser may refuse a cookie whose name and value together exceed 4096 bytes, as
+Chrome 158.0.8127.88 does. `net/http` drops values with control, non-ASCII or stray quote bytes, which
+then read as absent. `Set` writes `Max-Age` rounded up; `Clear` writes `Max-Age=0` and a past
+`Expires`. The loopback profile checks `Host`, ignoring the port; elsewhere `Set` and `Clear` fail and
+`Read` is false. Behind a proxy on the same machine every visitor's `Host` can be loopback, so it
+never serves production. An application that develops over plain HTTP on another host name is not
+served.
+
+The package scans the `Cookie` header itself, so that nothing is copied for a cookie it refuses, and a
+differential fuzz target holds it to what `net/http` finds, up to one limit. In a request with more
+than 3000 cookie pairs every cookie reads as absent, and no pair is looked at. The pairs are counted
+as `net/http` counts them, over all `Cookie` lines and the empty ones too, and 3000 is its default in
+Go 1.26.12 (`GODEBUG` `httpcookiemaxnum`). The number is fixed: a deployment that raises the limit of
+`net/http` is still bound by 3000 here.
+
+#### The origin guards
+
+Both check every method but `GET`, `HEAD`, `OPTIONS`, so no state change sits on a safe method and a
+WebSocket upgrade checks its own `Origin`. A trusted origin is written as a browser writes it
+(`https://host[:port]`, or `http://` for `localhost`, `127.0.0.1`, `[::1]`; lower case, no path, no
+default port; `*` and `null` refused; list non-empty; no `localhost` in real deployments). More than
+one `Origin` or `Sec-Fetch-Site` header is refused, because the standard library reads only the first.
+The lenient guard passes `same-origin` or `none`, else needs a trusted `Origin`; without
+`Sec-Fetch-Site` a request with no `Origin` passes and an `Origin` must be trusted or name the
+request's host (scheme ignored: send HSTS, or use the strict guard). The strict guard, for endpoints
+only the application's own pages call, requires an `Origin` byte-equal to a trusted one and a
+`Sec-Fetch-Site`, if present, of `same-origin` or `same-site`.
+
+The lenient guard decides by its own rules and does not call `net/http.CrossOriginProtection`. It
+passes nothing that one refuses (Go 1.26.12 and 1.27.5, held by a differential fuzz target), and
+refuses five kinds of request that it passes: no `Host` with an `Origin` that has none either, such as
+`null`; an `Origin` that names the request's host and is not exactly `http://` or `https://` and that
+host; a present and empty `Origin` or `Sec-Fetch-Site`; a second header of either name; an `Origin`
+that repeats a `Host` which is none, such as `a:0`.
+
+A refusal stands even if its event fails, and `Refuse` gets the logging error; it writes the response,
+and one that writes nothing leaves an empty 200 with the handler still not called. The lenient guard's
+reason is `fetch_site` when the header was present, else `origin`; the strict guard's is `origin` for
+the `Origin` rule and `fetch_site` otherwise. A guard stands before every unsafe cookie-reachable
+route, sign-in and sign-out included, or a cross-site form signs a visitor into the attacker's
+account.
+
+#### The client address
+
+1. Parse the peer from `RemoteAddr`, unmap and unzone before any comparison; unparsable is an error,
+   and so is an address without a port: `net/http` writes the address and the port of a TCP peer, so a
+   bare one comes from code that replaced `RemoteAddr`, often with a header the client sent.
+2. Under `Direct`, or with the peer in no trusted network, answer the peer without reading the header.
+3. Else join all header lines and walk from the right, ignoring empty elements (`ip`, `ip:port`,
+   `[ipv6]`, `[ipv6]:port`); the first address outside the trusted networks is the client, and nothing
+   to its left is parsed, since no trusted party vouches for it.
+4. A reached element that does not parse or is longer than 128 bytes, or an empty list, is an error;
+   all trusted gives the leftmost.
+
+The header must be one trusted proxies set or append to, or forward only from a source they restrict
+to the party that sets it; a passed-through header is the client's claim. A trusted-network request
+without it is an error, as is a peer without an IP (a Unix socket): that deployment is not served.
+`Forwarded`, empty header names or network lists, invalid or IPv4-mapped prefixes and zero-bit
+prefixes are refused: a zero-bit prefix hands every client its address. Budgets bucket with
+`attempt.Network` (/64 and /48 for IPv6). `CleanPath` exists so spellings of one route share a budget;
+an application with two mount prefixes folds them, and one with matched patterns keys on the pattern.
+A network list too narrow makes every client the proxy, so one client can spend everyone's budget;
+too wide lets a client inside it choose its address. Clients behind one carrier-grade NAT share a
+bucket, and a /48 many subscribers share needs a higher limit.
+
+#### Authentication
+
+Extractors are tried in order and the first that reports present decides: a broken bearer header
+beside a valid cookie is refused, or one layer could treat the request as bearer while another
+authenticates the cookie. `Bearer` is present when any `Authorization` header has the scheme, and
+unusable with several headers or a value that is not one `token68` of at most 8192 characters; blanks
+before the scheme are no part of the value (the HTTP/2 server of `net/http` hands them on as sent), so
+such a header decides as any other; no query or body token is read. The session middleware extracts,
+calls `Stores`, `Manager.Verify`; `session.ErrInvalidSession`, absent or unusable is `Unauthorized`,
+any other error `Unavailable`. The access middleware verifies the JWT, refuses a claim set without
+`sid`, and calls `Manager.VerifyFamily(sid, sub)`, then puts claims and session on the context;
+authorize on `SessionFrom(ctx).Methods`, never the token's `amr`, which is as old as the token. The
+stateless middleware reads no store, so a revoked family's tokens work until `exp` plus leeway. A
+token of another family is refused by the typed verifier. An outage is never "not signed in" and never
+authenticated. A `Now` that answers the zero time is a programming error and authenticates nobody:
+where the token is judged, the session and access middleware answer `Unavailable`, and the stateless
+one, whose configuration has no such answer, `Unauthorized`.
+
+#### Invariants
+
+1. Guards wrap authentication, which wraps the handler.
+2. No state change on a safe method.
+3. The middleware never mints, refreshes or clears: sign-in mints a new family, so a planted value is
+   never promoted, and a request whose token just rotated elsewhere must not clear its successor.
+4. One unauthorized answer for every cause; where bearer is accepted it carries
+   `WWW-Authenticate: Bearer` (RFC 6750 section 3).
+5. The application marks a response that sets a credential `Cache-Control: no-store`.
+
+Persisted formats and stores: none of its own (the stores are `session`'s; the cookie value and bearer
+header are opaque here). Audit: `RequestRefused` with `origin` or `fetch_site`, no header value;
+authentication refusals come from `session`. Depends on the standard library, `keyring`, `audit`,
+`amr`, `session`, `jwtx`; no router, no WebAuthn library.
+
+Deliberately out: CSRF tokens, CORS and Content-Type rules (`SameSite` plus the guard answer CSRF);
+`Forwarded` (RFC 7239) and hop-count proxy policies (a hop count believes whoever connects); error
+handler, forbidden response and role checks (authorization is the application's). Residuals: no
+sender-constrained tokens, so a holder of a cookie or bearer token is its subject until it ends; an
+access token issued before a re-authentication lasts until it expires or its family is revoked.
+
+Proof: package tests named for the attack (cookie tossing, login CSRF, forged forwarded entries,
+broken bearer beside a cookie, refresh token as access, store outage), and fuzz targets for the
+trusted-origin parser, the header walk, the guards over request headers and both extractors.
 
 ### 6.12 `oidcrp`: relying party
 
