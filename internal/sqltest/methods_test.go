@@ -287,11 +287,19 @@ func requireFault(t *testing.T, what string, result any, err error) {
 	}
 }
 
-// snapshot is every row of the tables that the stores write.
+// storeTables are the tables that the stores write.
+var storeTables = []string{
+	"goauth_flows",
+	"goauth_subjects",
+	"goauth_webauthn_handles",
+	"goauth_webauthn_credentials",
+}
+
+// snapshot is every row of storeTables.
 func (p *pool) snapshot(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder
-	for _, table := range []string{"goauth_flows", "goauth_subjects", "goauth_webauthn_handles", "goauth_webauthn_credentials"} {
+	for _, table := range storeTables {
 		rows, err := p.QueryContext(t.Context(), `SELECT * FROM `+table+` ORDER BY 1`) //nolint:gosec // G202: a name from the list above
 		if err != nil {
 			t.Fatal(err)
@@ -498,13 +506,19 @@ func TestZeroInstant_Refused(t *testing.T) {
 // each with tests of its own.
 var elsewhere = []string{"Handle.Atomic", "Migrate", "SchemaVersion"}
 
-// exportedCalls reads from the source of both packages the name of every exported
+// storePackages are the directories exportedCalls reads: every package with a store.
+var storePackages = []string{
+	"../../sqlstore",
+	"../../sqlstore/webauthnstore",
+}
+
+// exportedCalls reads from the source of the store packages the name of every exported
 // function and method that takes a context: reflection sees no function, and only the
 // stores it is given.
 func exportedCalls(t *testing.T) []string {
 	t.Helper()
 	var names []string
-	for _, dir := range []string{"../../sqlstore", "../../sqlstore/webauthnstore"} {
+	for _, dir := range storePackages {
 		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
 		if err != nil {
 			t.Fatal(err)

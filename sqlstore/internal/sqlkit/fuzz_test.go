@@ -1,6 +1,9 @@
 package sqlkit_test
 
 import (
+	"encoding/json"
+	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +48,75 @@ func FuzzInstant(f *testing.F) {
 		}
 		if errA == nil && errB == nil && (!a.Before(b) && va < vb) {
 			t.Fatalf("%v is not before %v, but %d < %d", a, b, va, vb)
+		}
+	})
+}
+
+// A list of texts is what a client says, the transports of a passkey for one: what is
+// accepted comes back byte for byte.
+func FuzzStringsRoundTrip(f *testing.F) {
+	for _, s := range []string{"", "usb", "a,b", `"]`, "\x00", "\xff", "\u2028", "<>&", "\ufffd", "\\u0000"} {
+		f.Add(s, "internal", uint8(2))
+	}
+	f.Fuzz(func(t *testing.T, a, b string, n uint8) {
+		in := []string{a, b}[:int(n)%3]
+		text, err := sqlkit.Strings("an element", in)
+		valid := !slices.ContainsFunc(in, func(s string) bool { return !utf8.ValidString(s) })
+		if (err == nil) != valid {
+			t.Fatalf("Strings(%q) = %v, want accepted %v", in, err, valid)
+		}
+		if err != nil {
+			return
+		}
+		if !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
+			t.Fatalf("Strings(%q) = %q, which a text column cannot hold", in, text)
+		}
+		out, err := sqlkit.ReadStrings[string](text)
+		if err != nil || !slices.Equal(in, out) {
+			t.Fatalf("%q came back as %q, %v", in, out, err)
+		}
+	})
+}
+
+// A column somebody else wrote decodes to strings or fails the read.
+func FuzzReadStrings(f *testing.F) {
+	for _, s := range []string{``, `[]`, `null`, `[null]`, `["usb"]`, `["usb",1]`, `{}`, `[["a"]]`, `["a"] x`, "[\"\xff\"]", `["\ud800"]`} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, text string) {
+		var stored any
+		valid := json.Unmarshal([]byte(text), &stored) == nil
+		list, isList := stored.([]any)
+		valid = valid && isList && !slices.ContainsFunc(list, func(v any) bool { _, isText := v.(string); return !isText })
+		out, err := sqlkit.ReadStrings[string](text)
+		if (err == nil) != valid {
+			t.Fatalf("ReadStrings(%q) = %v, want accepted %v", text, err, valid)
+		}
+		if err != nil {
+			if out != nil {
+				t.Fatalf("ReadStrings(%q) = %q beside %v", text, out, err)
+			}
+			return
+		}
+		again, err := sqlkit.Strings("an element", out)
+		if err != nil {
+			t.Fatalf("ReadStrings(%q) = %q, which cannot be written: %v", text, out, err)
+		}
+		if back, err := sqlkit.ReadStrings[string](again); err != nil || !slices.Equal(out, back) {
+			t.Fatalf("%q came back as %q, %v", out, back, err)
+		}
+	})
+}
+
+// A counter is stored as it is or not at all, never wrapped around (CWE-190).
+func FuzzNumber(f *testing.F) {
+	for _, v := range []uint64{0, 1, math.MaxInt64, math.MaxInt64 + 1, math.MaxUint64} {
+		f.Add(v)
+	}
+	f.Fuzz(func(t *testing.T, v uint64) {
+		got, err := sqlkit.Number(v)
+		if (err == nil) != (v <= math.MaxInt64) || err == nil && uint64(got) != v || err != nil && got != 0 {
+			t.Fatalf("Number(%d) = (%d, %v)", v, got, err)
 		}
 	})
 }

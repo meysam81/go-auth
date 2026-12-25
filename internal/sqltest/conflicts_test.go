@@ -1,6 +1,8 @@
 package sqltest
 
 import (
+	"context"
+	"database/sql/driver"
 	"errors"
 	"slices"
 	"strings"
@@ -102,6 +104,15 @@ var checkedTables = []checked{
 	},
 }
 
+func checkedTable(t *testing.T, name string) checked {
+	t.Helper()
+	i := slices.IndexFunc(checkedTables, func(c checked) bool { return c.table == name })
+	if i < 0 {
+		t.Fatalf("%s is not in checkedTables", name)
+	}
+	return checkedTables[i]
+}
+
 // insertRow writes one row around the stores. SQLite takes a nil []byte for NULL and an
 // empty one for an empty BLOB, as PostgreSQL does.
 func insertRow(t *testing.T, p *pool, table string, columns []string, row map[string]any) error {
@@ -154,6 +165,39 @@ func TestSchema_ChecksRefuse(t *testing.T) {
 					attempt(column, value, true)
 				}
 			}
+		}
+	})
+}
+
+// Every write names one row by a unique key. When the database counts two, a key is no
+// longer unique, and neither "stored" nor "not found" is true: the call fails, and a
+// unit is undone (CWE-754).
+func TestWrite_OfTwoRowsIsAFault(t *testing.T) {
+	t.Parallel()
+	two := func(context.Context, *wrappedConn, []driver.NamedValue) (answer, error) {
+		return answer{affected: 2}, nil
+	}
+	each(t, func(t *testing.T, d db) {
+		p := d.migrated(t, options{})
+		s := newStores(t, p.handle(t))
+		w := seed(t, s, 1)
+		before := p.snapshot(t)
+		for _, tc := range []struct {
+			method, statement string
+			arg               arg
+		}{
+			{"FlowStore.Put", onPut, w.fresh},
+			{"CredentialStore.Insert", `^INSERT INTO goauth_webauthn_credentials`, w.fresh},
+			{"CredentialStore.RecordAssertion", onRecord, w.held},
+			{"CredentialStore.Confirm", `SET confirmation = 1`, w.held},
+			{"CredentialStore.Delete", `^DELETE FROM goauth_webauthn_credentials`, w.held},
+		} {
+			p.w.rules = []*rule{newRule(t, tc.statement, two)}
+			result, err := methodNamed(t, tc.method).call(t.Context(), s, tc.arg)
+			requireFault(t, tc.method, result, err)
+		}
+		if after := p.snapshot(t); after != before {
+			t.Errorf("the calls that failed left\n%s\nwant\n%s", after, before)
 		}
 	})
 }

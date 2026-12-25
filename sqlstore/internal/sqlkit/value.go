@@ -2,8 +2,10 @@ package sqlkit
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -67,6 +69,57 @@ func ReadBool(v int64) (bool, error) {
 		return false, fmt.Errorf("%d where 0 or 1 is stored", v)
 	}
 	return v == 1, nil
+}
+
+// Number encodes v, and refuses one above 2^63-1, the most a BIGINT holds: wrapped
+// around, it would be negative. Scan it back into a uint64, which refuses a negative
+// number.
+func Number(v uint64) (int64, error) {
+	if v > math.MaxInt64 {
+		return 0, errors.New("number above 2^63-1")
+	}
+	return int64(v), nil
+}
+
+// Strings encodes list as a JSON array of strings, nil and none alike as [], never as
+// null. A text that is not valid UTF-8 is refused under name, which says what one
+// element is: encoding/json would store another text. A NUL byte is escaped, so a text
+// column holds it.
+func Strings[S ~string](name string, list []S) (string, error) {
+	for _, s := range list {
+		if !utf8.ValidString(string(s)) {
+			return "", errors.New(name + " is not valid UTF-8")
+		}
+	}
+	if list == nil {
+		list = []S{}
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", name, err)
+	}
+	return string(b), nil
+}
+
+// ReadStrings decodes what [Strings] encoded, an empty list as nil. It accepts one
+// array of strings and nothing else. encoding/json takes a null for an empty string,
+// hence the pointers.
+func ReadStrings[S ~string](text string) ([]S, error) {
+	var stored []*S
+	if err := json.Unmarshal([]byte(text), &stored); err != nil {
+		return nil, err
+	}
+	if stored == nil {
+		return nil, errors.New("null where a list is stored")
+	}
+	var list []S
+	for _, s := range stored {
+		if s == nil {
+			return nil, errors.New("a null in the list")
+		}
+		list = append(list, *s)
+	}
+	return list, nil
 }
 
 // CheckText refuses, under name, a text that PostgreSQL cannot hold: one that is

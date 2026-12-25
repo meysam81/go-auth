@@ -1,10 +1,14 @@
 package sqlkit_test
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"io"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -205,6 +209,187 @@ func TestOneRow_Table(t *testing.T) {
 		got, err := sqlkit.OneRow(tc.in)
 		if got != tc.want || (err == nil) != tc.ok || errors.Is(err, broken) != (tc.in.err != nil) {
 			t.Errorf("OneRow(%+v) = (%v, %v), want (%v, ok %v)", tc.in, got, err, tc.want, tc.ok)
+		}
+	}
+}
+
+// scripted is a database that gives one answer to every statement and notes the last.
+type scripted struct {
+	driver.Conn
+	affected affected
+	rows     []driver.Value // of one column each
+	err      error          // of every statement
+
+	text string
+	args []driver.NamedValue
+}
+
+func (s *scripted) Connect(context.Context) (driver.Conn, error) { return s, nil }
+func (*scripted) Driver() driver.Driver                          { return nil }
+func (*scripted) Close() error                                   { return nil }
+
+func (s *scripted) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	s.text, s.args = query, args
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.affected, nil
+}
+
+func (s *scripted) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	s.text, s.args = query, args
+	if s.err != nil {
+		return nil, s.err
+	}
+	return &scriptedRows{left: s.rows}, nil
+}
+
+type scriptedRows struct{ left []driver.Value }
+
+func (*scriptedRows) Columns() []string { return []string{"c"} }
+func (*scriptedRows) Close() error      { return nil }
+
+func (r *scriptedRows) Next(into []driver.Value) error {
+	if len(r.left) == 0 {
+		return io.EOF
+	}
+	into[0], r.left = r.left[0], r.left[1:]
+	return nil
+}
+
+func (s *scripted) open(t *testing.T) *sql.DB {
+	t.Helper()
+	db := sql.OpenDB(s)
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+	return db
+}
+
+// Only a statement that ran and matched no row answers the sentinel. Given for a
+// failure, "not found" and "duplicate" would be answers nobody checked (CWE-755).
+func TestChangeOne_Table(t *testing.T) {
+	t.Parallel()
+	none, broken := errors.New("none"), errors.New("broken")
+	for name, tc := range map[string]struct {
+		in            scripted
+		changed, none bool // neither: a fault
+	}{
+		"one row":            {in: scripted{affected: affected{n: 1}}, changed: true},
+		"no row":             {in: scripted{affected: affected{n: 0}}, none: true},
+		"two rows":           {in: scripted{affected: affected{n: 2}}},
+		"the statement":      {in: scripted{err: broken}},
+		"the count of rows":  {in: scripted{affected: affected{err: broken}}},
+		"a count beside one": {in: scripted{affected: affected{n: 1, err: broken}}},
+	} {
+		s := tc.in
+		err := sqlkit.ChangeOne(t.Context(), s.open(t), none, "UPDATE t SET a = ?", int64(7))
+		fails := s.err != nil || s.affected.err != nil
+		if (err == nil) != tc.changed || errors.Is(err, none) != tc.none || errors.Is(err, broken) != fails {
+			t.Errorf("%s: %v, want changed %v, none %v, the failure %v", name, err, tc.changed, tc.none, fails)
+		}
+		if s.text != "UPDATE t SET a = ?" || len(s.args) != 1 || s.args[0].Value != int64(7) {
+			t.Errorf("%s: ran %q with %v", name, s.text, s.args)
+		}
+	}
+}
+
+// A read that failed is not a row that is missing.
+func TestScanOne_Table(t *testing.T) {
+	t.Parallel()
+	broken := errors.New("broken")
+	for name, tc := range map[string]struct {
+		in    scripted
+		want  int64
+		found bool
+		fault bool
+	}{
+		"a row":                   {in: scripted{rows: []driver.Value{int64(7)}}, want: 7, found: true},
+		"no row":                  {},
+		"the statement":           {in: scripted{err: broken}, fault: true},
+		"a value of another type": {in: scripted{rows: []driver.Value{"seven"}}, fault: true},
+		"NULL":                    {in: scripted{rows: []driver.Value{nil}}, fault: true},
+	} {
+		s := tc.in
+		var got int64
+		found, err := sqlkit.ScanOne(s.open(t).QueryRowContext(t.Context(), "SELECT c FROM t"), &got)
+		if found != tc.found || (err != nil) != tc.fault || got != tc.want || errors.Is(err, sql.ErrNoRows) || errors.Is(err, broken) != (s.err != nil) {
+			t.Errorf("%s: ScanOne = (%v, %v) with %d, want (%v, fault %v) with %d", name, found, err, got, tc.found, tc.fault, tc.want)
+		}
+	}
+}
+
+// Wrapped around, the highest step or generation would be the lowest (CWE-190).
+func TestNumber_Table(t *testing.T) {
+	t.Parallel()
+	for _, v := range []uint64{0, 1, math.MaxInt64 - 1, math.MaxInt64} {
+		stored, err := sqlkit.Number(v)
+		if err != nil {
+			t.Errorf("Number(%d): %v", v, err)
+			continue
+		}
+		var back uint64
+		s := scripted{rows: []driver.Value{stored}}
+		if found, err := sqlkit.ScanOne(s.open(t).QueryRowContext(t.Context(), "SELECT c FROM t"), &back); !found || err != nil || back != v {
+			t.Errorf("%d came back as %d, (%v, %v)", v, back, found, err)
+		}
+	}
+	for _, v := range []uint64{math.MaxInt64 + 1, math.MaxUint64} {
+		if got, err := sqlkit.Number(v); err == nil || got != 0 {
+			t.Errorf("Number(%d) = (%d, %v), want 0 and an error", v, got, err)
+		}
+	}
+	for _, v := range []int64{-1, math.MinInt64} {
+		var back uint64
+		s := scripted{rows: []driver.Value{v}}
+		if found, err := sqlkit.ScanOne(s.open(t).QueryRowContext(t.Context(), "SELECT c FROM t"), &back); found || err == nil || back != 0 {
+			t.Errorf("a stored %d reads %d, (%v, %v), want a fault", v, back, found, err)
+		}
+	}
+}
+
+// word is a string type of its own, as a sign-in method is.
+type word string
+
+func TestStrings_Table(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		in   []word
+		want string
+	}{
+		{nil, `[]`},
+		{[]word{}, `[]`},
+		{[]word{""}, `[""]`},
+		{[]word{"pwd", "otp", "pwd"}, `["pwd","otp","pwd"]`},
+		{[]word{"a\"\x00"}, `["a\"\u0000"]`},
+	} {
+		got, err := sqlkit.Strings("a word", tc.in)
+		if err != nil || got != tc.want {
+			t.Errorf("Strings(%q) = (%s, %v), want %s", tc.in, got, err, tc.want)
+		}
+		back, err := sqlkit.ReadStrings[word](got)
+		if err != nil || !slices.Equal(back, tc.in) || len(tc.in) == 0 && back != nil {
+			t.Errorf("%q came back as %q, %v", tc.in, back, err)
+		}
+	}
+	got, err := sqlkit.Strings("a word", []word{"pwd", "marker\xff"})
+	if got != "" || err == nil || err.Error() != "a word is not valid UTF-8" {
+		t.Errorf("Strings of a text that is not UTF-8 = (%q, %v), want a refusal without the text", got, err)
+	}
+}
+
+// Read loosely, a damaged list would be an empty one, or hold an empty text that
+// nobody wrote (CWE-20).
+func TestReadStrings_Faults(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{
+		``, ` `, `null`, `"pwd"`, `1`, `true`, `{}`, `{"0":"pwd"}`, `[1]`, `[null]`, `["pwd",null]`, `[["pwd"]]`, `[{}]`,
+		`["pwd"`, `["pwd",]`, `["pwd"] []`, `["pwd"]x`, "[\"a\x00\"]",
+	} {
+		if got, err := sqlkit.ReadStrings[word](text); err == nil || got != nil {
+			t.Errorf("ReadStrings(%q) = (%q, %v), want nil and an error", text, got, err)
 		}
 	}
 }

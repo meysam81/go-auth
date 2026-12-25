@@ -2,7 +2,6 @@ package webauthnstore
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 
@@ -43,31 +42,6 @@ func (b *base) locked(ctx context.Context, subject string, fn func(ctx context.C
 		}
 		return fn(ctx, q)
 	})
-}
-
-// changeOne runs a statement that names one row, and answers none when it matched no
-// row. A matched row counts also when no value in it changed.
-func changeOne(ctx context.Context, q sqlstore.DBTX, none error, query string, args ...any) error {
-	res, err := q.ExecContext(ctx, query, args...)
-	if err != nil {
-		return err
-	}
-	matched, err := sqlkit.OneRow(res)
-	if err != nil {
-		return err
-	}
-	if !matched {
-		return none
-	}
-	return nil
-}
-
-// scanOne reads one column of one row; found is false when there is no row.
-func scanOne(row *sql.Row, into any) (found bool, err error) {
-	if err = row.Scan(into); errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
 }
 
 func wrap(method string, err error) error { return fmt.Errorf("webauthnstore: %s: %w", method, err) }

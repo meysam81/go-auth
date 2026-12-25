@@ -254,7 +254,7 @@ func TestList_StoreFaults(t *testing.T) {
 		types := map[db]string{onSQLite: "BLOB INTEGER", onPostgres: "BYTEA BIGINT"}[d]
 		bytesType, intType, _ := strings.Cut(types, " ")
 		columns := make([]string, 0, 17)
-		table := checkedTables[2]
+		table := checkedTable(t, "goauth_webauthn_credentials")
 		for _, column := range table.columns {
 			kind := intType
 			switch table.row[column].(type) {
