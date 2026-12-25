@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"github.com/chromedp/cdproto/browser"
-	"github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/chromedp"
 )
 
@@ -27,15 +27,13 @@ var base64Members = map[string][]string{
 	"assertion":    {"authenticatorData", "clientDataJSON", "id", "rawId", "signature", "userHandle"},
 }
 
-func awaitPromise(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }
-
 func logVersion(t *testing.T, ctx context.Context) {
 	t.Helper()
-	run(t, ctx, "ask for the version", chromedp.ActionFunc(func(ctx context.Context) error {
-		_, product, _, _, _, err := browser.GetVersion().Do(ctx)
-		t.Logf("measured with %s", product)
-		return err
-	}))
+	version := get(t, ctx, "ask for the version",
+		func(ctx context.Context, tab *chromedp.Target) (browser.GetVersionResult, error) {
+			return cdp.Call(ctx, tab, browser.GetVersion, cdp.Empty{})
+		})
+	t.Logf("measured with %s", version.Product)
 }
 
 // publicKeyCredential is what the page posts, as the strings it holds.
@@ -103,21 +101,20 @@ func TestChromeSendsCanonicalBase64URL(t *testing.T) {
 		addAuthenticator(t, ctx, true)
 		run(t, ctx, "open the page", chromedp.Navigate(exampleURL))
 		watchStatus(t, ctx)
-		run(t, ctx, "record what the page posts", chromedp.Evaluate(`(() => {
+		run(t, ctx, "record what the page posts", chromedp.Evaluate[chromedp.Void](`(() => {
 			window.__posted = {};
 			const send = window.fetch;
 			window.fetch = (path, init) => {
 				if (init && init.body && !(path in window.__posted)) window.__posted[path] = init.body;
 				return send(path, init);
 			};
-		})()`, nil))
+		})()`))
 		run(t, ctx, "register",
-			chromedp.SendKeys("#register-name", "visitor", chromedp.ByQuery),
-			chromedp.Click("#register-form button", chromedp.ByQuery),
+			chromedp.SendKeys(chromedp.CSS("#register-name"), "visitor"),
+			chromedp.Click(chromedp.CSS("#register-form button")),
 		)
 		waitStatus(t, ctx, "Signed in as visitor", 1, "autofill sign-in")
-		var posted map[string]string
-		run(t, ctx, "read what the page posted", chromedp.Evaluate(`window.__posted`, &posted))
+		posted := get(t, ctx, "read what the page posted", chromedp.Evaluate[map[string]string](`window.__posted`))
 		for ceremony, path := range map[string]string{"registration": "/register/finish", "assertion": "/signin/finish"} {
 			var body struct {
 				Credential json.RawMessage `json:"credential"`
@@ -142,8 +139,7 @@ func TestChromeSendsCanonicalBase64URL(t *testing.T) {
 			logVersion(t, ctx)
 			addAuthenticator(t, ctx, false)
 			run(t, ctx, "open a page without a script", chromedp.Navigate(exampleURL+"none"))
-			var out []string
-			run(t, ctx, "call create and get", chromedp.Evaluate(fmt.Sprintf(`(async () => {
+			out := get(t, ctx, "call create and get", chromedp.Evaluate[[]string](fmt.Sprintf(`(async () => {
 				const random = (n) => crypto.getRandomValues(new Uint8Array(n));
 				const out = [];
 				for (const [handle, challenge] of [[1, 32], [32, 33], [64, 36]]) {
@@ -164,7 +160,7 @@ func TestChromeSendsCanonicalBase64URL(t *testing.T) {
 					out.push(JSON.stringify(got.toJSON()));
 				}
 				return out;
-			})()`, alg), &out, chromedp.EvalAsValue, awaitPromise))
+			})()`, alg), chromedp.EvalAsValue, chromedp.EvalAwaitPromise))
 			if len(out) != 6 {
 				t.Fatalf("%d responses, want 6", len(out))
 			}
@@ -209,9 +205,8 @@ func TestChromeSerialisesOrigins(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got map[string]string
-		run(t, ctx, "serialize origins", chromedp.Evaluate(
-			`Object.fromEntries(`+string(asked)+`.map((o) => { try { return [o, new URL(o).origin]; } catch (e) { return [o, String(e)]; } }))`, &got))
+		got := get(t, ctx, "serialize origins", chromedp.Evaluate[map[string]string](
+			`Object.fromEntries(`+string(asked)+`.map((o) => { try { return [o, new URL(o).origin]; } catch (e) { return [o, String(e)]; } }))`))
 		for o, w := range want {
 			if got[o] != w {
 				t.Errorf("new URL(%q).origin = %q, want %q", o, got[o], w)
@@ -223,8 +218,7 @@ func TestChromeSerialisesOrigins(t *testing.T) {
 			"*": "https://a%2Ab.example.test", "<": "refused", ">": "refused", "]": "refused", "%25": "refused",
 		} {
 			host := "https://a" + c + "b.example.test"
-			var o string
-			run(t, ctx, "serialize an origin", chromedp.Evaluate(fmt.Sprintf(`(() => { try { return new URL(%q).origin; } catch (e) { return "refused"; } })()`, host), &o))
+			o := get(t, ctx, "serialize an origin", chromedp.Evaluate[string](fmt.Sprintf(`(() => { try { return new URL(%q).origin; } catch (e) { return "refused"; } })()`, host)))
 			if o != want {
 				t.Errorf("new URL(%q).origin = %q, want %q", host, o, want)
 			}
@@ -243,8 +237,7 @@ func TestChromeSerialisesOrigins(t *testing.T) {
 		logVersion(t, ctx)
 		addAuthenticator(t, ctx, false)
 		run(t, ctx, "open the page by another spelling", chromedp.Navigate("HTTPS://user@APP.EXAMPLE.TEST:443/"))
-		var credential string
-		run(t, ctx, "register", chromedp.Evaluate(`(async () => {
+		credential := get(t, ctx, "register", chromedp.Evaluate[string](`(async () => {
 			const created = await navigator.credentials.create({ publicKey: {
 				rp: { id: "example.test", name: "x" },
 				user: { id: new Uint8Array(4), name: "user", displayName: "user" },
@@ -252,7 +245,7 @@ func TestChromeSerialisesOrigins(t *testing.T) {
 				pubKeyCredParams: [{ type: "public-key", alg: -7 }],
 			}});
 			return JSON.stringify(created.toJSON());
-		})()`, &credential, chromedp.EvalAsValue, awaitPromise))
+		})()`, chromedp.EvalAsValue, chromedp.EvalAwaitPromise))
 		coverage{}.check(t, "registration", []byte(credential), "https://app.example.test")
 	})
 }
