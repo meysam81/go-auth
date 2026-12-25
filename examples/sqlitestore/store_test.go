@@ -154,6 +154,8 @@ func registered(subject string) webauthn.Credential {
 		PublicKey: []byte{0xa5, 0x01, 0x02},
 		Algorithm: -7,
 		CreatedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+
+		Confirmation: webauthn.Confirmed,
 	}
 }
 
