@@ -6,6 +6,14 @@
 #   .github/mutation-floor.sh list             the packages that have a floor
 #   .github/mutation-floor.sh check <package>  mutate one, compare with its floor
 #
+#   .github/mutation-floor.sh sql-list
+#   .github/mutation-floor.sh sql-check <package>
+#
+# The tests beside the packages of sqlstore have no database, so check tests no mutant
+# of what a statement answers. sql-list and sql-check do the same as the two above with
+# the tests of internal/sqltest added, on SQLite, against the floors in
+# internal/sqltest/.mutation-floor.
+#
 # Needs gremlins, at the version ci.yml pins, and jq on PATH.
 set -euo pipefail
 
@@ -14,23 +22,35 @@ set -euo pipefail
 # them when several mutants run at once.
 export GOWORK=off GOFLAGS=-short
 cd "$(dirname "$0")/.."
-floors=.mutation-floor
+tmp=
+trap 'rm -rf "$tmp"' EXIT
 
 fail() {
   echo "::error::$*" >&2
   exit 1
 }
 
-# list fails closed in both directions, like the coverage gate: a package with
-# no line looks the same as one no test pins, and a line whose package is gone
-# is what a rename that lost its gate leaves behind.
+# gremlins reads a configuration file from the module it runs in, which can switch off
+# the mutators that a test does not kill. It takes the name .gremlins with any extension
+# it knows, or with none, so nothing in the tree may start with that name.
+refuse_config() {
+  local found
+  found=$(find . -path ./.git -prune -o -iname '.gremlins*' -print)
+  [ -z "$found" ] || fail "the gate runs gremlins with no configuration but its own; remove ${found//$'\n'/ }"
+}
+
+# list <floors> <package pattern> fails closed in both directions, like the coverage
+# gate: a package with no line looks the same as one no test pins, and a line whose
+# package is gone is what a rename that lost its gate leaves behind.
 list() {
-  local module have want bad
+  local floors=$1 pattern=$2 module have want bad
+  refuse_config
+  [ -f "$floors" ] || fail "$floors does not exist"
   bad=$(awk '!/^[[:space:]]*(#|$)/ && (NF != 2 || $2 !~ /^([0-9]+(\.[0-9]+)?|none)$/ || ($2 != "none" && ($2 + 0 <= 0 || $2 + 0 > 100)) || seen[$1]++)' "$floors")
   [ -z "$bad" ] || fail "$floors: a line is '<package> <percent above 0, at most 100>' or '<package> none', once per package: ${bad//$'\n'/, }"
   module=$(go list -m)
   # A package without Go files outside its tests has nothing to mutate.
-  have=$(go list -f '{{if .GoFiles}}{{.ImportPath}}{{end}}' ./... | sed "s|^${module}/||" | LC_ALL=C sort)
+  have=$(go list -f '{{if .GoFiles}}{{.ImportPath}}{{end}}' "$pattern" | sed "s|^${module}/||" | LC_ALL=C sort)
   want=$(awk '!/^[[:space:]]*(#|$)/ { print $1 }' "$floors" | LC_ALL=C sort)
   bad=$(LC_ALL=C comm -23 <(printf '%s\n' "$have") <(printf '%s\n' "$want"))
   [ -z "$bad" ] || fail "no line in $floors for: ${bad//$'\n'/ }"
@@ -41,18 +61,62 @@ list() {
   printf '%s\n' "$bad"
 }
 
+# floor <floors> <package pattern> <package> reads one floor, from a file that list accepts.
+floor() {
+  local floor
+  list "$1" "$2" >/dev/null
+  floor=$(awk -v pkg="$3" '$1 == pkg { print $2 }' "$1")
+  [[ "$floor" =~ ^[0-9] ]] || fail "$3 has no floor in $1"
+  printf '%s\n' "$floor"
+}
+
 check() {
-  local pkg=$1 floor report counts killed counted score
-  floor=$(awk -v pkg="$pkg" '$1 == pkg { print $2 }' "$floors")
-  [[ "$floor" =~ ^[0-9] ]] || fail "$pkg has no floor in $floors"
-  report=$(mktemp)
-  # shellcheck disable=SC2064 # the path is fixed here, not when the trap runs
-  trap "rm -f '$report'" EXIT
+  local pkg=$1 floor
+  floor=$(floor .mutation-floor ./... "$pkg")
+  tmp=$(mktemp -d)
   # -E / leaves out the packages below this one; each has a line of its own.
   # The timeout is a multiple of the time the unmutated tests took, which a
   # warm build cache makes shorter than one compilation, hence the minimum.
   gremlins unleash --workers="${GREMLINS_WORKERS:-4}" --timeout-min=60s \
-    --exclude-files=/ --output="$report" "./$pkg"
+    --exclude-files=/ --output="$tmp/report" "./$pkg"
+  judge "$pkg" "$floor" "$tmp/report"
+}
+
+sql_check() {
+  local pkg=$1 floor start
+  floor=$(floor internal/sqltest/.mutation-floor ./sqlstore/... "$pkg")
+  tmp=$(mktemp -d)
+  # gremlins knows the tests of one module, so in a copy of the tree internal/sqltest
+  # becomes a package of the library's module, with the same drivers.
+  mkdir "$tmp/tree"
+  tar --exclude=./.git -cf - . | tar -xf - -C "$tmp/tree"
+  cd "$tmp/tree"
+  go mod edit -json internal/sqltest/go.mod |
+    jq -r --arg m "$(go list -m)" '.Require[] | select(.Path != $m) | "-require=\(.Path)@\(.Version)"' |
+    xargs -r go mod edit
+  cat internal/sqltest/go.sum >>go.sum
+  rm internal/sqltest/go.mod internal/sqltest/go.sum
+  # Not on PostgreSQL: there a mutant that leaves a transaction open can keep its locks
+  # for good, and whether a test fails before another one waits for them depends on the
+  # speed of the machine. CI=false lets the tests of PostgreSQL alone skip themselves.
+  export CI=false GOAUTH_TEST_POSTGRES_DSN=
+  # The first test that fails has decided about a mutant; without -failfast the others
+  # then wait minutes for writes that never come. Left out are also the tests of the
+  # suites, which run broken stores and must see them fail, and one of SQLite under
+  # contention that takes ten seconds each time.
+  GOFLAGS="$GOFLAGS -failfast -skip=^(TestVariants_|TestSQLite_DocumentedSettingsUnderContention\$)|^Test.*\$/^postgres\$"
+  start=$SECONDS
+  go test -count=1 -coverpkg=./sqlstore/... -coverprofile="$tmp/profile" ./sqlstore/... ./internal/sqltest
+  # Five minutes: a test that waits for a competing call gives up after two.
+  gremlins unleash --workers="${GREMLINS_WORKERS:-4}" --timeout-min=300s --exclude-files=/ \
+    --cross-package --coverage-profile="$tmp/profile" --coverage-elapsed="$((SECONDS - start + 1))s" \
+    --output="$tmp/report" "./$pkg"
+  judge "$pkg" "$floor" "$tmp/report"
+}
+
+# judge <package> <floor> <report of gremlins>
+judge() {
+  local pkg=$1 floor=$2 report=$3 counts killed counted score
   # gremlins leaves a mutant without a verdict out of its efficacy, so a slow
   # runner could hide a survivor. Here it counts against the floor. With no
   # mutant at all gremlins writes no report and exits 0.
@@ -78,7 +142,9 @@ check() {
 }
 
 case "${1:-}" in
-  list) list ;;
+  list) list .mutation-floor ./... ;;
   check) check "${2:?package}" ;;
-  *) fail "usage: $0 list | check <package>" ;;
+  sql-list) list internal/sqltest/.mutation-floor ./sqlstore/... ;;
+  sql-check) sql_check "${2:?package}" ;;
+  *) fail "usage: $0 list | check <package> | sql-list | sql-check <package>" ;;
 esac
