@@ -31,6 +31,7 @@ audit 96
 authtest/attempttest 91
 authtest/flowtest 91
 authtest/sessiontest 91
+authtest/totptest 91
 authtest/webauthntest 89
 hydra 96
 internal/mutant 86
@@ -41,5 +42,6 @@ keyring 93
 oauthrs 96
 session 95
 store 94
+totp 96
 webauthn 95
 examples/passkeys 0
