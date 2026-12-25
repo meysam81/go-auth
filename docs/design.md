@@ -2728,7 +2728,7 @@ only the application's own pages call, requires an `Origin` byte-equal to a trus
 `Sec-Fetch-Site`, if present, of `same-origin` or `same-site`.
 
 The lenient guard decides by its own rules and does not call `net/http.CrossOriginProtection`. It
-passes nothing that one refuses (Go 1.26.12 and 1.27.4, held by a differential fuzz target), and
+passes nothing that one refuses (Go 1.26.12 and 1.27.5, held by a differential fuzz target), and
 refuses five kinds of request that it passes: no `Host` with an `Origin` that has none either, such as
 `null`; an `Origin` that names the request's host and is not exactly `http://` or `https://` and that
 host; a present and empty `Origin` or `Sec-Fetch-Site`; a second header of either name; an `Origin`

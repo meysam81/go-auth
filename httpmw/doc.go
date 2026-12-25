@@ -61,7 +61,7 @@
 //
 // The lenient guard decides by its own rules and does not call
 // net/http.CrossOriginProtection. It passes nothing that one refuses, and
-// refuses five kinds of request that it passes (Go 1.26.12 and 1.27.4):
+// refuses five kinds of request that it passes (Go 1.26.12 and 1.27.5):
 //
 //   - a request without a Host whose Origin has none either, such as null;
 //   - an Origin that names the request's host and is not exactly http:// or
