@@ -127,12 +127,12 @@ what its row lists, beside the standard library.
 | `audit`                                                                 | built                   | the closed event vocabulary, a required `Logger`, `Discard`, a `log/slog` adapter                                                                                     | `amr`                                                                                     | none                                                                      |
 | `keyring`                                                               | built                   | key ids and states, per-purpose subkeys, self-describing digests and sealed values, two-phase rotation, the `Secret` type                                             | none                                                                                      | `golang.org/x/crypto`                                                     |
 | `httpx`                                                                 | designed                | outbound clients                                                                                                                                                      | none                                                                                      | none                                                                      |
-| `hash`                                                                  | designed                | password hashing: argon2id written, bcrypt imported, parameter bounds, a concurrency limiter, equal-cost verification                                                 | none                                                                                      | `golang.org/x/crypto` (`argon2`, `bcrypt`)                                |
+| `hash`                                                                  | built                   | password hashing: argon2id written, bcrypt imported, parameter bounds, a concurrency limiter, equal-cost verification                                                 | none                                                                                      | `golang.org/x/crypto` (`argon2`, `bcrypt`)                                |
 | `token`                                                                 | designed                | one-time secrets: mint, keyed digest, check, single-winner consume, invalidation per subject                                                                          | `keyring`, `audit`, `store`                                                               | none                                                                      |
 | `attempt`                                                               | built                   | attempt budgets: fixed-window counters, keyed budget keys, the password sign-in guard, its step-up marks, client network buckets                                      | `keyring`, `audit`                                                                        | none                                                                      |
 | `jwtx`                                                                  | built                   | typed JWT issue and verify, one issuer and verifier per token family                                                                                                  | `keyring`, `amr`                                                                          | none                                                                      |
 | `session`                                                               | built                   | server-side session families: keyed token digests, minting against a credential fingerprint, rotation with reuse detection, re-authentication, revocation, attributes | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
-| `totp`                                                                  | built                   | RFC 6238 enrolment and verification, sealed secrets, durable replay guard, failure cap                                                                                | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
+| `totp`                                                                  | designed                | RFC 6238 enrolment and verification, sealed secrets, durable replay guard, failure cap                                                                                | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `recovery`                                                              | designed                | single-use codes, keyed subject-bound digests, atomic spend                                                                                                           | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `challenge`                                                             | designed                | typed second-step and step-up store, opaque hand-off token, per-class budgets, the step-up rule                                                                       | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `webauthn`                                                              | built                   | registration, second-factor and passkey ceremonies                                                                                                                    | `store`, `amr`, `audit`                                                                   | `github.com/go-webauthn/webauthn`                                         |
@@ -1022,7 +1022,281 @@ part boundaries, and printing: `Secret`, `Key` and `Ring`, bare and nested, unde
 
 ### 6.5 `hash`: password hashing
 
-Designed; not yet built. Its contract is published with the package.
+`hash` turns a password into a stored string and checks a password against one, under one policy value
+built at start-up: argon2id is written, bcrypt is read so that existing rows keep working. It never
+stores, looks up or changes anything, never applies a lockout or counts an attempt, never rewrites a
+stored string by itself, and never decides which minimum length a subject needs.
+
+#### Surface
+
+```go
+package hash
+
+type Argon2id struct { // cost of the strings Hash writes; all required
+	MemoryKiB uint32 // 19456 to 1048576
+	Time      uint32 // 2 to 10
+	Threads   uint8  // 1 to 16, a constant of the deployment
+}
+
+func RecommendedArgon2id() Argon2id // m=19456 KiB, t=2, p=1
+
+type BcryptImport struct{ /* unexported */ } // zero value refused
+func NoBcrypt() BcryptImport
+func ImportBcrypt(dummyCost int) BcryptImport // verifies up to cost 15; dummyCost 4 to 15
+
+type OtherParams struct{ /* unexported */ } // other argon2id sets stored strings use; zero refused
+func NoOtherParams() OtherParams
+func StoredAlso(sets ...Argon2id) OtherParams // 1 to 3 sets
+
+type Blocklist interface {
+	// Blocked is asked when a password is set, never at sign-in. It must not keep or log password.
+	Blocked(ctx context.Context, password []byte, words []string) (bool, error)
+}
+
+func NoBlocklist() Blocklist
+
+type Config struct { // every field required
+	Params             Argon2id
+	MaxStoredMemoryKiB uint32 // Params.MemoryKiB to 1048576: a stored string asking for more is not run
+	Bcrypt             BcryptImport
+	Other              OtherParams
+	Blocklist          Blocklist
+	MaxBytes           int // 256 to 4096: longer input is refused unhashed
+	Concurrency        int // at least 1: calls running a KDF at once
+}
+
+type Policy struct{ /* unexported */ } // the only way to hash or verify
+
+func New(cfg Config) (*Policy, error)
+
+type NewPassword struct {
+	Password []byte
+	MinRunes int      // required, 8 to MaxBytes: the floor for this account
+	Words    []string // words of this account, handed to the Blocklist
+}
+
+type Result struct {
+	NeedsRehash bool
+	NewEncoded  string // set iff NeedsRehash; write by compare-and-swap on the string verified
+}
+
+func (p *Policy) Check(ctx context.Context, np NewPassword) error
+func (p *Policy) Hash(ctx context.Context, np NewPassword) (string, error) // Check, then argon2id
+func (p *Policy) Verify(ctx context.Context, password []byte, encoded string) (Result, error)
+func (p *Policy) Equalise(ctx context.Context, password []byte) error // Verify's work, ErrMismatch
+func (p *Policy) ValidateImported(encoded string) error            // runs no KDF
+
+// RejectedError carries the reason a person must be told; it matches ErrRejected.
+type RejectedError struct {
+	Reason             Rejection // RejectionUnset, TooShort, TooLong, ContainsNUL, Blocklisted
+	MinRunes, MaxBytes int
+}
+
+var (
+	ErrMismatch    = errors.New("hash: mismatch")             // every refusal of Verify and Equalise
+	ErrRejected    = errors.New("hash: password rejected")    // Check
+	ErrUnsupported = errors.New("hash: unsupported encoding") // ValidateImported
+)
+```
+
+`New` refuses a parameter outside its bounds, a zero `BcryptImport` or `OtherParams`, a set the parser
+would refuse or whose `m`, `t`, `p` equal those of `Params` or of another set, and a nil `Blocklist`.
+A nil or zero `Policy` errors and runs nothing. One `Policy` per process, because the concurrency bound
+is per value. `MaxBytes` starts at 256 because 64 characters must be accepted (NIST SP 800-63B-4
+3.1.1.2), which in UTF-8 can take 256 bytes.
+
+`Verify` and `Equalise` answer every refusal with `ErrMismatch`: wrong, empty or over-long password,
+unreadable stored string, none at all. A context ended while waiting for a slot or before the first run,
+and a `Blocklist` error, are infrastructure failures (the context error stays findable with
+`errors.Is`); a `MinRunes` out of range is a plain error. No error text holds the password or the string.
+
+**`Check`**, first refusal winning: over `MaxBytes` bytes; holds a NUL (bcrypt and many clients treat it
+as an end or a repeat); fewer than `MinRunes` code points (an invalid byte counts as one); blocklisted.
+No composition rules. The blocklist compares the whole password, and `Words` is how the account's name
+and address reach it. `Check` finishes before `Hash` takes a concurrency slot, so a blocklist service
+outage cannot stop sign-ins. NIST asks 15 characters where the password is the only factor and 8 where
+it is one of two: the application passes `MinRunes`, and on dropping a last second factor checks the
+length at the next password sign-in, the only time the password is in hand.
+
+#### Stored formats
+
+| Written by           | Exact form                                                                                                                     |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `Hash`, `NewEncoded` | `$argon2id$v=19$m=<m>,t=<t>,p=<p>$<salt>$<tag>`: 16 random salt bytes, 32-byte tag, unpadded standard base64, no leading zeros |
+| imported only        | `$2a$`, `$2b$` or `$2y$`, two-digit cost, `$`, 53 characters of `./A-Za-z0-9` (60 bytes)                                       |
+
+`Verify` reads only these forms. argon2id: at most 255 bytes; `v=19`; `m`, `t`, `p` in that order and no
+other, digits only, within their types; `p` 1 to 16, `t` 1 to 10, `m` from `8*p` to
+`MaxStoredMemoryKiB`; salt 8 to 64 bytes, tag 16 to 64 bytes; strict unpadded base64 with CR and LF
+refused first (Go's decoder skips them). bcrypt: cost 04 to 15, and the two unused bits of the last
+character zero (bcrypt compares the tag as text, so no password matches a tag with one set). Anything
+else is unreadable: no KDF runs with its parameters, the answer is that of a wrong password, and
+`ValidateImported` is how an operator finds it. The tag is compared in constant time. The parser is strict because `argon2` panics on a zero
+tag length, a large `m` is gigabytes for one call, and `bcrypt` accepts unknown prefixes and trailing
+bytes. The verify bounds sit far below the `Params` bounds so a weak import verifies once and is
+rewritten. Strings are unkeyed: no key id, no rotation.
+
+`NeedsRehash` is true for every bcrypt match (the NUL case below excepted) and for an argon2id match
+whose `m`, `t`, `p`, salt or tag length differs from what `Hash` writes, in either direction: rewriting
+only upward would leave stronger rows costing more for good. An operator who wants them kept raises
+`Params`.
+
+**Rollback and parameter changes ship in two releases.** A binary that cannot read an algorithm cannot
+sign those subjects in. Moving from another writer: first verify with `Policy` while still setting with
+the old writer and writing no `NewEncoded`; then set with `Hash` and write rehashes. Changing
+parameters or `MaxBytes`: first raise `MaxStoredMemoryKiB` and `MaxBytes` (still accepting only the old
+password length); then change `Params`, list the old set in `StoredAlso` and accept longer passwords.
+Going back one release is safe, two is not. A dormant account keeps its old string; a set stays listed
+until no string uses it or the operator accepts that those accounts are tellable by time. Lowering a
+maximum, or moving to `NoBcrypt` with bcrypt strings left, locks their owners out; `ValidateImported`
+over the column finds them first.
+
+#### Work and time
+
+**The KDF runs a call makes depend on the stored string and the input length, never on whether the
+password matches**, or a right guess is told apart by time past a sign-in ceiling and on a refused
+account. One attempt has fixed places: one argon2id run at `Params`, one per `StoredAlso` set, and under
+`ImportBcrypt` one bcrypt run at `dummyCost`. Each is filled once. A stored string takes its place, the
+rest run dummies, except that the `Params` place hashes the real password under a fresh salt when the
+stored string is elsewhere (which is also how `NewEncoded` is made). An argon2id string at no listed set
+costs one run more. An empty or over-long password runs nothing, for every string alike.
+
+- Every bcrypt run gets the first 72 bytes, and a longer password never matches a bcrypt string however
+  the run ended (CVE-2025-22228 class). A writer that truncated at 72 leaves strings whose owners reset.
+- Input to which bcrypt gives the key of a shorter input never matches a bcrypt string: bcrypt puts a NUL
+  after its input and repeats the whole to 72 bytes, so the password, a NUL and the password again has the
+  key of the password, and NUL bytes alone have the key of the empty password. One input at most matches a
+  bcrypt string, and none matches the string of an empty password.
+- A bcrypt match on input holding a NUL reports no rehash: `Check` would refuse to set that password.
+- One concurrency slot covers a whole call, its runs one after another. A length refusal takes none. The
+  context is checked after the slot and before the first run.
+
+Equal cost covers: unknown identifier, no password, unreadable string, current argon2id, listed set,
+bcrypt at `dummyCost`. It does not cover a string no place matches (other argon2id parameters or
+lengths, another bcrypt cost) until it is rewritten, nor the application's own work around the call.
+
+#### The application's two writes
+
+The package declares no store and calls none. The password string and version sit on the subject's own
+row and take two atomic writes, each judged by the affected-row count:
+
+| Write                                     | Guarantee                                                                                                                  |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| rehash                                    | compare-and-swap on the verified string; changes the string and nothing else                                               |
+| set, change, reset, invalidation, removal | compare-and-swap on the password version, raising it by one; the subject's credential epoch (`amr`) rises in the same unit |
+
+A store without transactions does each as one script. `authtest/hashtest` races them:
+
+```go
+type Store interface {
+	Add(ctx context.Context, subject string) error // no password, version 0
+	Read(ctx context.Context, subject string) (encoded string, version uint64, err error) // "" is none
+	// Write sets encoded ("" removes) and raises the version, only while the version is version.
+	Write(ctx context.Context, subject string, version uint64, encoded string) (bool, error)
+	// Swap replaces old with new and changes nothing else; "" is never old.
+	Swap(ctx context.Context, subject, old, new string) (bool, error)
+}
+```
+
+#### Orders the application keeps
+
+The numbered sign-in order with its budgets is `attempt`'s. After a match it runs: invalidation check,
+account checks, `Succeeded`, rehash, second factor, mint. `Succeeded` resets budgets, so it waits until
+the sign-in is not refused.
+
+**Signing in.**
+
+1. Read the session fingerprint first, then string and version in one read, so a change landing after the
+   fingerprint refuses the mint.
+2. Call `Verify`; call `Equalise` for an unknown identifier, a subject with no password, and past the
+   budget's `Stop` (`Closed`), where the stored string is never compared: one answer at one cost whatever
+   the counters say. `Stop` bounds guesses, not work; the request limiter and source budgets bound work.
+   A `Blocked` attempt is answered before the lookup and runs neither.
+3. An invalidated password is answered and counted exactly as `ErrMismatch`, at every decision: no
+   `Succeeded`, sources charged, no step-up mail flagged, no rehash. Anything else confirms a leak.
+4. Apply every other account refusal only after a match: before it, the refusal tells a stranger the
+   account exists.
+5. Write `NewEncoded` after 3, 4 and `Succeeded` and before any second factor, while the password is in
+   hand. Past the sign-in ceiling write nothing: a write there happens only for a right password.
+6. The rehash fails closed. Unless one row changed with no error, read string and version again, outside
+   any failed transaction; continue only if the read succeeds, the version is the one verified, the
+   string is unchanged or `Verify` accepts the new one, and the account checks pass. A failed write on an
+   unchanged row denies nobody; a reset that raced it does. No loop.
+7. The session proof is `amr.PasswordVersion(v)` of the row the sign-in continued on. The version rises
+   on every set, change, reset, invalidation and removal, never on a rehash, and never restarts: a
+   repeated value would revive an old fingerprint. The credential epoch rises with it, so that an earlier
+   credential set never matches again when a revoke is late or lost. After a restore from backup, revoke
+   every session. An application not using `session` compares the version again when it issues one.
+
+**Setting, changing, removing.**
+
+8. A signed-in person proves first, or a stolen session adds a way in that outlives it. With a current
+   password, verify it under an `attempt.Limiter` keyed on the subject, hit before the compare and apart
+   from the sign-in budgets; a holder of a second factor proves that too. Without one, a sign-in is no
+   proof, however recent: the proof is a passkey assertion that verified the user (`challenge`), or the
+   mailed single-use link of the reset path, which sets a first password and never creates or removes a
+   factor.
+9. Hash outside any transaction.
+10. In one transaction: invalidate reset tokens and every token the change makes stale, write string and
+    next version predicated on the `v` read before the proof, raise the epoch, end other sessions; then
+    re-stamp the acting one. No row changed refuses the whole change. The predicate is the version
+    because a sign-in may rehash meanwhile. Split stores: invalidate, write, revoke; the write's commit
+    records the revoke as owed, which is retried until acknowledged and runs before any further change,
+    and the change is not reported done before it. Every error fails the request.
+11. An operator's set, change or removal follows rule 10: a surviving link or session keeps an intruder.
+12. After a set, change, removal or reset, tell the subject at an address on record.
+
+**Resetting.** It also serves an account that has no password: it sets one, and never creates or removes a
+factor.
+
+13. Reset needs a token store with `Finder`. Check the token unspent, then read `v`, before `Hash`: a bad
+    token costs no KDF, and the subject gives `MinRunes` and `Words`.
+14. `Hash` outside any transaction; a refused password leaves the link working.
+15. In one transaction: lock the account row first, as every credential change does, so a reset and a
+    change cannot deadlock; consume (one caller wins), invalidate other reset tokens, write predicated on
+    `v`, raise the epoch, revoke sessions. No row changed means a change landed first: error. Any error
+    undoes all.
+16. Split stores: consume, invalidate, write predicated on `v`, revoke, the owed revoke recorded as in
+    rule 10. Any error, or no row changed, fails the request. A crash before the write leaves dead links
+    and the old password.
+
+**Registration and import.**
+
+17. Where an existing address is answered like a new one, both build `NewPassword` from the request alone
+    and both call `Hash`, the existing one discarding the string: a floor or word from the stored account
+    would name it, and `Equalise` does not cost what `Hash` does. An attempt budget stands in front.
+18. An import calls `ValidateImported` on every string. `Verify` and rehash never apply `Check`.
+
+#### Audit, dependencies
+
+No events: the package holds no subject; the application records sign-in failures and password changes.
+It imports the standard library and `golang.org/x/crypto` (`argon2`, `bcrypt`), no package of this module.
+
+#### Out, and residuals
+
+Out: scrypt and PBKDF2 importers (no population needs them); a pepper or keyed pre-hash (its loss voids
+every password, and pre-hashing another system's hash invites shucking); Unicode normalisation (the
+bytes given are the bytes hashed; adding it later changes which bytes existing strings were made from,
+so an application that normalises does so from its first password); a compromised-password service (a
+`Blocklist` the application writes); exporting the salt (nothing needs it).
+
+Residuals: the equal-cost limits above; `Concurrency` times `MaxStoredMemoryKiB` is the least memory
+hostile rows can claim; waiting callers are unbounded, so requests carry deadlines and sit behind a
+budget; whoever writes the stored string sets the password; a bcrypt string made from the form
+password, NUL, password is matched by the single password alone, not by the longer form; a sign-in
+past the ceiling does not rehash.
+
+#### How it is proven
+
+The package records every KDF run (algorithm, parameters, input length), and tests compare the records
+across right and wrong passwords and account kinds; duration tests, run in a CI step without the race
+detector, compare medians across account kinds and `Verify` against `Equalise`. Hostile parameters,
+forms and base64 are refused without running, golden strings come from other implementations, and the
+parser and `Check` are fuzzed. The rehash order is a compiled sample raced in the package's tests.
+The mutant stores of `authtest/hashtest` (read-then-write `Swap` or `Write`, a `Swap` ignoring the old
+string or raising the version, a restarting version) must fail it; `sqlstore` brings its run on SQLite
+and Postgres. The rules of the application (invalidation, check order, `Closed`, fresh proof, reset
+races, the decoy, the epoch) become named tests of the complete example.
 
 ### 6.6 `token`: one-time secrets
 
@@ -2134,199 +2408,7 @@ Designed; not yet built. Its contract is published with the package.
 
 ### 6.14 `totp`: RFC 6238 with a durable replay guard
 
-`totp` enrols an authenticator app and verifies its codes: a secret is pending until a code proves
-possession, each time step is accepted once, and consecutive failures disable the secret. It draws no QR
-code, stores nothing but sealed secrets and never decides who may enrol or remove one.
-
-#### Surface
-
-```go
-type State uint8
-
-const (
-	StateUnset State = iota // refused
-	Pending                 // not usable until a code proves possession
-	Enabled
-	Disabled // too many consecutive failures: still held; enrol again
-)
-
-// Record is one secret of one subject.
-type Record struct {
-	Subject     string
-	ID          string // new for every enrolment: the fingerprint input
-	Secret      keyring.Sealed
-	State       State
-	LastStep    uint64 // the highest time step accepted
-	Failures    int    // consecutive attempts not yet cleared by a success
-	CreatedAt   time.Time
-	ConfirmedAt time.Time // zero while pending
-	ExpiresAt   time.Time // pending only
-}
-// The sealed secret authenticates pending against confirmed; Disabled, Failures and LastStep are
-// plain fields the store is trusted with.
-
-// Store holds per subject at most one pending and one current (enabled or disabled) record.
-// CountAttempt and AdvanceStep are committed when they return; a store bound to a caller's
-// transaction refuses AdvanceStep, and CountAttempt on an enabled record.
-type Store interface {
-	PutPending(ctx context.Context, r Record, now time.Time) error
-	Pending(ctx context.Context, subject string, now time.Time) (Record, error)
-	Current(ctx context.Context, subject string) (Record, error)
-	CountAttempt(ctx context.Context, subject, id string, max int, now time.Time) (failures int, counted bool, err error)
-	AdvanceStep(ctx context.Context, subject, id string, step uint64, now time.Time) (bool, error)
-	Enable(ctx context.Context, subject, id string, secret keyring.Sealed, step uint64, now time.Time) (bool, error)
-	Reseal(ctx context.Context, subject, id string, old, sealed keyring.Sealed, now time.Time) (bool, error)
-	Delete(ctx context.Context, subject string, now time.Time) error
-}
-
-// Importer is the capability of a store that can take a secret enrolled elsewhere. Insert writes
-// only when the subject has no current record, else store.ErrDuplicate.
-type Importer interface {
-	Insert(ctx context.Context, r Record, now time.Time) error
-}
-
-type Config struct {
-	Ring        *keyring.Ring
-	Audit       audit.Logger
-	Issuer      string        // 1 to 64 bytes, no colon
-	PendingTTL  time.Duration // 1 to 30 minutes
-	MaxFailures int           // 5 to 100 consecutive
-}
-
-func New(cfg Config) (*Manager, error)
-func (m *Manager) Enrol(ctx context.Context, st Store, subject, account string, now time.Time) (Enrolment, error)
-func (m *Manager) Confirm(ctx context.Context, st Store, subject, code string, now time.Time) (Verified, error)
-func (m *Manager) Verify(ctx context.Context, st Store, subject, code string, now time.Time) (Verified, error)
-func (m *Manager) Remove(ctx context.Context, st Store, subject string, now time.Time) error
-func (m *Manager) Reseal(ctx context.Context, st Store, subject string, now time.Time) error
-func (m *Manager) Import(ctx context.Context, st Importer, subject string, secret keyring.Secret, lastStep uint64, now time.Time) (Record, error)
-func FingerprintInputs(current ...Record) amr.Inputs
-
-var (
-	ErrInvalidCode error // wrong, replayed, malformed or unenrolled alike
-	ErrLocked      error // no attempt left; reachable only after a first factor
-)
-```
-
-`Enrolment` (id, base32 secret, `otpauth` URI, expiry) is shown once. `Verified` carries subject, method
-`otp`, proof (`TOTPInput`, the record id) and instant.
-
-#### Behaviour
-
-**The profile is fixed** (RFC 4226, RFC 6238): HMAC-SHA-1, 6 digits, 30-second steps from the Unix epoch,
-the current step and one either side; an instant before the epoch matches nothing. A configurable profile is a way to enrol a secret that never
-verifies. All three candidates are compared in constant time with no early exit and the highest match
-wins, so the guard retires every step the code could stand for. `account` is 1 to 256 bytes, no colon.
-
-**Code input** is at most 64 bytes; spaces and format characters are removed and six ASCII digits remain.
-The replay guard is keyed on the time step, never the string.
-
-**Order inside `Verify`:**
-
-1. A malformed code is refused and writes nothing.
-2. Read `Current`. None: `ErrInvalidCode`. `Disabled` or `Failures` at `MaxFailures`: `ErrLocked`.
-3. Open the secret; one that does not open or is outside 16 to 64 bytes is a store fault.
-4. `CountAttempt`, before any comparison, so concurrent guesses cannot pass the cap.
-5. Compare. No match: `ErrInvalidCode`, or `ErrLocked` on the last allowed attempt.
-6. `AdvanceStep`; false (step used or record changed): `ErrInvalidCode`.
-
-A success clears the count. `Confirm` follows the same order on the pending record, reseals it as
-`Enabled` and calls `Enable` with the matched step, so the confirming code cannot be used again. Failures
-on a pending record never touch the current one. `totp_disabled` is logged whenever this call's count
-reached `MaxFailures` and the call did not clear it, so a replayed code sent last cannot disable silently.
-A record that another `Confirm` has just promoted is the current one, and a late attempt at it counts there:
-a `Confirm` whose attempt took the last place and did not succeed therefore reads `Current` once more,
-detached from the request's cancellation, to learn whether it disabled that record.
-
-**Disabled is not absent and not suspended.** `FingerprintInputs` answers a disabled record as held, so the
-floor stays at two factors; no new proof can be made from it; sessions it already proved continue, because
-guesses show that someone is guessing and not that the secret is known, and ending sessions would let a
-password holder sign the owner out. It can be enrolled over. Every enrolment gets a new id, so once a
-confirmed enrolment replaces a secret, every session minted while the old one was held stops verifying. An
-unset or empty record leaves the kind unanswered.
-
-`Import` takes base32, 16 to 64 bytes decoded, and a last step at most one past now's. It logs nothing:
-it moves an existing enrolment, and `totp_confirmed` would claim a proof nobody gave.
-
-#### Atomic store methods
-
-| Method               | Guarantee                                                                                                                                                                                 |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PutPending`         | replaces the pending record, never the current one                                                                                                                                        |
-| `Pending`, `Current` | the unexpired pending record; the enabled or disabled one; an error is never "none"                                                                                                       |
-| `CountAttempt`       | adds a failure only below `max`, on a live pending or enabled record; an enabled one reaching `max` is disabled in the same statement                                                     |
-| `AdvanceStep`        | only a step greater than `LastStep`, on enabled or disabled; sets enabled, zero failures (a disabled record is reached only by an attempt counted before a later one took the last place) |
-| `Enable`             | promotes that pending id over the current record, all or nothing, one winner                                                                                                              |
-| `Reseal`             | replaces the sealed bytes only while they equal the old ones                                                                                                                              |
-| `Delete`             | removes both slots                                                                                                                                                                        |
-| `Insert`             | writes the current slot only when empty                                                                                                                                                   |
-
-#### Persisted formats
-
-The sealed secret is a `keyring.Sealed` under `totp.secret` with associated data `Frame(subject, record id,
-state byte)`: `Pending` (1) for the pending record, `Enabled` (2) for the current one, disabled included.
-State numbers are 1, 2, 3 and never change. Record id: 16 random bytes. New secrets are 20 bytes; 16 to 64
-are accepted. `LastStep` is Unix seconds divided by 30. The URI is
-`otpauth://totp/{issuer}:{account}?secret=...&issuer={issuer}&algorithm=SHA1&digits=6&period=30`,
-percent-encoded. A secret copied to another subject or record does
-not open. Dropping a ring key loses the enrolments under it, so `Reseal` first; a new key reaches every
-instance before it becomes active.
-
-#### Order of operations
-
-1. **Enrolling, replacing and removing each require a fresh proof,** since a stolen session must not plant
-   or drop a factor. Adding the first second factor to an account with none also requires a proof of the
-   mailbox, or a password holder plants a factor that a reset does not remove and locks the owner out.
-2. **Spend a `challenge` attempt before `Verify`:** the cap here is per secret and permanent, the budget
-   there per window.
-3. **`Enrol` returns the secret once;** that response is not cached or logged.
-4. **`Confirm` and `Remove` are credential changes** under the `amr` credential-state contract: do what
-   it asks in the same unit, revoke the other sessions, move the acting one with `session.Reauthenticate`.
-   So is `Import`, whose caller runs one unit that locks the subject, requires the source value unconsumed,
-   imports, consumes it and raises the epoch, or a secret since replaced or removed comes back.
-5. **A store error is never "not enrolled";** the credential reader returns it.
-6. **After `Remove`** with no second factor left, the application decides about the recovery sheet and
-   treats sessions as in 4. A removal never leaves only suspended second-factor entries: a migration
-   placeholder is cleared with it, and a removal that would leave only a marked or unconfirmed passkey is
-   refused.
-7. **On `totp_disabled` tell the owner:** someone holds the first factor. The event is lost if the process
-   dies between count and comparison, so the settings page also shows a `Disabled` state from `Current`.
-8. **The first enrolment leaves a recovery sheet;** without one, a disabled secret and no passkey leaves no
-   way in.
-
-`CountAttempt` and `AdvanceStep` are committed whatever happens to the request, so `Verify` gets a store
-outside the request transaction. `Confirm` counts too: give it such a store, or commit on `ErrInvalidCode`
-and `ErrLocked`.
-
-#### Audit, dependencies, limits
-
-Events: `totp_enrolled`, `totp_confirmed`, `totp_verified`, `totp_refused` (`malformed`, `unknown`,
-`replayed`, `locked`), `totp_disabled` (`too_many_failures`), `totp_removed`, through `audit.Record`. A
-refusal keeps its sentinel and also matches `ErrNotRecorded`; a disable stands. When the last read of
-`Confirm` fails, the refusal, or the error of a failed `Enable`, also matches `ErrNotRecorded`. Otherwise a logging failure
-fails the call: `Enrol` returns no secret and `Verify` no fact. `Confirm` returns no fact but the
-enrolment stands (undoing it would leave no factor or restore a replaced secret) unless the caller's
-transaction rolls back. A removal stands; in a caller's transaction the caller commits it.
-
-Dependencies: the standard library; `keyring`, `audit`, `store`, `amr`.
-
-Out: QR rendering; SHA-256, eight digits or other periods (uneven authenticator support); recovery.
-Residuals: a code is usable for up to 90 seconds (RFC 6238 section 5.2 permits one step; ASVS 6.5.5 asks
-30 seconds). A first-factor holder can disable the secret (NIST SP 800-63B-4 section 3.2.2 requires
-disabling); a subject with no passkey or recovery code then needs an operator to verify them and `Remove`.
-A session alone cannot disable when order 7 of `challenge` is kept: no code is verified before the
-password, and an account without a password is not stepped up on a code. A change of the record that races
-the count of a `Confirm` can leave a disabling unlogged, or logged twice. TOTP is not phishing-resistant.
-
-#### How it is proven
-
-The RFC 4226 appendix D and RFC 6238 appendix B vectors; tests for single use, the respaced replay, the
-concurrent cap, the disabled floor, copied and pending seals, import and re-enrolment.
-`authtest/totptest` round-trips every field, computes codes with its own implementation, races
-`CountAttempt`, `AdvanceStep`, `Enable`, `Reseal` and `Insert`, checks that the harness's `Importer`
-declaration matches the store, and fails mutant stores (read then write, an equal step accepted, a cap
-that never disables, among others). Fuzz: `FuzzCode`, `FuzzImportSecret`, the URI, the store's answers, and
-a Manager beside a plain model of this contract.
+Designed; not yet built. Its contract is published with the package.
 
 ### 6.15 `recovery`: single-use codes
 
@@ -2975,7 +3057,8 @@ example in CI, because only a browser shows that what `toJSON()` sends is what
 the library accepts, and the suites run against a reference SQLite store
 (`examples/sqlitestore`).
 
-Built today: `flowtest`, `webauthntest`, `sessiontest`, `attempttest` and `totptest`; every other suite arrives with its package.
+Built today: `flowtest`, `webauthntest`, `sessiontest`, `attempttest` and `hashtest`; every other suite arrives with its
+package.
 
 ### 6.22 Examples
 
