@@ -32,11 +32,15 @@ fail() {
 
 # gremlins reads a configuration file from the module it runs in, which can switch off
 # the mutators that a test does not kill. It takes the name .gremlins with any extension
-# it knows, or with none, so nothing in the tree may start with that name.
+# it knows, or with none, so nothing in the tree may start with that name. A comment in
+# the source does the same for a statement, a declaration or, above the package clause,
+# a whole file.
 refuse_config() {
   local found
   found=$(find . -path ./.git -prune -o -iname '.gremlins*' -print)
   [ -z "$found" ] || fail "the gate runs gremlins with no configuration but its own; remove ${found//$'\n'/ }"
+  found=$(find . -path ./.git -prune -o -name '*.go' -exec grep -qF '//nomutant:' {} \; -print)
+  [ -z "$found" ] || fail "no mutator may be switched off in the source; remove the //nomutant comment from ${found//$'\n'/ }"
 }
 
 # list <floors> <package pattern> fails closed in both directions, like the coverage
@@ -118,12 +122,13 @@ sql_check() {
 judge() {
   local pkg=$1 floor=$2 report=$3 counts killed counted score
   # gremlins leaves a mutant without a verdict out of its efficacy, so a slow
-  # runner could hide a survivor. Here it counts against the floor. With no
-  # mutant at all gremlins writes no report and exits 0.
+  # runner, or a comment that skips the mutant, could hide a survivor. Here it
+  # counts against the floor. With no mutant at all gremlins writes no report
+  # and exits 0.
   [ -s "$report" ] || fail "$pkg: gremlins wrote no report; nothing was tested"
   counts=$(jq -r '[.files[].mutations[].status]
     | [(map(select(. == "KILLED")) | length),
-       (map(select(IN("KILLED", "LIVED", "TIMED OUT", "ERRORED"))) | length)]
+       (map(select(IN("KILLED", "LIVED", "TIMED OUT", "ERRORED", "SKIPPED"))) | length)]
     | @tsv' "$report")
   read -r killed counted <<<"$counts"
   [ "$counted" -gt 0 ] || fail "$pkg: no mutant got a verdict; nothing was tested"

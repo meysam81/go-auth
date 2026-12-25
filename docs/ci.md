@@ -46,8 +46,9 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   a consumer on the declared version finds out. For Go module updates, Renovate
   proposes only versions that build on that version (`constraintsFiltering` in
   `renovate.json` on `main`); tool pins in the workflows are not filtered.
-- **32-bit platforms.** `build` runs `go vet ./...` for 386 and arm, which
-  compiles every package and its tests there. Nothing runs on them.
+- **32-bit platforms.** `build` runs `go vet ./...` for 386 and arm, with
+  the `interop` tag and without it, which compiles every package of the library's
+  module and its tests there. Nothing runs on them.
 - **How much the tests reach.** `test` compares the statement coverage of each
   package with its line in `.coverage-floor`; a line that is not one package and
   one number, once per package, fails, and so does a package without a line. The
@@ -67,13 +68,13 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   time, and the share of those mutants the package's tests kill may not fall
   below the floor. Every package runs on every pull request, because its result
   also depends on the packages it imports. A mutant that ends without a verdict
-  (it timed out, or its run broke) counts against the floor; one no test
-  reaches is listed, is not part of the share, and is left to `.coverage-floor`.
-  gremlins would read a configuration file from the tree, which can switch
-  mutators off, so the job fails when there is one (`.gremlins*`). A new package
-  needs a line:
-  a percentage, or `none` for test helpers and examples. Locally, with the
-  gremlins version `ci.yml` pins on `PATH`:
+  (it timed out, its run broke, or it was skipped) counts against the floor; one
+  no test reaches is listed, is not part of the share, and is left to
+  `.coverage-floor`. A configuration file of gremlins (`.gremlins*`) and a
+  `//nomutant:` comment in a Go file can switch mutators off, so the job fails
+  when the tree holds either. A new package needs a line: a percentage, or `none`
+  for test helpers and examples. Locally, with the gremlins version `ci.yml` pins
+  on `PATH`:
   `.github/mutation-floor.sh check webauthn`. The mutants run with `-short`,
   which leaves out the tests that compare durations: they take minutes, and what
   else runs decides them when several mutants run at once. The floor shows that a

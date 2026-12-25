@@ -67,6 +67,7 @@ t 'list: floor above 100' 'once per package' 'sed -i "s/^one .*/one 101/" .mutat
 t 'list: third field' 'once per package' 'sed -i "s/^one .*/one 98 none/" .mutation-floor' list
 t 'list: no floor at all' 'holds no floor' 'sed -i -E "s/ [0-9.]+$/ none/" .mutation-floor' list
 t 'list: no floor file' 'does not exist' 'rm .mutation-floor' list
+t 'list: a comment that switches a mutator off' 'remove the //nomutant comment from ./two/a.go' 'echo "//nomutant:arithmetic-base sums" >>two/a.go' list
 for name in .gremlins.yaml .gremlins.yml .gremlins.json .gremlins one/.gremlins.yaml; do
   t "list: $name in the tree" "but its own; remove ./$name" "echo 'silent: true' >$name" list
 done
@@ -78,6 +79,10 @@ VERDICTS='KILLED*1' \
   t 'check: unknown package' 'has no floor' : check gone
 VERDICTS='KILLED*1' \
   t 'check: a configuration of gremlins in the tree' 'remove ./.gremlins.yaml' 'echo "silent: true" >.gremlins.yaml' check one
+VERDICTS='KILLED*1' \
+  t 'check: a comment that switches mutators off' 'remove the //nomutant comment' 'printf "//nomutant:all\npackage one\n" >one/a.go' check one
+VERDICTS='KILLED*1' \
+  t 'check: such a comment right behind code' 'comment from ./one/a.go' 'printf "package one\n\nvar A = \"a\"//nomutant:all\n" >one/a.go' check one
 VERDICTS='KILLED*1' \
   t 'check: repeated line' 'once per package' 'echo "one 1" >>.mutation-floor' check one
 VERDICTS='KILLED*1' \
@@ -96,6 +101,8 @@ VERDICTS='KILLED*48,TIMED OUT*1' \
   t 'check: a timed out mutant counts' 'below its floor' : check one
 VERDICTS='KILLED*48,ERRORED*1' \
   t 'check: an errored mutant counts' 'below its floor' : check one
+VERDICTS='KILLED*48,SKIPPED*1' \
+  t 'check: a mutant switched off in the source counts' 'below its floor' : check one
 VERDICTS='KILLED*9,NOT VIABLE*5,NOT COVERED*5' \
   t 'check: not viable and not covered do not count' ok : check one
 
@@ -105,6 +112,7 @@ t 'sql-list: package without a line' "no line in $sql for: sqlstore/new" 'mkdir 
 t 'sql-list: line without a package' "$sql names packages that do not exist: one" "echo 'one 98' >>$sql" sql-list
 t 'sql-list: repeated line' 'once per package' "echo 'sqlstore 1' >>$sql" sql-list
 t 'sql-list: a configuration of gremlins in the tree' 'remove ./.gremlins.yaml' 'echo "silent: true" >.gremlins.yaml' sql-list
+t 'sql-list: a comment that switches mutators off' 'remove the //nomutant comment' 'echo "//nomutant:all" >>sqlstore/a.go' sql-list
 VERDICTS='KILLED*19,LIVED*1' \
   t 'sql-check: at the floor' ok : sql-check sqlstore
 VERDICTS='KILLED*18,LIVED*1' \

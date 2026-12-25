@@ -207,6 +207,7 @@ jobs:
           for arch in 386 arm; do
             echo "::group::$arch"
             GOARCH=$arch go vet ./...
+            GOARCH=$arch go vet -tags interop ./...
             echo "::endgroup::"
           done
 
