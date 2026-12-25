@@ -25,7 +25,10 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   refuses.
 - **What a consumer compiles.** `.dependency-footprint` lists, per importable
   package, every package outside the standard library and this module that it
-  compiles in on linux/amd64, darwin/arm64 or windows/amd64. depguard only sees
+  compiles in on linux/amd64, darwin/arm64 or windows/amd64. A line reads
+  `<compiled package> <- <importable package>`, in that order because a secret
+  scanner takes a package name such as `token` followed by a path for a
+  credential; the script fails on a line of that shape. depguard only sees
   this module's own imports, so a dependency upgrade that starts pulling in a
   new package is invisible to it; here it is an added line in the diff.
   Regenerate with `.github/dependency-footprint.sh > .dependency-footprint`.

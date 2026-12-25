@@ -8,6 +8,11 @@
 # indirect half: depguard sees only this module's own imports, so an upgrade of
 # a dependency that starts pulling in a new package changes nothing it checks.
 # Here it changes a line, and the change is reviewed with the upgrade.
+#
+# A line is "<compiled package> <- <importable package>". The compiled package
+# comes first because secret scanners read a word such as "token" followed by a
+# value as a credential, and package names here can be such words. The script
+# fails on a line that has that shape anyway.
 set -euo pipefail
 
 # The module as committed: no go.work, no GOFLAGS from the caller's shell.
@@ -20,7 +25,8 @@ cat <<'HEADER'
 # .github/dependency-footprint.sh; regenerate with
 # `.github/dependency-footprint.sh > .dependency-footprint` and review the
 # diff: every added line is code a consumer of that package now builds.
-# A package absent from this list compiles nothing outside the standard library.
+# A line reads "<compiled package> <- <importable package>". An importable
+# package absent from this list compiles nothing outside the standard library.
 HEADER
 # The set depends on the platform (x/sys/unix on linux and darwin, go-tpm's
 # tbs on windows), so it is the union over the three a consumer most often
@@ -32,6 +38,13 @@ for platform in linux/amd64 darwin/arm64 windows/amd64; do
     rel=${rel#/}
     go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' "$pkg" |
       { grep -v "^${module}\(/\|$\)" || true; } |
-      sed "s|^|${rel:-.} |"
+      sed "s|\$| <- ${rel:-.}|"
   done
-done | LC_ALL=C sort -u
+done | LC_ALL=C sort -u | awk '
+  { print }
+  tolower($0) ~ /(^|[^a-z0-9])(token|secret|password|passwd|key|credential|bearer|auth)[ \t:=]+[^ \t]/ {
+    print "::error::.dependency-footprint: a secret scanner reads this line as a credential (a word such as \"token\" followed by a value); change the line format in .github/dependency-footprint.sh: " $0 > "/dev/stderr"
+    bad = 1
+  }
+  END { exit bad }
+'
