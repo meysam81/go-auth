@@ -31,6 +31,7 @@ audit 96
 authtest/attempttest 91
 authtest/flowtest 91
 authtest/hashtest 88
+authtest/recoverytest 92
 authtest/sessiontest 91
 authtest/webauthntest 89
 hash 97
@@ -41,6 +42,7 @@ internal/roundtrip 88
 jwtx 97
 keyring 93
 oauthrs 96
+recovery 96
 session 95
 store 94
 webauthn 95

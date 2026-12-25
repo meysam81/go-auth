@@ -175,31 +175,6 @@ linters:
             - $gostd
             - github.com/meysam81/go-auth/v2/internal/outbound$
 
-        recovery:
-          files:
-            - "${base-path}/recovery/*.go"
-            - "!$test"
-          list-mode: strict
-          allow:
-            - $gostd
-            - github.com/meysam81/go-auth/v2/keyring$
-            - github.com/meysam81/go-auth/v2/audit$
-            - github.com/meysam81/go-auth/v2/store$
-            - github.com/meysam81/go-auth/v2/amr$
-
-        authtest/recoverytest:
-          files:
-            - "${base-path}/authtest/recoverytest/*.go"
-            - "!$test"
-          list-mode: strict
-          allow:
-            - $gostd
-            - github.com/meysam81/go-auth/v2/recovery$
-            - github.com/meysam81/go-auth/v2/keyring$
-            - github.com/meysam81/go-auth/v2/store$
-            - github.com/meysam81/go-auth/v2/internal/mutant$
-            - github.com/meysam81/go-auth/v2/internal/roundtrip$
-
         internal/outbound:
           files:
             - "${base-path}/internal/outbound/*.go"
@@ -236,6 +211,18 @@ linters:
             - github.com/meysam81/go-auth/v2/keyring$
             - github.com/meysam81/go-auth/v2/store$
 
+        recovery:
+          files:
+            - "${base-path}/recovery/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/audit$
+            - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/amr$
+
         # The root of authtest holds no code. Each suite may import the package
         # whose contract it tests, what that package's types need, and the two
         # internal helpers; none imports another suite.
@@ -254,6 +241,19 @@ linters:
           list-mode: strict
           allow:
             - $gostd
+            - github.com/meysam81/go-auth/v2/internal/mutant$
+            - github.com/meysam81/go-auth/v2/internal/roundtrip$
+
+        authtest/recoverytest:
+          files:
+            - "${base-path}/authtest/recoverytest/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/recovery$
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/store$
             - github.com/meysam81/go-auth/v2/internal/mutant$
             - github.com/meysam81/go-auth/v2/internal/roundtrip$
 
@@ -343,17 +343,17 @@ linters:
             - "!${base-path}/jwtx/*.go"
             - "!${base-path}/webauthn/*.go"
             - "!${base-path}/session/*.go"
+            - "!${base-path}/recovery/*.go"
             - "!${base-path}/oauthrs/*.go"
             - "!${base-path}/hydra/*.go"
             - "!${base-path}/hash/*.go"
             - "!${base-path}/internal/outbound/*.go"
             - "!${base-path}/internal/mutant/*.go"
-            - "!${base-path}/recovery/*.go"
-            - "!${base-path}/authtest/recoverytest/*.go"
             - "!${base-path}/internal/roundtrip/*.go"
             - "!${base-path}/authtest/*.go"
             - "!${base-path}/authtest/attempttest/*.go"
             - "!${base-path}/authtest/flowtest/*.go"
+            - "!${base-path}/authtest/recoverytest/*.go"
             - "!${base-path}/authtest/hashtest/*.go"
             - "!${base-path}/authtest/webauthntest/*.go"
             - "!${base-path}/authtest/sessiontest/*.go"
