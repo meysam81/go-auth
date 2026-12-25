@@ -1110,10 +1110,10 @@ infrastructure failures: password sign-in is then unavailable, never unthrottled
 keep a typing error from turning a budget off. `ChargeSources` refuses `DecisionUnset`, `Blocked`,
 a match at `Proceed`, `Friction` or `Closed`; it records `PasswordRefused` and never returns
 `ErrExceeded`. `Succeeded` records `PasswordSucceeded` and resets the pair and identifier counts, not
-a mark or a source. `Lift` records `StepUpLifted`, removes the mark under every ring key and resets
-the identifier and pair counts, in that order: a failure part way returns the error and the call is
-safe to repeat. `Begin` answers a decision, not an error, and
-on any error the gate is zero.
+a mark or a source. `Lift` records `StepUpLifted`, removes the mark and resets the
+identifier and pair counts, each under every ring key and in that order: a failure part way returns
+the error and the call is safe to repeat. `Begin` answers a decision, not an error, and on any error
+the gate is zero.
 
 #### `Begin`
 
@@ -1199,8 +1199,8 @@ authenticator, so it is a brake and nothing more.
 - `Reset`, `Unmark`: one statement. `Mark`: idempotent insert.
 - `Peek`, `Marked`: read committed values only.
 - `Sweep`: never deletes an open window; the delete repeats the close condition, or under PostgreSQL
-  read committed a window reopened by a concurrent `Hit` is deleted and a budget refilled. A MySQL
-  store assigns the count before the close. Redis needs no `Sweep`: a TTL collects.
+  read committed a window reopened by a concurrent `Hit` is deleted and a budget refilled. Redis
+  needs no `Sweep`: a TTL collects.
 
 Tables are `goauth_attempts(k, n, reset_at)` and `goauth_attempt_marks(k, marked_at)`, keys compared
 as bytes, at most 256. A replica is not a store of this package. A Redis holding counters must not

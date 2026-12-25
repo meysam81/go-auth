@@ -135,8 +135,10 @@
 //	Hit     one step for each key: of N concurrent hits the store counts N
 //	        INSERT (k, n, reset_at) VALUES (:k, 1, :now + :window)
 //	        ON CONFLICT (k) DO UPDATE SET
-//	          n = CASE WHEN reset_at <= :now THEN 1 ELSE n + 1 END,
-//	          reset_at = CASE WHEN reset_at <= :now THEN excluded.reset_at ELSE reset_at END
+//	          n = CASE WHEN goauth_attempts.reset_at <= :now
+//	            THEN 1 ELSE goauth_attempts.n + 1 END,
+//	          reset_at = CASE WHEN goauth_attempts.reset_at <= :now
+//	            THEN excluded.reset_at ELSE goauth_attempts.reset_at END
 //	        RETURNING n, reset_at
 //	Reset   DELETE WHERE k = :k
 //	Peek    SELECT n, reset_at WHERE k = :k AND reset_at > :now
@@ -146,16 +148,13 @@
 //	Marked  SELECT 1 WHERE k IN (...) LIMIT 1
 //	Unmark  DELETE WHERE k IN (...)
 //
-// PostgreSQL wants the columns of the row that is there qualified with the name
-// of the table in the CASE expressions of Hit, as in goauth_attempts.n: a bare
-// one is ambiguous beside excluded and is refused (measured on version 17).
-// SQLite takes both (measured on version 3.54).
+// The CASE expressions of Hit name the table. PostgreSQL refuses a bare column
+// there, ambiguous beside excluded (measured on version 17.12). SQLite takes both
+// (measured on version 3.54.0).
 //
 // The condition that Sweep repeats is load-bearing. Without it PostgreSQL, under
 // read committed, deletes a window that a concurrent Hit reopened after the inner
-// select, which refills a budget (measured on version 17). MySQL evaluates
-// assignments from left to right, so there n is assigned before reset_at: the
-// other way round a closed window counts on (measured on version 8.4).
+// select, which refills a budget (measured on version 17.12).
 //
 // On Redis, Hit is one script and a TTL collects closed windows in place of
 // Sweep. The server must not evict under memory pressure: anyone can create keys,
@@ -211,9 +210,9 @@
 //   - Source budgets are peeked, so that a success does not charge a network that
 //     others share. A burst from one source passes until its first failure is
 //     charged. The pair and the identifier bound each account exactly.
-//   - A client that disconnects during the compare can make the store fail the
-//     hits of ChargeSources. The event is recorded and the source is not charged.
-//     The pair and the identifier were hit before the compare, and stand.
+//   - A caller that hangs up before the answer learns nothing, and is not charged
+//     for the source budget when the store gives up with the request. The event is
+//     recorded. The pair and the identifier were hit before the compare, and stand.
 //   - Only an IPv4-mapped address is taken for its IPv4 address. Behind a
 //     translator that maps IPv4 clients into one IPv6 /96, such as 64:ff9b::/96
 //     (RFC 6052), all of them are one network and share its budgets, so the
