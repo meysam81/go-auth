@@ -30,8 +30,10 @@ attempt 96
 audit 96
 authtest/attempttest 91
 authtest/flowtest 91
+authtest/hashtest 88
 authtest/sessiontest 91
 authtest/webauthntest 88
+hash 97
 hydra 96
 internal/mutant 86
 internal/outbound 90
