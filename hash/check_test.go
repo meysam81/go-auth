@@ -100,7 +100,7 @@ func TestCheckCountsCodePoints(t *testing.T) {
 	const key = "\U0001F511" // four bytes
 	requireAccepted(t, "eight 4-byte characters", p, newPassword(strings.Repeat(key, 8), 8))
 	requireRejected(t, "seven 4-byte characters", p, newPassword(strings.Repeat(key, 7), 8), hash.TooShort)
-	requireAccepted(t, "a combining mark", p, newPassword("abcdefe\u0301", 8))
+	requireAccepted(t, "a combining mark", p, newPassword(strings.Repeat("a", 7)+"\u0301", 8))
 	requireAccepted(t, "invalid bytes", p, newPassword("abcdef\xff\xfe", 8))
 	requireRejected(t, "seven invalid bytes", p, newPassword(strings.Repeat("\xff", 7), 8), hash.TooShort)
 }
