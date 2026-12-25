@@ -378,11 +378,11 @@ linters:
             - "!${base-path}/internal/roundtrip/*.go"
             - "!${base-path}/authtest/*.go"
             - "!${base-path}/authtest/attempttest/*.go"
-            - "!${base-path}/authtest/challengetest/*.go"
             - "!${base-path}/authtest/flowtest/*.go"
             - "!${base-path}/authtest/hashtest/*.go"
             - "!${base-path}/authtest/webauthntest/*.go"
             - "!${base-path}/authtest/tokentest/*.go"
+            - "!${base-path}/authtest/challengetest/*.go"
             - "!${base-path}/authtest/sessiontest/*.go"
             - "!${base-path}/examples/**/*.go"
           list-mode: strict
