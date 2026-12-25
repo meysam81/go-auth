@@ -3,6 +3,7 @@
 // it tests. Use them in tests only:
 //
 //   - flowtest: a conformance suite for a store.FlowStore, and one in memory.
+//   - recoverytest: a conformance suite for a recovery.Store, and one in memory.
 //   - webauthntest: a conformance suite for the two WebAuthn stores, both in
 //     memory, and a software authenticator.
 package authtest
