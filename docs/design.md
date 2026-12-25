@@ -1158,6 +1158,9 @@ A success clears the count. `Confirm` follows the same order on the pending reco
 `Enabled` and calls `Enable` with the matched step, so the confirming code cannot be used again. Failures
 on a pending record never touch the current one. `totp_disabled` is logged whenever this call's count
 reached `MaxFailures` and the call did not clear it, so a replayed code sent last cannot disable silently.
+A record that another `Confirm` has just promoted is the current one, and a late attempt at it counts there:
+a `Confirm` whose attempt took the last place and did not succeed therefore reads `Current` once more,
+detached from the request's cancellation, to learn whether it disabled that record.
 
 **Disabled is not absent and not suspended.** `FingerprintInputs` answers a disabled record as held, so the
 floor stays at two factors; no new proof can be made from it; sessions it already proved continue, because
@@ -1223,7 +1226,8 @@ and `ErrLocked`.
 
 Events: `totp_enrolled`, `totp_confirmed`, `totp_verified`, `totp_refused` (`malformed`, `unknown`,
 `replayed`, `locked`), `totp_disabled` (`too_many_failures`), `totp_removed`, through `audit.Record`. A
-refusal keeps its sentinel and also matches `ErrNotRecorded`; a disable stands. Otherwise a logging failure
+refusal keeps its sentinel and also matches `ErrNotRecorded`; a disable stands. When the last read of
+`Confirm` fails, the refusal, or the error of a failed `Enable`, also matches `ErrNotRecorded`. Otherwise a logging failure
 fails the call: `Enrol` returns no secret and `Verify` no fact. `Confirm` returns no fact but the
 enrolment stands (undoing it would leave no factor or restore a replaced secret) unless the caller's
 transaction rolls back. A removal stands; in a caller's transaction the caller commits it.
@@ -1235,8 +1239,8 @@ Residuals: a code is usable for up to 90 seconds (RFC 6238 section 5.2 permits o
 30 seconds). A first-factor holder can disable the secret (NIST SP 800-63B-4 section 3.2.2 requires
 disabling); a subject with no passkey or recovery code then needs an operator to verify them and `Remove`.
 A session alone cannot disable when order 7 of `challenge` is kept: no code is verified before the
-password, and an account without a password is not stepped up on a code. TOTP is not
-phishing-resistant.
+password, and an account without a password is not stepped up on a code. A change of the record that races
+the count of a `Confirm` can leave a disabling unlogged, or logged twice. TOTP is not phishing-resistant.
 
 #### How it is proven
 
@@ -1245,8 +1249,8 @@ concurrent cap, the disabled floor, copied and pending seals, import and re-enro
 `authtest/totptest` round-trips every field, computes codes with its own implementation, races
 `CountAttempt`, `AdvanceStep`, `Enable`, `Reseal` and `Insert`, checks that the harness's `Importer`
 declaration matches the store, and fails mutant stores (read then write, an equal step accepted, a cap
-that never disables, among others). Fuzz: `FuzzCode`, `FuzzImportSecret`, the URI, the store's answers, and a Manager beside a plain
-model of this contract.
+that never disables, among others). Fuzz: `FuzzCode`, `FuzzImportSecret`, the URI, the store's answers, and
+a Manager beside a plain model of this contract.
 
 ### 6.15 `recovery`: single-use codes
 

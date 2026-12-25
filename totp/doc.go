@@ -51,7 +51,9 @@
 // the secret again as an enabled one and stores it with the matched step, so the
 // confirming code cannot be used a second time. Failures on a pending record
 // never touch the current one. A record that another Confirm has just promoted is
-// the current one, and a late attempt at it counts there.
+// the current one, and a late attempt at it counts there. So a Confirm whose
+// attempt took the last place and did not succeed reads Current once more, to
+// learn whether it disabled that record. The read does not end with the request.
 //
 // The answers do not tell a subject without an authenticator from a wrong code,
 // but the time does: nothing is compared for the former. It is not equalized,
@@ -81,7 +83,8 @@
 // [Store] holds at most one pending and one current record per subject, and
 // [Importer] is what [Manager.Import] needs. Each method states its atomicity,
 // its SQL shape and its shape without transactions. The suite that proves a
-// store is authtest/totptest.
+// store is authtest/totptest. It races CountAttempt, AdvanceStep, Enable, Reseal
+// and Insert.
 //
 // CountAttempt and AdvanceStep are committed when they return, whatever happens
 // to the request: a failure that rolls back is a free guess, and a step that
@@ -133,7 +136,8 @@
 //
 // When an event cannot be recorded, a refusal keeps its sentinel and also matches
 // audit.ErrNotRecorded; a disabling stands. A Confirm in the last place that
-// cannot read back whether it disabled the current record answers the same way.
+// cannot read back whether it disabled the current record adds
+// audit.ErrNotRecorded too: to the refusal, or to the error of a failed Enable.
 // Any other call fails with an error that matches audit.ErrNotRecorded and
 // neither sentinel. Enrol then returns no secret and Verify no fact. Confirm
 // returns no fact, and the enrolment stands: undoing it would leave no factor or
@@ -179,6 +183,9 @@
 // NIST SP 800-63B-4 section 3.2.2 requires the disabling. The owner signs in by
 // another factor and enrolls again. A subject with none is locked out until an
 // operator has verified the person and called Remove.
+//
+// A change of the record that races the count of a Confirm can leave a disabling
+// unlogged, or logged twice.
 //
 // SHA-256, eight digits and other periods are left out, because apps support
 // them unevenly. TOTP does not resist phishing.
