@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"math"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -48,6 +49,10 @@ var subtests = []struct {
 	{"ConcurrentRecordAssertion_OneWinner", concurrentRecordAssertionOneWinner},
 	{"RecordAssertion_UnchangedRow_Applies", recordAssertionUnchangedRowApplies},
 	{"RecordAssertion_KeepsCloneMark", recordAssertionKeepsCloneMark},
+	{"RecordAssertion_WritesTheGivenVersion", recordAssertionWritesTheGivenVersion},
+	{"RecordAssertion_RaisesUVInitialized", recordAssertionRaisesUVInitialized},
+	{"ConcurrentRecordAssertion_KeepsUVInitialized", concurrentRecordAssertionKeepsUVInitialized},
+	{"RecordAssertion_KeepsConfirmation", recordAssertionKeepsConfirmation},
 	{"MarkCloneSuspected_Visible", markCloneSuspectedVisible},
 	{"MarkCloneSuspected_ErrNotFoundOnlyWhenUnknown", markCloneSuspectedErrNotFoundOnlyWhenUnknown},
 	{"MarkCloneSuspectedAgain_StaysMarked", markCloneSuspectedAgainStaysMarked},
@@ -66,6 +71,7 @@ var subtests = []struct {
 	{"CredentialRoundTrips_InvertedFlags", credentialRoundTripsInvertedFlags},
 	{"CredentialRoundTrips_BackedUpNotUVInitialized", credentialRoundTripsBackedUpNotUVInitialized},
 	{"CredentialRoundTrips_DiscoverableUnknown", credentialRoundTripsDiscoverableUnknown},
+	{"CredentialRoundTrips_Unconfirmed", credentialRoundTripsUnconfirmed},
 	{"CredentialRoundTrips_AsRegistered", credentialRoundTripsAsRegistered},
 	{"CredentialRoundTrips_LargestValues", credentialRoundTripsLargestValues},
 }
@@ -86,7 +92,11 @@ var raced = []struct {
 	scenarios []interleaving
 }{
 	{"Insert", []interleaving{{"OneWinner", insertInsideInsert}}},
-	{"RecordAssertion", []interleaving{{"OneWinner", assertionInsideAssertion}, {"KeepsCloneMark", markInsideAssertion}}},
+	{"RecordAssertion", []interleaving{
+		{"OneWinner", assertionInsideAssertion},
+		{"KeepsCloneMark", markInsideAssertion},
+		{"KeepsUVInitialized", verificationInsideAssertion},
+	}},
 	{"MarkCloneSuspected", []interleaving{{"KeepsAssertion", assertionInsideMark}}},
 	{"Ensure", []interleaving{{"AllAgree", ensureInsideEnsure}, {"OneSubjectPerHandle", ensureInsideEnsureOfOneHandle}}},
 }
@@ -154,6 +164,7 @@ func newCred(t *testing.T, subject, rp string) webauthn.Credential {
 	c.Version = 1
 	c.SignCount = 5
 	c.BackupEligible, c.BackupState = false, false
+	c.Confirmation = webauthn.Confirmed // the filler's number is no state
 	c.CreatedAt, c.LastUsedAt = t0, t0
 	c.CloneSuspectedAt = time.Time{}
 	return c
@@ -198,7 +209,7 @@ func assertSame(t *testing.T, got, want webauthn.Credential, why string) {
 func update(c webauthn.Credential) webauthn.AssertionUpdate {
 	return webauthn.AssertionUpdate{
 		Subject: c.Subject, CredentialID: c.ID, PrevSignCount: c.SignCount,
-		SignCount: c.SignCount + 4, BackupEligible: true, BackupState: true,
+		SignCount: c.SignCount + 4, BackupEligible: true, BackupState: true, UVInitialized: true,
 		Version: webauthn.CurrentVersion, At: t1,
 	}
 }
@@ -491,6 +502,114 @@ func recordAssertionKeepsCloneMark(t *testing.T, s probe) {
 	assertSame(t, s.byID(t, subject, c.ID), after(c, update(c)), "a marked credential after an assertion")
 }
 
+// The library keeps a credential on webauthn.ImportedVersion while the backup flags
+// of its row are nobody's word. A store that writes the current version by itself
+// vouches for them: where they say backup eligible, a clone is exempt from the
+// counter rule (CWE-287), and where they do not, a synced passkey is refused.
+func recordAssertionWritesTheGivenVersion(t *testing.T, s probe) {
+	for _, eligible := range []bool{false, true} {
+		subject := s.newSubject(t)
+		c := newCred(t, subject, rpID)
+		c.Version, c.BackupEligible = webauthn.ImportedVersion, eligible
+		s.insert(t, c)
+		for i, version := range []uint16{webauthn.ImportedVersion, webauthn.CurrentVersion} {
+			u := update(c)
+			u.Version, u.At = version, t1.Add(time.Duration(i)*time.Hour)
+			u.BackupEligible, u.BackupState = c.BackupEligible, c.BackupState
+			s.record(t, "that gives the version "+strconv.Itoa(int(version)), u)
+			c = after(c, u)
+			assertSame(t, s.byID(t, subject, c.ID), c, "credential after an assertion that gives the version "+strconv.Itoa(int(version)))
+		}
+	}
+}
+
+// synced is a credential whose counter stays zero, as that of a synced passkey
+// does, so that every assertion of it applies.
+func synced(t *testing.T, subject string) webauthn.Credential {
+	t.Helper()
+	c := newCred(t, subject, rpID)
+	c.SignCount = 0
+	c.BackupEligible, c.BackupState = true, true
+	c.UVInitialized = false
+	return c
+}
+
+// syncedUpdate is an assertion of c, at at, that raises UVInitialized or does not.
+func syncedUpdate(c webauthn.Credential, raises bool, at time.Time) webauthn.AssertionUpdate {
+	u := update(c)
+	u.SignCount, u.UVInitialized, u.At = 0, raises, at
+	return u
+}
+
+// UVInitialized records that the owner once verified another factor beside this
+// key. An assertion that does not establish it says nothing about it: a store that
+// writes the value down takes the owner's factor away, and one that never raises
+// it never gives it.
+func recordAssertionRaisesUVInitialized(t *testing.T, s probe) {
+	subject := s.newSubject(t)
+	c := synced(t, subject)
+	s.insert(t, c)
+	for i, raises := range []bool{false, true, false} {
+		u := syncedUpdate(c, raises, t1.Add(time.Duration(i)*time.Hour))
+		s.record(t, "of a counter that stays zero", u)
+		c = after(c, u)
+		assertSame(t, s.byID(t, subject, c.ID), c, "credential after an assertion that raises UVInitialized: "+strconv.FormatBool(raises))
+	}
+}
+
+// Two assertions of a synced passkey both apply, in either order, and the one that
+// does not raise UVInitialized must not undo the one that does.
+func concurrentRecordAssertionKeepsUVInitialized(t *testing.T, s probe) {
+	const credentials = raceCallers / 2 // two callers each
+	subject := s.newSubject(t)
+	creds := make([]webauthn.Credential, credentials)
+	var errs [credentials][2]error
+	for i := range creds {
+		creds[i] = synced(t, subject)
+		s.insert(t, creds[i])
+	}
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range creds {
+		for j, raises := range []bool{false, true} {
+			wg.Go(func() {
+				<-start
+				errs[i][j] = s.apply(syncedUpdate(creds[i], raises, t1))
+			})
+		}
+	}
+	close(start)
+	wg.Wait()
+	for i := range creds {
+		if err := errors.Join(errs[i][0], errs[i][1]); err != nil {
+			t.Fatalf("credential %d: two concurrent assertions of a counter that stays zero: %v; want both applied", i, err)
+		}
+		want := after(creds[i], syncedUpdate(creds[i], true, t1))
+		assertSame(t, s.byID(t, subject, creds[i].ID), want, "a credential after two concurrent assertions, one of which raised UVInitialized")
+	}
+}
+
+// Whether the owner stands behind a credential is the application's to say. An
+// assertion or a mark that writes it confirms a key nobody asked for (CWE-862), or
+// takes a confirmed one away.
+func recordAssertionKeepsConfirmation(t *testing.T, s probe) {
+	for _, state := range []webauthn.Confirmation{webauthn.Unconfirmed, webauthn.Confirmed} {
+		subject := s.newSubject(t)
+		c := synced(t, subject)
+		c.Confirmation = state
+		s.insert(t, c)
+		u := syncedUpdate(c, true, t1)
+		s.record(t, "of a credential in the confirmation state "+strconv.Itoa(int(state)), u)
+		c = after(c, u)
+		assertSame(t, s.byID(t, subject, c.ID), c, "credential after an assertion")
+		if err := s.creds.MarkCloneSuspected(s.ctx, subject, c.ID, t1); err != nil {
+			t.Fatalf("MarkCloneSuspected: %v", err)
+		}
+		c.CloneSuspectedAt = t1
+		assertSame(t, s.byID(t, subject, c.ID), c, "credential after a mark")
+	}
+}
+
 // raceCallers is how many callers the subtests with one winner start at once.
 const raceCallers = 16
 
@@ -542,6 +661,7 @@ func (s probe) holdsNone(t *testing.T, subject string) {
 func after(c webauthn.Credential, u webauthn.AssertionUpdate) webauthn.Credential {
 	c.SignCount, c.BackupEligible, c.BackupState = u.SignCount, u.BackupEligible, u.BackupState
 	c.Version, c.LastUsedAt = u.Version, u.At
+	c.UVInitialized = c.UVInitialized || u.UVInitialized
 	return c
 }
 
@@ -655,6 +775,7 @@ func insertOtherRefusalNotErrDuplicate(t *testing.T, s probe) {
 		{"an empty RP ID", func(c *webauthn.Credential) { c.RPID = "" }},
 		{"a zero creation time", func(c *webauthn.Credential) { c.CreatedAt = time.Time{} }},
 		{"a version above CurrentVersion", func(c *webauthn.Credential) { c.Version = math.MaxUint16 }},
+		{"no confirmation state", func(c *webauthn.Credential) { c.Confirmation = webauthn.ConfirmationUnset }},
 	} {
 		c := newCred(t, s.newSubject(t), rpID)
 		tc.edit(&c)
@@ -799,6 +920,7 @@ func (s probe) roundTrip(t *testing.T, shape func(c *webauthn.Credential)) {
 	want.Subject, want.RPID = subject, rpID
 	want.ID = roundtrip.Bytes(t, 16)
 	want.Version = webauthn.CurrentVersion // the filler's number may be no version
+	want.Confirmation = webauthn.Confirmed // and no state
 	shape(&want)
 	s.insert(t, want)
 	assertSame(t, s.byID(t, subject, want.ID), want, "round trip")
@@ -831,6 +953,14 @@ func credentialRoundTripsBackedUpNotUVInitialized(t *testing.T, s probe) {
 	s.roundTrip(t, func(c *webauthn.Credential) {
 		c.BackupEligible, c.BackupState, c.UVInitialized = false, true, true
 	})
+}
+
+// A credential created without a request of its owner proves nothing until the
+// owner confirms it. A store that answers it confirmed, as one does whose List
+// leaves the column out and fills it in, makes a second factor of a key that a
+// stolen session planted (CWE-862).
+func credentialRoundTripsUnconfirmed(t *testing.T, s probe) {
+	s.roundTrip(t, func(c *webauthn.Credential) { c.Confirmation = webauthn.Unconfirmed })
 }
 
 func credentialRoundTripsDiscoverableUnknown(t *testing.T, s probe) {
@@ -891,6 +1021,8 @@ func asRegistered(t *testing.T, subject, rpID string) webauthn.Credential {
 		PublicKey: roundtrip.Bytes(t, 77),
 		Algorithm: -7,
 		CreatedAt: t0,
+
+		Confirmation: webauthn.Confirmed,
 	}
 }
 
@@ -931,6 +1063,24 @@ func assertionInsideAssertion(t *testing.T, s probe, race func(first, second fun
 	)
 	won := mutant.OneWinner(t, "RecordAssertion inside a RecordAssertion", errs[:], errNotApplied)
 	assertSame(t, s.byID(t, subject, c.ID), after(c, updates[won]), "the credential after the assertion that was applied")
+}
+
+// The attack: the owner establishes user verification with the password while
+// another assertion of the same synced passkey is on its way, and the later write
+// takes it away again (CWE-362).
+func verificationInsideAssertion(t *testing.T, s probe, race func(first, second func())) {
+	subject := s.newSubject(t)
+	c := synced(t, subject)
+	s.insert(t, c)
+	var errs [2]error
+	race(
+		func() { errs[0] = s.apply(syncedUpdate(c, false, t1)) },
+		func() { errs[1] = s.apply(syncedUpdate(c, true, t1)) },
+	)
+	if err := errors.Join(errs[0], errs[1]); err != nil {
+		t.Fatalf("two interleaved assertions of a counter that stays zero: %v; want both applied", err)
+	}
+	assertSame(t, s.byID(t, subject, c.ID), after(c, syncedUpdate(c, true, t1)), "the credential after two interleaved assertions, one of which raised UVInitialized")
 }
 
 func markInsideAssertion(t *testing.T, s probe, race func(first, second func())) {

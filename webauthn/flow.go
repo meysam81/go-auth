@@ -11,6 +11,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 
+	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -38,6 +39,13 @@ type flowPayload struct {
 	// verification, kept apart from the session go-webauthn enforces it from.
 	// takeFlow refuses a payload where the two disagree.
 	RequireUV bool `json:"require_uv"`
+
+	// TrustUV is SecondFactorOptions.TrustUserVerification. Conditional is
+	// RegistrationOptions.Conditional: kept apart from the mediation in the
+	// session, and refused when the two disagree. Each belongs to one ceremony;
+	// absent means false.
+	TrustUV     bool `json:"trust_uv,omitempty"`
+	Conditional bool `json:"conditional,omitempty"`
 
 	Session gowebauthn.SessionData `json:"session"` // go-webauthn's documented JSON form
 }
@@ -70,32 +78,32 @@ func (rp *RP) putFlow(ctx context.Context, flows store.FlowStore, kind string, p
 // is.
 func (rp *RP) takeFlow(ctx context.Context, flows store.FlowStore, e Expect, kind string) (flowPayload, error) {
 	if !store.ValidFlowID(e.FlowID) {
-		return flowPayload{}, fail(ErrInvalidCredentials, "malformed flow ID", nil)
+		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "malformed flow ID", nil)
 	}
 	f, err := flows.Take(ctx, e.FlowID, kind, rp.now())
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return flowPayload{}, fail(ErrInvalidCredentials, "flow missing, expired, already used or of another ceremony", nil)
+		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "flow missing, expired, already used or of another ceremony", nil)
 	case err != nil:
 		return flowPayload{}, fmt.Errorf("webauthn: take flow: %w", err)
 	case f.Kind != kind:
-		return flowPayload{}, fail(ErrInvalidCredentials, "store fault: flow of another ceremony", nil)
+		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "store fault: flow of another ceremony", nil)
 	}
 
 	var p flowPayload
 	if err = json.Unmarshal(f.Payload, &p); err != nil {
-		return flowPayload{}, fail(ErrInvalidCredentials, "store fault: unreadable flow payload", err)
+		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "store fault: unreadable flow payload", err)
 	}
 	switch {
 	case p.RPID != rp.id:
-		return flowPayload{}, fail(ErrInvalidCredentials, "flow of another relying party", nil)
+		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "flow of another relying party", nil)
 	case p.Purpose != e.Purpose:
-		return flowPayload{}, fail(ErrInvalidCredentials, "flow for another purpose", nil)
+		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "flow for another purpose", nil)
 	case p.Subject != e.Subject:
-		return flowPayload{}, fail(ErrInvalidCredentials, "flow for another subject", nil)
+		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "flow for another subject", nil)
 	}
 	if reason := rp.payloadFault(&p, kind); reason != "" {
-		return flowPayload{}, fail(ErrInvalidCredentials, "store fault: "+reason, nil)
+		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "store fault: "+reason, nil)
 	}
 	return p, nil
 }
@@ -108,7 +116,8 @@ func (rp *RP) takeFlow(ctx context.Context, flows store.FlowStore, e Expect, kin
 // the credentials it offered, a passkey flow names no subject and requires
 // user verification, the session is for this RP ID and bound to no single
 // origin, its algorithms are configured ones, the two user-verification
-// records agree, and it requested no extension but credProps. A session that
+// records agree, as do the two of a conditional create, the flags of one ceremony
+// are not set in another, and it requested no extension but credProps. A session that
 // claims more, such as prf or hmac-secret, would let go-webauthn accept that
 // extension's output as solicited.
 func (rp *RP) payloadFault(p *flowPayload, kind string) string {
@@ -124,6 +133,12 @@ func (rp *RP) payloadFault(p *flowPayload, kind string) string {
 		return "passkey flow names a subject"
 	case kind == KindPasskey && !p.RequireUV:
 		return "passkey flow without user verification"
+	case kind != KindSecondFactor && p.TrustUV:
+		return "flow of another ceremony trusts user verification"
+	case kind != KindRegistration && p.Conditional:
+		return "flow of another ceremony records a conditional create"
+	case kind == KindRegistration && p.Conditional != (s.Mediation == protocol.MediationConditional):
+		return "conditional create records disagree"
 	case s.RelyingPartyID != rp.id:
 		return "session for another RP ID"
 	case s.Origin != "":
