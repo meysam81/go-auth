@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
-	"github.com/go-webauthn/webauthn/protocol/webauthncbor"
 	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 
+	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -18,7 +19,7 @@ import (
 type RegistrationOptions struct {
 	Kind        CredentialKind
 	Purpose     string // bound into the flow; FinishRegistration's Expect must name it
-	Conditional bool   // mediation "conditional" (an upgrade after a password sign-in); Passkey only
+	Conditional bool   // mediation "conditional" (an upgrade after a password sign-in); Passkey only. Stored Unconfirmed
 }
 
 // BeginRegistration starts adding a credential for sub, a subject the caller
@@ -33,6 +34,9 @@ type RegistrationOptions struct {
 // contract is a store fault: both are infrastructure failures that match no
 // sentinel.
 func (rp *RP) BeginRegistration(ctx context.Context, flows store.FlowStore, creds CredentialStore, handles HandleStore, sub Subject, opts RegistrationOptions) (Begun, error) {
+	if err := rp.usable(); err != nil {
+		return Begun{}, err
+	}
 	if err := validateRegistration(sub, opts); err != nil {
 		return Begun{}, err
 	}
@@ -64,7 +68,10 @@ func (rp *RP) BeginRegistration(ctx context.Context, flows store.FlowStore, cred
 		Handle:    handle,
 		RPID:      rp.id,
 		RequireUV: session.UserVerification == protocol.VerificationRequired,
-		Session:   *session,
+
+		Conditional: opts.Conditional,
+
+		Session: *session,
 	})
 	if err != nil {
 		return Begun{}, err
@@ -73,9 +80,10 @@ func (rp *RP) BeginRegistration(ctx context.Context, flows store.FlowStore, cred
 }
 
 func validateRegistration(sub Subject, opts RegistrationOptions) error {
+	if err := checkSubject(sub.ID); err != nil {
+		return err
+	}
 	switch {
-	case sub.ID == "":
-		return errors.New("webauthn: subject ID is required")
 	case sub.Name == "":
 		return errors.New("webauthn: subject name is required")
 	case opts.Purpose == "":
@@ -129,28 +137,63 @@ func (rp *RP) registrationOptions(u *user, opts RegistrationOptions) []gowebauth
 // PublicKeyCredential.toJSON() of the new credential, against the flow e
 // names, and stores the credential.
 //
+// A conditional create is stored Unconfirmed and with UVInitialized false,
+// whatever its flags say: it asks for no gesture, so it shows neither that the
+// owner wants the key nor that a person was verified. A registration proves
+// nothing about the session either: no signature of the new key is checked, so
+// never add a method to a session because one succeeded.
+//
 // Every verification failure is ErrInvalidCredentials, a response larger than
-// 64 KiB included. A credential ID any subject already holds is returned so
+// 64 KiB included, one from an origin that is not a configured one byte for
+// byte, and one with a base64url member that is padded, broken over lines or
+// otherwise not the one spelling of its bytes, which toJSON() always sends. An
+// attestation is refused as well, since none was requested, and so is an RSA key
+// under 2048 or over 8192 bits. A credential ID any subject already holds is returned so
 // that errors.Is(err, store.ErrDuplicate) holds; the application must not
 // resolve it by re-binding the credential. Any other store error is returned
 // wrapped. The flow is consumed by every attempt that reaches it, a response
 // that fails to parse included, and that Take must persist when Finish fails:
 // pass a FlowStore outside any transaction you roll back on failure.
 func (rp *RP) FinishRegistration(ctx context.Context, flows store.FlowStore, creds CredentialStore, e Expect, response []byte) (Credential, error) {
+	if err := rp.usable(); err != nil {
+		return Credential{}, err
+	}
+	c, err := rp.finishRegistration(ctx, flows, creds, e, response)
+	if err != nil {
+		return Credential{}, rp.refused(ctx, ceremony{purpose: e.Purpose, subject: e.Subject}, err)
+	}
+	return c, nil
+}
+
+// finishRegistration is FinishRegistration without the event of a refusal.
+func (rp *RP) finishRegistration(ctx context.Context, flows store.FlowStore, creds CredentialStore, e Expect, response []byte) (Credential, error) {
 	if len(response) > maxResponseSize {
-		return Credential{}, fail(ErrInvalidCredentials, "response larger than 64 KiB", nil)
+		return Credential{}, fail(ErrInvalidCredentials, audit.ReasonInput, "response larger than 64 KiB", nil)
 	}
 	p, err := rp.takeFlow(ctx, flows, e, KindRegistration)
 	if err != nil {
 		return Credential{}, err
 	}
-	err = refuseKeyMaterial(response)
+	err = refuseUnreadable(response)
 	if err != nil {
 		return Credential{}, err
 	}
 	parsed, err := protocol.ParseCredentialCreationResponseBytes(response)
 	if err != nil {
-		return Credential{}, fail(ErrInvalidCredentials, "unreadable registration response", err)
+		return Credential{}, fail(ErrInvalidCredentials, audit.ReasonMalformed, "unreadable registration response", err)
+	}
+	err = rp.exactOrigin(parsed.Response.CollectedClientData.Origin)
+	if err != nil {
+		return Credential{}, err
+	}
+	attested := &parsed.Response.AttestationObject
+	err = acceptAttestation(attested)
+	if err != nil {
+		return Credential{}, err
+	}
+	alg, err := attestedKey(attested.AuthData.AttData.CredentialPublicKey)
+	if err != nil {
+		return Credential{}, err
 	}
 	// go-webauthn checks the challenge, type, origin, crossOrigin and
 	// topOrigin, the RP ID hash, UP (unless conditional), UV when the session
@@ -158,11 +201,7 @@ func (rp *RP) FinishRegistration(ctx context.Context, flows store.FlowStore, cre
 	// BE=0 with BS=1.
 	got, err := rp.wa.CreateCredential(newUser(p.Handle, "", "", nil), p.Session, parsed)
 	if err != nil {
-		return Credential{}, fail(ErrInvalidCredentials, "registration response refused", err)
-	}
-	alg, err := keyAlgorithm(got.PublicKey)
-	if err != nil {
-		return Credential{}, fail(ErrInvalidCredentials, "unreadable credential public key", err)
+		return Credential{}, fail(ErrInvalidCredentials, audit.ReasonClaims, "registration response refused", err)
 	}
 
 	c := Credential{
@@ -175,33 +214,36 @@ func (rp *RP) FinishRegistration(ctx context.Context, flows store.FlowStore, cre
 		SignCount:      got.Authenticator.SignCount,
 		BackupEligible: got.Flags.BackupEligible,
 		BackupState:    got.Flags.BackupState,
-		UVInitialized:  got.Flags.UserVerified,
+		UVInitialized:  got.Flags.UserVerified && !p.Conditional,
+		Confirmation:   Confirmed,
 		Discoverable:   got.Extensions.RK,
-		CreatedAt:      rp.now(),
+		// As exact as a store keeps it: ProofOf must give one id before and after.
+		CreatedAt: rp.now().Truncate(time.Microsecond),
+	}
+	if p.Conditional {
+		// Nothing shows that a person was asked for anything: whoever holds the
+		// session could have answered with a software authenticator.
+		c.Confirmation = Unconfirmed
 	}
 	copy(c.AAGUID[:], got.Authenticator.AAGUID)
 	for _, t := range got.Transport {
 		c.Transports = append(c.Transports, string(t))
 	}
 
+	// The event goes first: the store has no delete, so a credential could
+	// otherwise exist without one.
+	registered := audit.PasskeyRegistered{
+		Subject: c.Subject, CredentialRef: audit.CredentialRef(c.ID), UserVerified: got.Flags.UserVerified,
+	}
+	err = rp.record(ctx, registered)
+	if err != nil {
+		return Credential{}, err
+	}
 	if err = creds.Insert(ctx, c); err != nil {
 		if errors.Is(err, store.ErrDuplicate) {
-			// The store's words stay in the text; only store.ErrDuplicate is
-			// wrapped, so no sentinel in the store's chain reaches the result.
-			return Credential{}, fmt.Errorf("webauthn: credential ID already registered: %w (store: %s)", store.ErrDuplicate, err.Error())
+			return Credential{}, &duplicateError{store: err.Error()}
 		}
 		return Credential{}, fmt.Errorf("webauthn: insert credential: %w", err)
 	}
 	return c, nil
-}
-
-// keyAlgorithm returns the COSE algorithm of an attested credential public
-// key. The client-reported publicKeyAlgorithm is never read: no signature
-// covers it.
-func keyAlgorithm(coseKey []byte) (int, error) {
-	var pk webauthncose.PublicKeyData
-	if err := webauthncbor.Unmarshal(coseKey, &pk); err != nil {
-		return 0, err
-	}
-	return int(pk.Algorithm), nil
 }

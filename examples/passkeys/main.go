@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/authtest/flowtest"
 	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/store"
@@ -98,10 +99,15 @@ func main() {
 }
 
 func run(log *slog.Logger) error {
+	events, err := audit.NewSlog(log)
+	if err != nil {
+		return err
+	}
 	rp, err := webauthn.New(webauthn.Config{
 		RPID:    rpID,
 		RPName:  "go-auth passkeys example",
 		Origins: []string{origin},
+		Audit:   events,
 	})
 	if err != nil {
 		return err
