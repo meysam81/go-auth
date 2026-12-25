@@ -35,14 +35,14 @@ keyring 92
 oauthrs 97.3
 session 97.3
 store 98
+token 98
 webauthn 96.8
 authtest none
 authtest/attempttest none
 authtest/flowtest none
 authtest/sessiontest none
+authtest/tokentest none
 authtest/webauthntest none
 examples/passkeys none
 internal/mutant none
 internal/roundtrip none
-token 98
-authtest/tokentest none

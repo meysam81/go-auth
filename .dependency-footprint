@@ -19,6 +19,11 @@ authtest/sessiontest golang.org/x/crypto/chacha20poly1305
 authtest/sessiontest golang.org/x/crypto/internal/alias
 authtest/sessiontest golang.org/x/crypto/internal/poly1305
 authtest/sessiontest golang.org/x/sys/cpu
+authtest/tokentest golang.org/x/crypto/chacha20
+authtest/tokentest golang.org/x/crypto/chacha20poly1305
+authtest/tokentest golang.org/x/crypto/internal/alias
+authtest/tokentest golang.org/x/crypto/internal/poly1305
+authtest/tokentest golang.org/x/sys/cpu
 authtest/webauthntest github.com/fxamacker/cbor/v2
 authtest/webauthntest github.com/go-viper/mapstructure/v2
 authtest/webauthntest github.com/go-viper/mapstructure/v2/internal/errors
@@ -58,6 +63,11 @@ session golang.org/x/crypto/chacha20poly1305
 session golang.org/x/crypto/internal/alias
 session golang.org/x/crypto/internal/poly1305
 session golang.org/x/sys/cpu
+token golang.org/x/crypto/chacha20
+token golang.org/x/crypto/chacha20poly1305
+token golang.org/x/crypto/internal/alias
+token golang.org/x/crypto/internal/poly1305
+token golang.org/x/sys/cpu
 webauthn github.com/fxamacker/cbor/v2
 webauthn github.com/go-viper/mapstructure/v2
 webauthn github.com/go-viper/mapstructure/v2/internal/errors
