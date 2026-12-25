@@ -234,6 +234,18 @@ linters:
             - github.com/meysam81/go-auth/v2/keyring$
             - github.com/meysam81/go-auth/v2/store$
 
+        challenge:
+          files:
+            - "${base-path}/challenge/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/amr$
+            - github.com/meysam81/go-auth/v2/audit$
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/store$
+
         recovery:
           files:
             - "${base-path}/recovery/*.go"
@@ -275,6 +287,20 @@ linters:
           allow:
             - $gostd
             - github.com/meysam81/go-auth/v2/recovery$
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/internal/mutant$
+            - github.com/meysam81/go-auth/v2/internal/roundtrip$
+
+        authtest/challengetest:
+          files:
+            - "${base-path}/authtest/challengetest/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/amr$
+            - github.com/meysam81/go-auth/v2/challenge$
             - github.com/meysam81/go-auth/v2/keyring$
             - github.com/meysam81/go-auth/v2/store$
             - github.com/meysam81/go-auth/v2/internal/mutant$
@@ -394,6 +420,7 @@ linters:
             - "!${base-path}/totp/*.go"
             - "!${base-path}/webauthn/*.go"
             - "!${base-path}/session/*.go"
+            - "!${base-path}/challenge/*.go"
             - "!${base-path}/recovery/*.go"
             - "!${base-path}/oauthrs/*.go"
             - "!${base-path}/hydra/*.go"
@@ -409,6 +436,7 @@ linters:
             - "!${base-path}/authtest/hashtest/*.go"
             - "!${base-path}/authtest/webauthntest/*.go"
             - "!${base-path}/authtest/tokentest/*.go"
+            - "!${base-path}/authtest/challengetest/*.go"
             - "!${base-path}/authtest/sessiontest/*.go"
             - "!${base-path}/examples/**/*.go"
           list-mode: strict
