@@ -33,6 +33,11 @@ authtest/webauthntest github.com/tinylib/msgp/msgp
 authtest/webauthntest github.com/x448/float16
 authtest/webauthntest golang.org/x/crypto/ocsp
 authtest/webauthntest golang.org/x/sys/unix
+httpmw golang.org/x/crypto/chacha20
+httpmw golang.org/x/crypto/chacha20poly1305
+httpmw golang.org/x/crypto/internal/alias
+httpmw golang.org/x/crypto/internal/poly1305
+httpmw golang.org/x/sys/cpu
 jwtx golang.org/x/crypto/chacha20
 jwtx golang.org/x/crypto/chacha20poly1305
 jwtx golang.org/x/crypto/internal/alias
