@@ -160,6 +160,31 @@ func TestGuard_PromotionResetsEachBudgetOnce(t *testing.T) {
 	}
 }
 
+// A Lift that cannot reset a count under one of the ring keys says so and stops.
+// A swallowed fault would leave that count above the ceiling, and the next
+// attempt on an instance with that key active would mark the identifier again.
+func TestLift_FaultUnderAnyRingKeyIsReported(t *testing.T) {
+	t.Parallel()
+	for i, step := range []string{
+		"Unmark",
+		"the identifier, active key", "the identifier, other key",
+		"the pair, active key", "the pair, other key",
+	} {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+			r := newGuardRig(t)
+			g := r.instance(t, r.rings.phase1)
+			r.store.fail = failCall(i, errStore)
+			if err := g.Lift(t.Context(), r.store, r.store, who, four); !errors.Is(err, errStore) {
+				t.Errorf("error = %v, want %v", err, errStore)
+			}
+			if made := r.store.made(); len(made) != i+1 {
+				t.Errorf("%d store calls, want %d: nothing follows the first failure", len(made), i+1)
+			}
+		})
+	}
+}
+
 // The attack: a budget that anyone can spend or reset, one for mail say, shares
 // its name and so its rows with the sign-in guard. Anonymous requests would then
 // mark an account, and a Reset would refill the guessing budget.
