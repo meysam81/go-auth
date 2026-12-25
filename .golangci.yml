@@ -246,6 +246,19 @@ linters:
             - github.com/meysam81/go-auth/v2/store$
             - github.com/meysam81/go-auth/v2/amr$
 
+        httpmw:
+          files:
+            - "${base-path}/httpmw/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/audit$
+            - github.com/meysam81/go-auth/v2/amr$
+            - github.com/meysam81/go-auth/v2/session$
+            - github.com/meysam81/go-auth/v2/jwtx$
+
         # The root of authtest holds no code. Each suite may import the package
         # whose contract it tests, what that package's types need, and the two
         # internal helpers; none imports another suite.
@@ -395,6 +408,7 @@ linters:
             - "!${base-path}/webauthn/*.go"
             - "!${base-path}/session/*.go"
             - "!${base-path}/recovery/*.go"
+            - "!${base-path}/httpmw/*.go"
             - "!${base-path}/oauthrs/*.go"
             - "!${base-path}/hydra/*.go"
             - "!${base-path}/hash/*.go"

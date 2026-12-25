@@ -58,12 +58,13 @@ are planned and described in [`docs/design.md`](docs/design.md).
 | [`session`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/session)   | Server-side sessions: minting against a credential fingerprint, refresh rotation with reuse detection, re-authentication, revocation, device lists.     |
 | [`recovery`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/recovery) | Single-use recovery codes: a sheet per subject, stored as keyed digests bound to it, each code spent atomically and once.                               |
 | [`totp`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/totp)         | Codes of authenticator apps (RFC 6238): enrolment, single-use verification, sealed secrets and a cap on failures.                                       |
+| [`httpmw`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/httpmw)     | The HTTP edge: one hardened cookie, two origin guards, the client address behind proxies, and middleware for session and access tokens.                 |
 | [`oauthrs`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/oauthrs)   | The protected-resource side of OAuth 2.0: bearer tokens (RFC 6750), token introspection (RFC 7662), resource metadata (RFC 9728), challenges.           |
 | [`hydra`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/hydra)       | A client for the Ory Hydra admin API: login and consent answers, session revocation, registered clients.                                                |
 | [`authtest`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/authtest) | Test support, one sub-package per contract: conformance suites for your stores, in-memory stores, a software authenticator. Use it in tests only.       |
 
 `amr`, `store`, `audit`, `oauthrs` and `hydra` import the standard library and this module only;
-`keyring`, `token`, `attempt`, `jwtx`, `session`, `recovery`, `totp`, `authtest/tokentest`,
+`keyring`, `token`, `attempt`, `jwtx`, `session`, `recovery`, `totp`, `httpmw`, `authtest/tokentest`,
 `authtest/attempttest`, `authtest/sessiontest`, `authtest/totptest` and `authtest/recoverytest` also
 build `golang.org/x/crypto/chacha20poly1305`; `hash` also builds `golang.org/x/crypto/argon2` and
 `/bcrypt`; `webauthn` and `authtest/webauthntest` also build go-webauthn and its dependencies

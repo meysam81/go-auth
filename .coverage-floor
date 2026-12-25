@@ -37,6 +37,7 @@ authtest/tokentest 92
 authtest/totptest 91
 authtest/webauthntest 89
 hash 97
+httpmw 97
 hydra 96
 internal/mutant 86
 internal/outbound 90
