@@ -176,6 +176,15 @@ linters:
         text: "G404"
         linters:
           - gosec
+      # G124 asks every http.Cookie literal for Secure, HttpOnly and SameSite.
+      # The cookies a test builds are request cookies (req.AddCookie and request
+      # fixtures): a Cookie header carries name=value only, so those attributes
+      # are never sent and setting them would assert nothing. A cookie the
+      # library writes is still checked: the rule stays on outside tests.
+      - path: _test\.go$
+        text: "G124"
+        linters:
+          - gosec
       # noctx also flags httptest.NewRequest, which predates
       # httptest.NewRequestWithContext and cannot carry one. The request it
       # builds is handed straight to a handler in the same process and never

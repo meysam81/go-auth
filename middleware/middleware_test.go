@@ -493,6 +493,7 @@ func newTestTokenManager(t *testing.T) (*jwt.TokenManager, *storage.User) {
 	}
 
 	manager, err := jwt.NewTokenManager(jwt.Config{
+		//nolint:staticcheck // SA1019: UserStore remains required in v1; v2 removes it.
 		UserStore:  userStore,
 		SigningKey: []byte("0123456789abcdef0123456789abcdef"),
 		Issuer:     "go-auth-test",

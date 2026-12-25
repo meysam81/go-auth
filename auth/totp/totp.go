@@ -1319,7 +1319,9 @@ func matchBackupCode(cipher Cipher, userID, code string, storedCodes []string) (
 		matchIndex = subtle.ConstantTimeSelect(equal, i, matchIndex)
 	}
 
-	if matchIndex >= 0 {
+	// matchIndex is -1 or a loop index, so the upper bound always holds; it is spelled out
+	// so the index below is provably in range.
+	if matchIndex >= 0 && matchIndex < len(storedCodes) {
 		return storedCodes[matchIndex], true, nil
 	}
 	if openErr != nil {
