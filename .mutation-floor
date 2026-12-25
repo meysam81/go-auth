@@ -27,6 +27,7 @@
 # Format: <package path relative to the module root> <floor percent | none>
 amr 98
 audit 98
+challenge 98
 hydra 96.6
 internal/outbound 98
 jwtx 98
@@ -35,6 +36,7 @@ oauthrs 97.3
 store 98
 webauthn 96.8
 authtest none
+authtest/challengetest none
 authtest/flowtest none
 authtest/webauthntest none
 examples/passkeys none

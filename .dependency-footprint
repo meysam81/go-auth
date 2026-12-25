@@ -4,6 +4,11 @@
 # `.github/dependency-footprint.sh > .dependency-footprint` and review the
 # diff: every added line is code a consumer of that package now builds.
 # A package absent from this list compiles nothing outside the standard library.
+authtest/challengetest golang.org/x/crypto/chacha20
+authtest/challengetest golang.org/x/crypto/chacha20poly1305
+authtest/challengetest golang.org/x/crypto/internal/alias
+authtest/challengetest golang.org/x/crypto/internal/poly1305
+authtest/challengetest golang.org/x/sys/cpu
 authtest/webauthntest github.com/fxamacker/cbor/v2
 authtest/webauthntest github.com/go-viper/mapstructure/v2
 authtest/webauthntest github.com/go-viper/mapstructure/v2/internal/errors
@@ -28,6 +33,11 @@ authtest/webauthntest github.com/tinylib/msgp/msgp
 authtest/webauthntest github.com/x448/float16
 authtest/webauthntest golang.org/x/crypto/ocsp
 authtest/webauthntest golang.org/x/sys/unix
+challenge golang.org/x/crypto/chacha20
+challenge golang.org/x/crypto/chacha20poly1305
+challenge golang.org/x/crypto/internal/alias
+challenge golang.org/x/crypto/internal/poly1305
+challenge golang.org/x/sys/cpu
 jwtx golang.org/x/crypto/chacha20
 jwtx golang.org/x/crypto/chacha20poly1305
 jwtx golang.org/x/crypto/internal/alias

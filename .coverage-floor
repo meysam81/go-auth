@@ -27,8 +27,10 @@
 # Format: <package path relative to the module root> <floor percent>
 amr 97
 audit 96
+authtest/challengetest 92
 authtest/flowtest 91
 authtest/webauthntest 88
+challenge 97
 hydra 96
 internal/mutant 86
 internal/outbound 90
