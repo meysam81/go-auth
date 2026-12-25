@@ -41,6 +41,9 @@ session 97.3
 store 98
 token 98
 totp 98
+sqlstore 98
+sqlstore/internal/sqlkit 98
+sqlstore/webauthnstore 96.2
 webauthn 98
 authtest none
 authtest/attempttest none

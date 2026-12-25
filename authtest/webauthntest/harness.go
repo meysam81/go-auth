@@ -17,8 +17,8 @@ type Harness struct {
 	// per subtest. It is required. The Concurrent subtests prove a write atomic
 	// only when their callers, at most 32, reach the database on separate
 	// connections at the same moment. With a database/sql pool, give each store
-	// pair a pool that already holds 32 open connections, as newDB in
-	// examples/sqlitestore does: otherwise each caller may open a fresh one, the
+	// pair a pool that already holds 32 open connections, as openAll in
+	// internal/sqltest does: otherwise each caller may open a fresh one, the
 	// callers run one after another, and a read followed by a write can pass.
 	New func(t *testing.T) (webauthn.CredentialStore, webauthn.HandleStore)
 

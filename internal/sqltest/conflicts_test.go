@@ -1,0 +1,159 @@
+package sqltest
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/meysam81/go-auth/v2/store"
+)
+
+// An application may add an index to a table of the library. What that index refuses
+// is not a held id: a caller would take it for a credential that is registered already.
+func TestConflicts_OnlyTheNamedKeyIsDuplicate(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, d db) {
+		p := d.migrated(t, options{conns: 2})
+		s, ctx := newStores(t, p.handle(t)), t.Context()
+		w := seed(t, s, 1)
+		if _, err := s.handles.Ensure(ctx, w.fresh.subject, []byte{1, 2, 3}); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, p, `CREATE UNIQUE INDEX app_flows ON goauth_flows (kind, payload)`)
+		mustExec(t, p, `DELETE FROM goauth_webauthn_credentials WHERE subject <> '`+w.held.subject+`'`)
+		mustExec(t, p, `CREATE UNIQUE INDEX app_keys ON goauth_webauthn_credentials (public_key)`)
+		mustExec(t, p, `DELETE FROM goauth_webauthn_handles WHERE subject = '`+w.taken.subject+`'`)
+		mustExec(t, p, `CREATE UNIQUE INDEX app_handles ON goauth_webauthn_handles (length(handle))`)
+		put := func(id, payload string) error {
+			return s.flows.Put(ctx, id, store.Flow{Kind: "k", Payload: []byte(payload), ExpiresAt: t0.Add(time.Hour)}, t0)
+		}
+		ensure := func(subject string, h ...byte) error {
+			_, err := s.handles.Ensure(ctx, subject, h)
+			return err
+		}
+		was := p.snapshot(t)
+		for name, err := range map[string]error{
+			"Put":    put("another id", w.held.flow),
+			"Insert": s.creds.Insert(ctx, w.fresh.credential()),
+			"Ensure": ensure("somebody", 9, 9),
+		} {
+			requireFault(t, name+" against the application's own index", nil, err)
+		}
+		for name, err := range map[string]error{
+			"Put":    put(w.held.flow, "other"),
+			"Insert": s.creds.Insert(ctx, strangers(w).credential()),
+			"Ensure": ensure("somebody", w.held.handle...),
+		} {
+			// The last two break the application's index too, and the key decides.
+			if !errors.Is(err, store.ErrDuplicate) {
+				t.Errorf("%s of a held key = %v, want store.ErrDuplicate", name, err)
+			}
+		}
+		p.requireUnchanged(t, "a refused write", was)
+	})
+}
+
+// checked is one table: a row that is accepted, and what each column refuses and
+// accepts beside it.
+type checked struct {
+	table   string
+	columns []string
+	row     map[string]any
+	refused map[string][]any
+	allowed map[string][]any
+}
+
+var checkedTables = []checked{
+	{
+		table:   "goauth_flows",
+		columns: []string{"id", "kind", "payload", "expires_at", "used_at"},
+		row:     map[string]any{"id": "a", "kind": "k", "payload": []byte{}, "expires_at": 1, "used_at": nil},
+		refused: map[string][]any{"id": {nil}, "kind": {nil}, "payload": {nil}, "expires_at": {nil}},
+		allowed: map[string][]any{"used_at": {nil, 1}},
+	},
+	{
+		table:   "goauth_webauthn_handles",
+		columns: []string{"subject", "handle"},
+		row:     map[string]any{"subject": "s", "handle": []byte{1}},
+		refused: map[string][]any{"subject": {nil}, "handle": {nil, []byte{}, make([]byte, 65)}},
+		allowed: map[string][]any{"handle": {make([]byte, 1), make([]byte, 64)}},
+	},
+	{
+		table:   "goauth_webauthn_credentials",
+		columns: strings.Split(passkeyColumns, ", "),
+		row: map[string]any{
+			"credential_id": []byte{1}, "subject": "s", "rp_id": "r", "version": 2, "public_key": []byte{1}, "algorithm": -7,
+			"aaguid": make([]byte, 16), "transports": "[]", "sign_count": 0, "backup_eligible": 0, "backup_state": 0, "uv_initialized": 0,
+			"confirmation": 1, "discoverable": nil, "created_at": 1, "last_used_at": nil, "clone_suspected_at": nil,
+		},
+		refused: map[string][]any{
+			"credential_id": {nil, []byte{}, make([]byte, 1024)}, "subject": {nil}, "rp_id": {nil}, "version": {nil},
+			"public_key": {nil, []byte{}}, "algorithm": {nil}, "aaguid": {nil, make([]byte, 15), make([]byte, 17)}, "transports": {nil},
+			"sign_count": {nil, -1, int64(4294967296)}, "backup_eligible": {nil, -1, 2}, "backup_state": {nil, -1, 2},
+			"uv_initialized": {nil, -1, 2}, "confirmation": {nil, 0, 3}, "discoverable": {-1, 2}, "created_at": {nil},
+		},
+		allowed: map[string][]any{
+			"credential_id": {make([]byte, 1), make([]byte, 1023)}, "sign_count": {0, int64(4294967295)}, "backup_eligible": {1},
+			"backup_state": {1}, "uv_initialized": {1}, "confirmation": {1, 2}, "discoverable": {nil, 0, 1},
+			"last_used_at": {nil, 1}, "clone_suspected_at": {nil, 1},
+		},
+	},
+}
+
+// insertRow writes one row around the stores. SQLite takes a nil []byte for NULL and an
+// empty one for an empty BLOB, as PostgreSQL does.
+func insertRow(t *testing.T, p *pool, table string, columns []string, row map[string]any) error {
+	t.Helper()
+	args := make([]any, len(columns))
+	for i, column := range columns {
+		args[i] = row[column]
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?, ", len(columns)), ", ")
+	_, err := p.ExecContext(t.Context(), p.d.marks(`INSERT INTO `+table+` (`+strings.Join(columns, ", ")+`) VALUES (`+marks+`)`), args...)
+	return err
+}
+
+func with(row map[string]any, column string, value any) map[string]any {
+	out := map[string]any{column: value}
+	for name, v := range row {
+		if name != column {
+			out[name] = v
+		}
+	}
+	return out
+}
+
+// The attack: an application writes a row of its own that leaves the confirmation out,
+// or a migration adds a zero default. The store would read a state that no ceremony
+// knows (CWE-862).
+func TestSchema_ChecksRefuse(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, d db) {
+		p := d.migrated(t, options{})
+		for _, c := range checkedTables {
+			attempt := func(column string, value any, accepted bool) {
+				t.Helper()
+				if !slices.Contains(c.columns, column) {
+					t.Fatalf("%s has no column %s", c.table, column)
+				}
+				if err := insertRow(t, p, c.table, c.columns, with(c.row, column, value)); (err == nil) != accepted {
+					t.Errorf("%s.%s = %.40v: %v, want accepted %v", c.table, column, value, err, accepted)
+				}
+				mustExec(t, p, `DELETE FROM `+c.table)
+			}
+			attempt(c.columns[0], c.row[c.columns[0]], true)
+			for column, values := range c.refused {
+				for _, value := range values {
+					attempt(column, value, false)
+				}
+			}
+			for column, values := range c.allowed {
+				for _, value := range values {
+					attempt(column, value, true)
+				}
+			}
+		}
+	})
+}

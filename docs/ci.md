@@ -79,11 +79,11 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
 
 Two test suites live in Go modules of their own, so their drivers never enter
 the library's dependency graph, its `go.sum`, or `.dependency-footprint`. Both
-test the code beside them: `examples/sqlitestore` replaces
-`github.com/meysam81/go-auth/v2` with this tree, and the browser test builds
+test the code of this tree: `internal/sqltest` replaces
+`github.com/meysam81/go-auth/v2` with it, and the browser test builds
 `examples/passkeys` from it. The root `go test ./...` does not reach them; their
 jobs run `go vet`, `go mod tidy -diff` and the tests. A change to the root
-`go.mod` changes `examples/sqlitestore/go.mod` too: run `go mod tidy` there
+`go.mod` changes `internal/sqltest/go.mod` too: run `go mod tidy` there
 (Renovate does it with `gomodTidyAll`).
 
 - `examples/passkeys/e2e` (chromedp) builds and starts the passkeys example and
@@ -95,11 +95,31 @@ jobs run `go vet`, `go mod tidy -diff` and the tests. A change to the root
   example is bound to. Locally: `cd examples/passkeys/e2e && go test ./...`
   (set `CHROME_PATH` if Chrome is not on `PATH`; without a browser it skips,
   unless `CI` is true).
-- `examples/sqlitestore` (modernc.org/sqlite) is a reference implementation of
-  `store.FlowStore`, `webauthn.CredentialStore` and `webauthn.HandleStore`,
-  proven by the `flowtest` and `webauthntest` suites plus
-  the SQL-specific cases the suites cannot see. It is an example to copy, not a
-  supported package.
+- `internal/sqltest` (modernc.org/sqlite and pgx) runs `sqlstore` on SQLite and
+  PostgreSQL: the `flowtest` and `webauthntest` suites, forced interleavings, a
+  failure at every event of every method, and broken statements that must fail.
+  The `sql-store` job runs it on the oldest and the newest PostgreSQL that
+  `sqlstore` supports, holds the packages to the floors in
+  `internal/sqltest/.coverage-floor`, and lints and scans the module, which the
+  jobs of the root do not see. The steps that do not depend on the server run on
+  the entry marked `newest` only; a new major version takes the mark with it.
+  Locally, start a server and name it (without the variable the PostgreSQL half
+  skips, unless `CI` is true):
+
+  ```sh
+  docker run -d -p 127.0.0.1:5432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:19-alpine
+  cd internal/sqltest
+  export GOAUTH_TEST_POSTGRES_DSN='postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable'
+  go test -race -parallel 4 -timeout 25m ./...
+  ```
+
+  Each test works in a schema of its own and drops it. The tests count their
+  connections and never open more than 44 at a time, so two runs fit on a server
+  with the default limit of 100. Each broken variant that runs at a time is a
+  process with 8 connections of its own, so a `-parallel` above 5 is lowered to 5.
+  A database that syncs no disk is kept in `/dev/shm` when there is one, so that a
+  disk that stands still fails no test; the tests of the documented SQLite
+  settings use `TMPDIR`.
 
 ## The nightly run
 

@@ -140,8 +140,8 @@ what its row lists, beside the standard library.
 | `httpmw`                                                                | built                   | the session cookie, origin guards, client address, credential extraction, session and access-token middleware                                                         | `keyring`, `audit`, `amr`, `session`, `jwtx`                                              | none                                                                      |
 | `oauthrs`                                                               | built                   | bearer extraction, introspection under required choices, protected-resource metadata, challenges                                                                      | `internal/outbound`                                                                       | none                                                                      |
 | `hydra`                                                                 | built                   | Ory Hydra admin client: login and consent answers with audience, revocation, clients                                                                                  | `internal/outbound`                                                                       | none                                                                      |
-| `sqlstore`                                                              | designed                | the typed stores and the flow store on SQLite and PostgreSQL                                                                                                          | `store`, `keyring`, `amr`, `session`, `token`, `attempt`, `challenge`, `totp`, `recovery` | none, no driver; PostgreSQL 15+ and SQLite 3.37+                          |
-| `sqlstore/webauthnstore`                                                | designed                | the WebAuthn stores on the same schema                                                                                                                                | `sqlstore`, `store`, `webauthn`                                                           | none                                                                      |
+| `sqlstore`                                                              | built, changes designed | the typed stores and the flow store on SQLite and PostgreSQL                                                                                                          | `store`, `keyring`, `amr`, `session`, `token`, `attempt`, `challenge`, `totp`, `recovery` | none, no driver; PostgreSQL 15+ and SQLite 3.37+                          |
+| `sqlstore/webauthnstore`                                                | built                   | the WebAuthn stores on the same schema                                                                                                                                | `sqlstore`, `store`, `webauthn`                                                           | none                                                                      |
 | `authtest/...`                                                          | built, changes designed | one conformance suite per contract, memory stores, a virtual authenticator, a mock identity provider                                                                  | the package under test and its row, and the internal test helpers                         | the package's own                                                         |
 | module `redisstore` (`github.com/meysam81/go-auth/redisstore`, on `v0`) | designed                | flow, session and attempt stores on Redis 7+                                                                                                                          | `store`, `keyring`, `amr`, `session`, `attempt`                                           | `github.com/redis/go-redis/v9`                                            |
 | `examples/`                                                             | built, changes designed | a complete runnable application and a one-package passkey demo; not production code                                                                                   | anything                                                                                  |                                                                           |
@@ -4100,7 +4100,381 @@ to a challenge has a redirect of its own, of which the one the browser follows c
 
 ### 6.19 `sqlstore`: the stores on SQLite and PostgreSQL
 
-Designed; not yet built. Its contract is published with the package.
+`sqlstore` implements the flow store and every typed store on SQLite and PostgreSQL through
+`database/sql`, and owns their schema. `sqlstore/webauthnstore` holds the two WebAuthn stores on the
+same schema, apart so that an application with sessions and no passkeys does not compile go-webauthn.
+It never imports a driver, holds a user table, reads a clock or emits an audit event. Supported:
+PostgreSQL 15 or later, SQLite 3.37 or later.
+
+#### Surface
+
+```go
+package sqlstore
+
+type Dialect uint8 // DialectUnset (refused), SQLite, Postgres
+
+// DBTX is what a statement runs on; *sql.DB and *sql.Tx satisfy it.
+type DBTX interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// Handle says where the statements of a store run. Its zero value is refused.
+type Handle struct{ /* unexported */ }
+
+func New(db *sql.DB, d Dialect) (Handle, error)   // every method commits on its own
+func NewTx(tx *sql.Tx, d Dialect) (Handle, error) // commits with the caller's transaction
+func (h Handle) Wrap(w func(DBTX) DBTX) Handle    // metrics or tracing
+func (h Handle) Bound() bool
+func (h Handle) Dialect() Dialect
+func (h Handle) Querier() DBTX // where a single statement runs
+func (h Handle) Atomic(ctx context.Context, fn func(ctx context.Context, q DBTX) error) error
+
+type Migration struct {
+	Version      int
+	Name         string
+	Statements   []string
+	ReadableFrom int // the oldest schema version whose code still works after this step
+}
+
+func Schema(d Dialect) ([]Migration, error)
+func Migrate(ctx context.Context, db *sql.DB, d Dialect) error
+func SchemaVersion(ctx context.Context, q DBTX, d Dialect) (int, error)
+
+// FlowStore, SessionStore, TokenStore, Counter, ChallengeStore, TOTPStore and
+// RecoveryStore implement the store interfaces of their packages, capabilities
+// included (TOTPStore is also a totp.Importer). Each has New<Name>(h Handle).
+
+// DeleteSubject removes a subject's tokens, challenges and counters, TOTP secrets,
+// recovery sheet, passkeys and user handle, as one unit.
+func DeleteSubject(ctx context.Context, h Handle, subject string) error
+
+// Sweep deletes at most limit expired records of each kind.
+func Sweep(ctx context.Context, h Handle, before time.Time, limit int) (Swept, error)
+```
+
+`webauthnstore` has `CredentialStore` and `HandleStore`, and on the first also `Delete` and
+`ClearCloneSuspected` (end the subject's sessions first) and `Confirm` (after the step-up and assertion
+of 6.16 rule 15).
+
+`DeleteSubject` runs on a bound handle too, so it commits with the account's deletion; sessions are
+erased with `session.Manager.Purge`, which leaves the tombstone, and the subject's lock row stays.
+`Sweep` never removes a mark, a tombstone or a credential, deletes a session family only as a whole (its
+rotated rows are what reuse detection reads) one unit per family, keeps a row renewed meanwhile, and
+refuses a limit below 1 (SQLite reads a negative limit as none), a zero instant and a bound handle; on an
+error its counts say what was removed.
+
+Constructors refuse a zero `Handle`, a nil database or transaction and `DialectUnset`. Every method that
+takes a subject refuses, before any statement, one that is empty, over 255 bytes, not UTF-8 or holding
+NUL: PostgreSQL refuses the last two and SQLite accepts them, and one rule keeps a database movable
+(`TestSubject_UnstorableRefused`). For the same reason a flow id, a kind and an RP ID that are not UTF-8 or
+hold NUL are refused; flow `Take` answers `store.ErrNotFound` for such an id or kind, which no flow can have.
+
+#### Invariants of the implementation
+
+1. A method of one statement is judged by its row count or `RETURNING` row, never read then write.
+2. A method of several statements is one unit and **its first statement writes**, so it takes its lock.
+3. A unit is READ COMMITTED on PostgreSQL, asked for by name, because a serializable default would fail
+   units under load. On SQLite it is `BEGIN IMMEDIATE` on a dedicated connection, because a deferred
+   transaction that reads and then writes fails instead of waiting. On a bound handle it is a savepoint,
+   rolled back even when the request is cancelled; if that rollback fails, the caller's transaction is
+   rolled back, so half a unit is never committed. A method of one statement runs at the server's default
+   level, and above READ COMMITTED it can answer a serialisation failure when it meets another write.
+4. **A unit ends confirmed or its connection is discarded.** A failed `COMMIT` is followed by `ROLLBACK`,
+   every `ROLLBACK` ignores cancellation, and any other ending discards the connection. A pooled
+   connection left inside a transaction blocks every writer and shows uncommitted rows.
+5. Every outcome but success rolls the unit back: a `false`, a duplicate or a not-found after a write
+   commits nothing, and on a bound handle stays an answer.
+6. A duplicate is `ON CONFLICT ... DO NOTHING` judged by the row count, never a driver error: there is no
+   driver to ask, and on PostgreSQL a failed statement aborts the transaction.
+7. **The subject row is the per-subject lock.** Every method that adds a row under a subject, removes a
+   subject's rows as a set or moves a row into a slot another holds locks it first. Under READ COMMITTED a
+   removal cannot see an uncommitted row, so otherwise a session survives revoke-all and a second factor
+   survives its own removal. `recovery`'s `Spend` takes it too, because it commits with `challenge`'s
+   `Advance`.
+8. Lock order: the subject row, then family rows, then token rows; challenge rows before counter rows. A
+   deadlock or serialisation failure is an infrastructure failure that writes nothing.
+   One order departs from it: a `totp` `Confirm` in a caller's transaction counts first and `Enable` then
+   takes the subject row, so a concurrent `PutPending` or `Delete` can deadlock with it.
+9. **Writes that must survive a failed request are refused on a bound handle**, before anything is
+   written, because the caller's rollback would undo them:
+
+   | Refused on a bound handle                                          | What a rollback would undo                                          |
+   | ------------------------------------------------------------------ | ------------------------------------------------------------------- |
+   | flow `Take`                                                        | single use (use `store.TakeFirst` with an unbound store)            |
+   | session `Create`, `Activate`, `Rekey`, `Rotate`, `EraseSuccessors` | a mint a concurrent revoke cannot see; reuse detection              |
+   | attempt `Hit`, `Mark`                                              | the count that limits guessing                                      |
+   | challenge `Create`, `Spend`, `Charge`, `Refund`                    | an attempt spent before the comparison                              |
+   | TOTP `AdvanceStep`; `CountAttempt` on an enabled record            | a replayable code; the disabling of a guessed secret                |
+   | `Sweep`                                                            | one unit per family would become one transaction holding every lock |
+
+   `Revoke`, `RevokeSubject` and token `Consume` do run bound, so they commit with the change that caused
+   them. `MarkCloneSuspected` runs on either and the application must commit it.
+
+#### Atomic store methods
+
+Each package states what its methods mean. What `sqlstore` guarantees:
+
+| Method                                                       | Guarantee                                                                                                                             |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `FlowStore.Put`, `Take`                                      | one winner; an id stays held after use; `Take` consumes only a flow of the kind it names                                              |
+| session `Create`                                             | family and token together, never beside a purge tombstone                                                                             |
+| `Activate`, `Rekey`, `SetAttrs`, `Touch`                     | conditional on state, generation or revision; a touch only moves forward                                                              |
+| `Revoke`, `RevokeSubject`, `Purge`                           | family rows first; a revoke erases attributes and sealed successors; `Purge` leaves a tombstone                                       |
+| `Rotate`                                                     | one decision under the family lock; a replay writes nothing; a rotated digest is kept as long as its family                           |
+| token `Insert`, `Replace`, `Consume`, `Invalidate`, `Import` | serialised per subject; a token is consumed once; an imported secret is stored once, used or not                                      |
+| `Counter.Hit`; `Mark`, `Unmark`                              | one upsert that opens or counts a window; marks are never swept                                                                       |
+| challenge `Create`                                           | one open record per (subject, class, session)                                                                                         |
+| `Spend`, `Charge`                                            | the attempt and every counter, or nothing                                                                                             |
+| `Advance`                                                    | applies only on the current digest, sets the class, replaces any other record of the new slot, else changes nothing and answers false |
+| `Consume`, `Refund`, `Discard`                               | once, with its refunds; only inside the window taken from; every open record of the subject                                           |
+| TOTP `CountAttempt`, `AdvanceStep`, `Enable`                 | count and disable in one statement; a step is accepted once; one winner promotes                                                      |
+| recovery `Replace`, `Spend`                                  | exactly one current sheet; a code is spent once                                                                                       |
+| `RecordAssertion`                                            | compare-and-set on the counter; `UVInitialized` only rises; a clone mark is never cleared by it                                       |
+| credential `Insert`, handle `Ensure`                         | a credential id is held once; a handle is never moved                                                                                 |
+
+#### Persisted formats and the migrator
+
+Every table carries the fixed prefix `goauth_`; there is no users table and no foreign key to one. One
+schema text serves both dialects (`BYTEA`/`BLOB`, `BIGINT`/`INTEGER`, `COLLATE "C"` on text keys for
+PostgreSQL, `STRICT` for SQLite). Instants are Unix microseconds and the zero time is `NULL`; method
+and proof lists are JSON; enums are their Go numbers, which never change; digests and sealed values name
+their own version and key. A column that does not decode is a store fault. Moving to another database is
+a row-for-row copy.
+
+The schema is the migrator's own table, `goauth_schema`, and the tables of step one:
+
+PostgreSQL:
+
+```sql
+CREATE TABLE goauth_schema (
+  id            BIGINT NOT NULL PRIMARY KEY CHECK (id = 1),
+  version       BIGINT NOT NULL,
+  readable_from BIGINT NOT NULL
+);
+CREATE TABLE goauth_flows (
+  id         TEXT   NOT NULL PRIMARY KEY COLLATE "C",
+  kind       TEXT   NOT NULL,
+  payload    BYTEA  NOT NULL,
+  expires_at BIGINT NOT NULL,
+  used_at    BIGINT
+);
+CREATE INDEX goauth_flows_expires ON goauth_flows (expires_at);
+CREATE TABLE goauth_subjects (
+  subject   TEXT   NOT NULL PRIMARY KEY COLLATE "C",
+  rev       BIGINT NOT NULL,
+  purged_at BIGINT
+);
+CREATE TABLE goauth_families (
+  family        TEXT   NOT NULL PRIMARY KEY COLLATE "C",
+  subject       TEXT   NOT NULL COLLATE "C",
+  state         BIGINT NOT NULL CHECK (state BETWEEN 1 AND 3),
+  generation    BIGINT NOT NULL,
+  methods       TEXT   NOT NULL,
+  proofs        TEXT   NOT NULL,
+  fingerprint   TEXT   NOT NULL,
+  stand_in      BIGINT NOT NULL CHECK (stand_in IN (0, 1)),  -- session.Record.FederatedStandIn
+  auth_time     BIGINT NOT NULL,
+  created_at    BIGINT NOT NULL,
+  activate_by   BIGINT,
+  last_seen_at  BIGINT NOT NULL,
+  expires_at    BIGINT NOT NULL,
+  revoked_at    BIGINT,
+  attrs         BYTEA,
+  attrs_version BIGINT NOT NULL,
+  attrs_rev     BIGINT NOT NULL
+);
+CREATE INDEX goauth_families_subject ON goauth_families (subject);
+CREATE INDEX goauth_families_expires ON goauth_families (expires_at);
+CREATE TABLE goauth_session_tokens (
+  digest     BYTEA  NOT NULL PRIMARY KEY,
+  family     TEXT   NOT NULL COLLATE "C",
+  generation BIGINT NOT NULL,
+  state      BIGINT NOT NULL CHECK (state BETWEEN 1 AND 3),
+  created_at BIGINT NOT NULL,
+  rotated_at BIGINT,
+  successor  BYTEA
+);
+CREATE INDEX goauth_session_tokens_family ON goauth_session_tokens (family, generation);
+CREATE INDEX goauth_session_tokens_successor ON goauth_session_tokens (rotated_at)
+  WHERE successor IS NOT NULL;
+CREATE TABLE goauth_tokens (
+  digest     BYTEA  NOT NULL PRIMARY KEY,
+  purpose    TEXT   NOT NULL COLLATE "C",
+  subject    TEXT   NOT NULL COLLATE "C",
+  binding    BYTEA,
+  issued_at  BIGINT NOT NULL,
+  expires_at BIGINT NOT NULL,
+  used_at    BIGINT
+);
+CREATE INDEX goauth_tokens_owner ON goauth_tokens (purpose, subject);
+CREATE INDEX goauth_tokens_expires ON goauth_tokens (expires_at);
+CREATE TABLE goauth_attempts (
+  k        TEXT   NOT NULL PRIMARY KEY COLLATE "C",
+  n        BIGINT NOT NULL,
+  reset_at BIGINT NOT NULL
+);
+CREATE INDEX goauth_attempts_reset ON goauth_attempts (reset_at);
+CREATE TABLE goauth_attempt_marks (
+  k         TEXT   NOT NULL PRIMARY KEY COLLATE "C",
+  marked_at BIGINT NOT NULL
+);
+CREATE TABLE goauth_challenges (
+  id              TEXT   NOT NULL PRIMARY KEY COLLATE "C",
+  token           BYTEA  NOT NULL UNIQUE,
+  subject         TEXT   NOT NULL COLLATE "C",
+  class           BIGINT NOT NULL CHECK (class BETWEEN 1 AND 4),
+  action          TEXT   NOT NULL,
+  session         TEXT   NOT NULL COLLATE "C",
+  stage           TEXT   NOT NULL,
+  methods         TEXT   NOT NULL,
+  proofs          TEXT   NOT NULL,
+  since           TEXT   NOT NULL,
+  facts           BYTEA,
+  attempts        BIGINT NOT NULL,
+  created_at      BIGINT NOT NULL,
+  expires_at      BIGINT NOT NULL,
+  hard_expires_at BIGINT NOT NULL
+);
+CREATE UNIQUE INDEX goauth_challenges_open ON goauth_challenges (subject, class, session);
+CREATE INDEX goauth_challenges_expires ON goauth_challenges (hard_expires_at);
+CREATE TABLE goauth_challenge_counters (
+  subject     TEXT   NOT NULL COLLATE "C",
+  class       BIGINT NOT NULL,
+  session     TEXT   NOT NULL COLLATE "C",
+  used        BIGINT NOT NULL,
+  window_ends BIGINT NOT NULL,
+  PRIMARY KEY (subject, class, session)
+);
+CREATE TABLE goauth_totp (
+  subject      TEXT   NOT NULL COLLATE "C",
+  slot         BIGINT NOT NULL CHECK (slot IN (1, 2)),  -- 1 pending, 2 current
+  id           TEXT   NOT NULL,
+  secret       BYTEA  NOT NULL,
+  state        BIGINT NOT NULL CHECK (state BETWEEN 1 AND 3),
+  last_step    BIGINT NOT NULL,
+  failures     BIGINT NOT NULL,
+  created_at   BIGINT NOT NULL,
+  confirmed_at BIGINT,
+  expires_at   BIGINT,
+  PRIMARY KEY (subject, slot)
+);
+CREATE TABLE goauth_recovery_sheets (
+  subject    TEXT   NOT NULL PRIMARY KEY COLLATE "C",
+  id         TEXT   NOT NULL,
+  created_at BIGINT NOT NULL
+);
+CREATE TABLE goauth_recovery_codes (
+  subject TEXT   NOT NULL COLLATE "C",
+  digest  BYTEA  NOT NULL,
+  used_at BIGINT,
+  PRIMARY KEY (subject, digest)
+);
+CREATE TABLE goauth_webauthn_handles (
+  subject TEXT  NOT NULL PRIMARY KEY COLLATE "C",
+  handle  BYTEA NOT NULL UNIQUE CHECK (length(handle) BETWEEN 1 AND 64)
+);
+CREATE TABLE goauth_webauthn_credentials (
+  credential_id      BYTEA  NOT NULL PRIMARY KEY CHECK (length(credential_id) BETWEEN 1 AND 1023),
+  subject            TEXT   NOT NULL COLLATE "C",
+  rp_id              TEXT   NOT NULL,
+  version            BIGINT NOT NULL,
+  public_key         BYTEA  NOT NULL CHECK (length(public_key) > 0),
+  algorithm          BIGINT NOT NULL,
+  aaguid             BYTEA  NOT NULL CHECK (length(aaguid) = 16),
+  transports         TEXT   NOT NULL,
+  sign_count         BIGINT NOT NULL CHECK (sign_count BETWEEN 0 AND 4294967295),
+  backup_eligible    BIGINT NOT NULL CHECK (backup_eligible IN (0, 1)),
+  backup_state       BIGINT NOT NULL CHECK (backup_state IN (0, 1)),
+  uv_initialized     BIGINT NOT NULL CHECK (uv_initialized IN (0, 1)),
+  confirmation       BIGINT NOT NULL CHECK (confirmation IN (1, 2)),  -- webauthn.Confirmation
+  discoverable       BIGINT CHECK (discoverable IN (0, 1)),
+  created_at         BIGINT NOT NULL,
+  last_used_at       BIGINT,
+  clone_suspected_at BIGINT
+);
+CREATE INDEX goauth_webauthn_credentials_owner ON goauth_webauthn_credentials (subject, rp_id);
+```
+
+SQLite is the same text with `BYTEA` written `BLOB`, `BIGINT` written `INTEGER`, every `COLLATE "C"`
+removed (the default collation compares bytes) and `STRICT` added to every table.
+
+Placeholders are `$1, $2, ...` on PostgreSQL and `?` on SQLite.
+
+**Value encodings.**
+
+| Go value                                             | Column                                                                         |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------ |
+| instant                                              | Unix microseconds (`t.UnixMicro()`), read back in UTC; the zero time is `NULL` |
+| `[]amr.Method`                                       | JSON array of strings                                                          |
+| `[]amr.Proof`                                        | JSON array of `{"k": <input kind number>, "id": "<unpadded base64url>"}`       |
+| transports                                           | JSON array of strings, `[]` for none                                           |
+| `amr.Fingerprint`                                    | the string                                                                     |
+| `keyring.Digest`, `keyring.Sealed`                   | the bytes; a nil or empty `Sealed` is `NULL`                                   |
+| enum                                                 | its Go number; the numbers of a persisted enum never change                    |
+| `uint64`                                             | `BIGINT`; a value above 2^63-1 is refused                                      |
+| `bool`                                               | 0 or 1                                                                         |
+| `challenge` record and counter `Session`, when empty | the empty string, never `NULL` (it is part of a unique key)                    |
+
+A column that does not decode, or an enum number the release does not know, is a store fault: the call
+fails and matches no sentinel.
+
+`Migrate` applies the missing steps in one transaction, serialised across replicas by an advisory lock
+(PostgreSQL) or an immediate transaction (SQLite). A newer database is accepted only when its recorded
+`readable_from` is not above what this release knows. On PostgreSQL, tables that stand in a later schema
+of `search_path` than the first, where new ones are created, are refused: a second, empty set would hide
+them. The error names the schema that holds the tables and asks for it to stand first in `search_path`.
+`readable_from` is the largest `ReadableFrom` of every step applied and never falls, so a later additive
+step cannot reopen what a narrowing one closed; `1 <= ReadableFrom <= Version`. A step an older release would misread sets it to its own version; it may
+ship in a minor release, and the changelog says so. Added columns are nullable or defaulted. Steps are
+append-only and run inside a transaction. An application with its own migrator copies `Schema`, has no
+recorded version (`SchemaVersion` answers 0), does not call `Migrate` and so decides itself where the
+tables stand, owns the upgrade and rollback rule, and tests its copy against `Schema`.
+
+#### What the application keeps
+
+1. Bind a store to a transaction only for writes that must commit with it.
+2. Run `Sweep` on a schedule with the present instant less the tolerated clock difference; a later instant
+   deletes live records and forgets revoked families.
+3. A deleted account: stop serving it, `session.Manager.Purge`, `DeleteSubject`, then its own rows.
+4. One database is one trust domain: whoever writes these tables can enrol a factor.
+5. No unbound write while the same request holds an open write transaction: it waits for a transaction
+   that waits for it. Every store call has a deadline.
+6. On SQLite: a file, one connection, a busy timeout for the other processes on the file, immediate locks
+   for its own write transactions and `synchronous=FULL`, or a power cut undoes a revocation. SQLite does not
+   serve waiting connections in turn, so with many of them one can wait out any timeout (measured on 3.54.1).
+7. A bound handle serves one goroutine at a time. After an error of a store that is neither a duplicate nor a
+   not-found, no further call is made on it and the transaction is ended.
+
+Audit events: none. Imports: `store`, `keyring`, `amr`, `session`, `token`, `attempt`, `challenge`,
+`totp`, `recovery`; `webauthnstore` adds `webauthn`. No external module.
+
+#### Out, and residuals
+
+Out: MySQL (its time column and upsert differ; added when asked for); any users table; a configurable
+prefix (an identifier from configuration in every statement); sharding and read replicas (every read must
+see every write). Residuals: flows are not indexed by subject, so a flow in flight outlives
+`DeleteSubject` for a few minutes; a challenge `Charge` racing it can leave a counter row, which only
+restricts; transactions writing for several subjects can deadlock, and the request is repeated.
+
+#### How it is proven
+
+Every suite whose store it implements, and `hashtest` for the application's password writes, runs on
+SQLite and PostgreSQL with each racer on its own connection and a forced interleaving for every method of
+several statements, injected by a driver wrapper in the test module, never a hook in the package. Rows
+written and not yet committed are raced by holding a unit just before `COMMIT`: removal against enrolment,
+revoke-all and purge against mint and rotation, `Advance` against `Create`. Broken SQL variants must fail
+their named test: a statement without one of its rules, or split into a select and a write (`Take` as
+select then update), on both databases; a method without its subject lock, `Purge` taking tokens first, a
+cap summed over rows and a sweep without its outer predicate on PostgreSQL, because SQLite serialises
+writers and cannot show them. The migrator is tested with concurrent starts and from every released
+schema; the connection rule with a cancelled context, a busy `COMMIT` and a panic. Fuzz targets cover the
+rule for keys, the instants, the stored list of transports, and that both databases store, refuse and
+return the same.
+
+Built today: the handle, the schema, the migrator, the flow store and `webauthnstore`; the other stores,
+`DeleteSubject` and `Sweep` follow.
 
 ### 6.20 `redisstore`: flow, session and attempt stores on Redis
 
@@ -4189,16 +4563,16 @@ any attestation shape, settable flags and counters, and hooks that forge a wrong
 origin, RP ID hash, challenge or type) gives every check in §6.16 a test that
 produces the attack, not a mock that pretends to. A real browser drives the
 example in CI, because only a browser shows that what `toJSON()` sends is what
-the library accepts, and the suites run against a reference SQLite store
-(`examples/sqlitestore`).
+the library accepts, and the suites run against `sqlstore` on SQLite and PostgreSQL
+(`internal/sqltest`).
 
 Built today: `flowtest`, `webauthntest`, `tokentest`, `sessiontest`, `attempttest`, `hashtest`,
 `totptest`, `recoverytest` and `challengetest`; every other suite arrives with its package.
 
 ### 6.22 Examples
 
-`examples/passkeys` is a runnable demonstration of the passkey ceremonies in a real browser, and
-`examples/sqlitestore` a reference SQLite implementation of the stores. Neither is production code.
+`examples/passkeys` is a runnable demonstration of the passkey ceremonies in a real browser. It is not
+production code.
 `examples/complete`, the runnable application of §2, is designed and not yet built.
 
 ---

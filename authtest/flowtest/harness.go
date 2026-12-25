@@ -21,7 +21,7 @@ type Harness struct {
 	// connections by default, so each caller may open a fresh one, which takes
 	// longer than a Take: the callers then run one after another, and a Take that
 	// reads, then writes, can pass. Give each store a pool that already holds 32
-	// open connections, as newDB in examples/sqlitestore does.
+	// open connections, as openAll in internal/sqltest does.
 	New func(t *testing.T) store.FlowStore
 
 	// Seam returns a store like New's on which every call of a method that

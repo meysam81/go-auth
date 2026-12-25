@@ -1,0 +1,210 @@
+package sqlkit_test
+
+import (
+	"database/sql"
+	"errors"
+	"math"
+	"math/rand/v2"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/meysam81/go-auth/v2/sqlstore/internal/sqlkit"
+)
+
+func TestQuery_NumbersEveryMark(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ marks, numbered string }{
+		{"SELECT 1", "SELECT 1"},
+		{"?", "$1"},
+		{"a = ? AND b = ? OR c > ?", "a = $1 AND b = $2 OR c > $3"},
+		{"(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", "($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"},
+		{"f(??)", "f($1$2)"},
+	} {
+		q := sqlkit.Q(tc.marks)
+		if got := q.Text(false); got != tc.marks {
+			t.Errorf("Text(false) = %q, want the input %q", got, tc.marks)
+		}
+		if got := q.Text(true); got != tc.numbered {
+			t.Errorf("Text(true) of %q = %q, want %q", tc.marks, got, tc.numbered)
+		}
+	}
+}
+
+func TestQ_RefusesATextItCannotNumber(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{"SELECT '?'", `SELECT "?"`, "SELECT 1 -- ?", "SELECT /* ? */ 1"} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("Q(%q) returned, want a panic", text)
+				}
+			}()
+			sqlkit.Q(text)
+		}()
+	}
+}
+
+var zeroTime time.Time
+
+// A zero now passes every comparison with an expiry, and so does one whose
+// microseconds wrapped around into the far past (CWE-613, CWE-190).
+func TestInstant_Table(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 1, 2, 3, 4, 5, 123_456_000, time.UTC)
+	last := time.Unix(math.MaxInt64/1_000_000, math.MaxInt64%1_000_000*1000)
+	first := time.UnixMicro(math.MinInt64)
+	for _, tc := range []struct {
+		name string
+		in   time.Time
+		want int64
+		ok   bool
+	}{
+		{"zero", zeroTime, 0, false},
+		{"zero in another zone", zeroTime.In(time.FixedZone("", 3600)), 0, false},
+		{"1 ns after zero", zeroTime.Add(1), 0, false},
+		{"999 ns after zero", zeroTime.Add(999), 0, false},
+		{"1 µs after zero", zeroTime.Add(time.Microsecond), -62135596800000000 + 1, true},
+		{"1 ns before zero", zeroTime.Add(-1), -62135596800000000 - 1, true},
+		{"the epoch", time.Unix(0, 0), 0, true},
+		{"a whole microsecond", base, 1767323045123456, true},
+		{"a remainder of 999 ns", base.Add(999), 1767323045123456, true},
+		{"1 ns before", base.Add(-1), 1767323045123455, true},
+		{"a remainder before 1970", time.Unix(-2, 999), -2_000_000, true},
+		{"1 ns before 1970", time.Unix(0, -1), -1, true},
+		{"another zone", base.In(time.FixedZone("", -12*3600)), 1767323045123456, true},
+		{"the last that fits", last, math.MaxInt64, true},
+		{"with its remainder", last.Add(999), math.MaxInt64, true},
+		{"the first after it", last.Add(time.Microsecond), 0, false},
+		{"the first that fits", first, math.MinInt64, true},
+		{"the last before it", first.Add(-1), 0, false},
+		{"the end of time", time.Unix(math.MaxInt64, 0), 0, false},
+	} {
+		got, err := sqlkit.Instant(tc.in)
+		if got != tc.want || (err == nil) != tc.ok {
+			t.Errorf("%s: Instant = (%d, %v), want (%d, accepted %v)", tc.name, got, err, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestInstant_NeverLater(t *testing.T) {
+	t.Parallel()
+	random := func() time.Time {
+		return time.Unix(rand.Int64N(8_000_000_000)-4_000_000_000, rand.Int64N(1_000_000_000))
+	}
+	for range 10_000 {
+		a, b := random(), random()
+		va, errA := sqlkit.Instant(a)
+		vb, errB := sqlkit.Instant(b)
+		if errA != nil || errB != nil {
+			t.Fatalf("Instant: %v, %v", errA, errB)
+		}
+		if back := sqlkit.Time(va); back.After(a) || a.Sub(back) >= time.Microsecond || back.Location() != time.UTC {
+			t.Fatalf("%v came back as %v, want less than 1 µs earlier, never later, in UTC", a, back)
+		}
+		if a.Before(b) && va > vb || b.Before(a) && vb > va {
+			t.Fatalf("%v and %v changed their order: %d, %d", a, b, va, vb)
+		}
+	}
+}
+
+func TestOptionalInstant_ZeroIsNull(t *testing.T) {
+	t.Parallel()
+	for _, zero := range []time.Time{{}, zeroTime.Add(999)} {
+		if v, err := sqlkit.OptionalInstant(zero); err != nil || v.Valid || v.Int64 != 0 {
+			t.Errorf("OptionalInstant(%v) = (%v, %v), want NULL", zero, v, err)
+		}
+	}
+	if got := sqlkit.OptionalTime(sql.NullInt64{Int64: 7}); !got.IsZero() {
+		t.Errorf("OptionalTime(NULL) = %v, want the zero time", got)
+	}
+	at := time.Date(2026, 1, 2, 3, 4, 5, 6000, time.FixedZone("", 3600))
+	v, err := sqlkit.OptionalInstant(at)
+	if err != nil || !v.Valid {
+		t.Fatalf("OptionalInstant = (%v, %v), want a value", v, err)
+	}
+	if got := sqlkit.OptionalTime(v); !got.Equal(at) || got.Location() != time.UTC {
+		t.Errorf("%v came back as %v, want the same instant in UTC", at, got)
+	}
+	if v, err := sqlkit.OptionalInstant(time.Unix(math.MaxInt64, 0)); err == nil || v.Valid {
+		t.Errorf("OptionalInstant of an instant that does not fit = (%v, %v), want an error and NULL", v, err)
+	}
+}
+
+func TestCheckSubject_Table(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		in   string
+		want string // "" when accepted
+	}{
+		"1 byte":                        {"a", ""},
+		"255 bytes":                     {strings.Repeat("a", 255), ""},
+		"127 characters of two bytes":   {strings.Repeat("é", 127), ""},
+		"empty":                         {"", "empty subject"},
+		"256 bytes":                     {strings.Repeat("a", 256), "longer than 255 bytes"},
+		"128 characters of two bytes":   {strings.Repeat("é", 128), "longer than 255 bytes"},
+		"not UTF-8":                     {"marker\xff", "not valid UTF-8"},
+		"a NUL first":                   {"\x00marker", "NUL byte"},
+		"a NUL in the middle":           {"mar\x00ker", "NUL byte"},
+		"a NUL last":                    {"marker\x00", "NUL byte"},
+		"a character cut in the middle": {"marker\xc3", "not valid UTF-8"},
+	} {
+		err := sqlkit.CheckSubject(tc.in)
+		if tc.want == "" {
+			if err != nil {
+				t.Errorf("%s: %v, want it accepted", name, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "mar") {
+			t.Errorf("%s: %v, want %q without the subject", name, err, tc.want)
+		}
+	}
+}
+
+// Read as true, a flag nobody wrote would count towards a second factor.
+func TestReadBool_Table(t *testing.T) {
+	t.Parallel()
+	for _, b := range []bool{false, true} {
+		if got, err := sqlkit.ReadBool(sqlkit.Bool(b)); err != nil || got != b {
+			t.Errorf("ReadBool(Bool(%v)) = (%v, %v)", b, got, err)
+		}
+	}
+	if sqlkit.Bool(false) != 0 || sqlkit.Bool(true) != 1 {
+		t.Errorf("Bool = %d, %d, want 0, 1", sqlkit.Bool(false), sqlkit.Bool(true))
+	}
+	for _, v := range []int64{-1, 2, math.MinInt64, math.MaxInt64} {
+		if got, err := sqlkit.ReadBool(v); err == nil || got {
+			t.Errorf("ReadBool(%d) = (%v, %v), want false and an error", v, got, err)
+		}
+	}
+}
+
+type affected struct {
+	n   int64
+	err error
+}
+
+func (a affected) LastInsertId() (int64, error) { return 0, errors.New("not supported") }
+func (a affected) RowsAffected() (int64, error) { return a.n, a.err }
+
+func TestOneRow_Table(t *testing.T) {
+	t.Parallel()
+	broken := errors.New("broken")
+	for _, tc := range []struct {
+		in   affected
+		want bool
+		ok   bool
+	}{
+		{affected{n: 0}, false, true},
+		{affected{n: 1}, true, true},
+		{affected{n: 2}, false, false},
+		{affected{n: -1}, false, false},
+		{affected{n: 1, err: broken}, false, false},
+	} {
+		got, err := sqlkit.OneRow(tc.in)
+		if got != tc.want || (err == nil) != tc.ok || errors.Is(err, broken) != (tc.in.err != nil) {
+			t.Errorf("OneRow(%+v) = (%v, %v), want (%v, ok %v)", tc.in, got, err, tc.want, tc.ok)
+		}
+	}
+}
