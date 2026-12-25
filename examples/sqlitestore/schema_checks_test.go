@@ -26,3 +26,24 @@ func TestSchema_FlowsRefusesBadIDAndEmptyKind(t *testing.T) {
 		t.Errorf("a 255-byte id: %v", err)
 	}
 }
+
+// The attack: an application's own INSERT leaves the confirmation out, or a
+// migration adds the column with a zero default. Such a row would be read as a
+// state no ceremony knows; the schema refuses it (CWE-862).
+func TestSchema_CredentialsRefuseUnsetConfirmation(t *testing.T) {
+	t.Parallel()
+	db := newDB(t)
+	const insert = `INSERT INTO webauthn_credentials (
+		credential_id, subject, rp_id, version, public_key, algorithm, aaguid, transports,
+		sign_count, backup_eligible, backup_state, uv_initialized, confirmation, created_at
+	) VALUES (?, 's', 'example.test', 2, x'01', -7, zeroblob(16), '[]', 0, 0, 0, 0, ?, 1)`
+	for id, tc := range []struct {
+		confirmation any
+		ok           bool
+	}{{nil, false}, {0, false}, {1, true}, {2, true}, {3, false}} {
+		_, err := db.ExecContext(t.Context(), insert, []byte{1, byte(id)}, tc.confirmation)
+		if (err == nil) != tc.ok {
+			t.Errorf("confirmation %v: err = %v, want accepted %v", tc.confirmation, err, tc.ok)
+		}
+	}
+}

@@ -277,6 +277,32 @@ func recordReadThenWrite(s *brokenStore, u webauthn.AssertionUpdate) (bool, erro
 	return found, err
 }
 
+// recordThen returns a RecordAssertion that edits, in the same access, what it has
+// updated; held is the credential before.
+func recordThen(edit func(c *webauthn.Credential, held webauthn.Credential, u webauthn.AssertionUpdate)) func(*brokenStore, webauthn.AssertionUpdate) (bool, error) {
+	return func(s *brokenStore, u webauthn.AssertionUpdate) (bool, error) {
+		if u.At.IsZero() {
+			return false, errZero
+		}
+		n, _ := s.change(func(c *webauthn.Credential) bool { return current(c, u) }, func(c *webauthn.Credential) {
+			held := cloneCredential(*c)
+			setTo(u)(c)
+			edit(c, held, u)
+		})
+		return n > 0, nil
+	}
+}
+
+// recordStaleUV applies u to a row that still has the counter, and writes the
+// UVInitialized it worked out from held, which was read before.
+func recordStaleUV(s *brokenStore, held webauthn.Credential, u webauthn.AssertionUpdate) bool {
+	n, _ := s.change(func(c *webauthn.Credential) bool { return current(c, u) }, func(c *webauthn.Credential) {
+		setTo(u)(c)
+		c.UVInitialized = held.UVInitialized || u.UVInitialized
+	})
+	return n > 0
+}
+
 // markWhere returns a MarkCloneSuspected that marks what m matches.
 func markWhere(m func(subject string, id []byte) match) func(*brokenStore, string, []byte, time.Time) error {
 	return func(s *brokenStore, subject string, id []byte, at time.Time) error {
@@ -537,6 +563,64 @@ func brokenStores() []broken {
 			return recordWhere(current)(s, u)
 		}},
 
+		{name: "RecordAssertionWritesCurrentVersion", fails: "RecordAssertion_WritesTheGivenVersion", record: recordThen(func(c *webauthn.Credential, _ webauthn.Credential, _ webauthn.AssertionUpdate) {
+			c.Version = webauthn.CurrentVersion
+		})},
+
+		// RecordAssertion raises UVInitialized, and says nothing of Confirmation.
+		{name: "RecordAssertionAssignsUVInitialized", fails: "RecordAssertion_RaisesUVInitialized", record: recordThen(func(c *webauthn.Credential, _ webauthn.Credential, u webauthn.AssertionUpdate) {
+			c.UVInitialized = u.UVInitialized
+		})},
+		{name: "RecordAssertionDropsUVInitialized", fails: "RecordAssertion_RaisesUVInitialized", record: recordThen(func(c *webauthn.Credential, held webauthn.Credential, _ webauthn.AssertionUpdate) {
+			c.UVInitialized = held.UVInitialized
+		})},
+		{name: "RecordAssertionUVReadThenWrite", fails: "InterleavedRecordAssertion/KeepsUVInitialized", seam: "RecordAssertion", record: func(s *brokenStore, u webauthn.AssertionUpdate) (bool, error) {
+			held, found, err := readFirst(s, u)
+			if !found {
+				return false, err
+			}
+			return recordStaleUV(s, held, u), nil
+		}},
+		{name: "RecordAssertionUVRacesUndeclared", fails: "ConcurrentRecordAssertion_KeepsUVInitialized", record: func(s *brokenStore, u webauthn.AssertionUpdate) (bool, error) {
+			held := s.where(func(c *webauthn.Credential) bool { return current(c, u) })
+			switch {
+			case u.At.IsZero():
+				return false, errZero
+			case len(held) == 0:
+				return false, nil
+			case u.PrevSignCount != 0: // one of two assertions is refused anyway
+				return recordStaleUV(s, held[0], u), nil
+			}
+			o := s.inOrder.of(u.CredentialID)
+			if u.UVInitialized {
+				waitFor(o.read)
+				defer o.storedOnce.Do(func() { close(o.stored) })
+			} else {
+				o.readOnce.Do(func() { close(o.read) })
+				waitFor(o.stored)
+			}
+			return recordStaleUV(s, held[0], u), nil
+		}},
+		{name: "RecordAssertionWritesConfirmation", fails: "RecordAssertion_KeepsConfirmation", record: recordThen(func(c *webauthn.Credential, _ webauthn.Credential, _ webauthn.AssertionUpdate) {
+			c.Confirmation = webauthn.Confirmed
+		})},
+		{name: "ListAnswersConfirmed", fails: "CredentialRoundTrips_Unconfirmed", list: func(s *brokenStore, subject, rp string) []webauthn.Credential {
+			got := s.where(func(c *webauthn.Credential) bool { return c.Subject == subject && c.RPID == rp })
+			for i := range got {
+				got[i].Confirmation = webauthn.Confirmed
+			}
+			return got
+		}},
+		{name: "InsertRefusesUnconfirmed", fails: "CredentialRoundTrips_Unconfirmed", insert: func(s *brokenStore, c webauthn.Credential) error {
+			if c.Confirmation == webauthn.Unconfirmed {
+				return errors.New("confirmation is a boolean")
+			}
+			return s.add(c, sameID(c))
+		}},
+		{name: "InsertDropsConfirmation", fails: "CredentialRoundTripsEveryField", insert: insertAs(func(c *webauthn.Credential) {
+			c.Confirmation = webauthn.ConfirmationUnset
+		})},
+
 		// MarkCloneSuspected marks one credential, and nothing else of it.
 		{name: "MarkWritesStaleRecord", fails: "InterleavedMarkCloneSuspected/KeepsAssertion", seam: "MarkCloneSuspected", mark: markStale(func(s *brokenStore, _ []byte) { s.between() })},
 		{
@@ -713,7 +797,8 @@ func TestMutants_WithoutAFaultPass(t *testing.T) {
 			// subject holds.
 			name: "Strict",
 			insert: func(s *brokenStore, c webauthn.Credential) error {
-				if len(c.ID) > 1023 || len(c.PublicKey) == 0 || c.RPID == "" || c.CreatedAt.IsZero() || c.Version > webauthn.CurrentVersion {
+				if len(c.ID) > 1023 || len(c.PublicKey) == 0 || c.RPID == "" || c.CreatedAt.IsZero() ||
+					c.Version > webauthn.CurrentVersion || c.Confirmation == webauthn.ConfirmationUnset {
 					return errors.New("a CHECK")
 				}
 				return s.add(c, sameID(c))

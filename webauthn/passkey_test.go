@@ -275,6 +275,7 @@ func TestPasskey_SyncedPasskey(t *testing.T) {
 	now := h.clock.Now()
 	want := webauthn.Verified{
 		Subject: alice.ID, CredentialID: a.CredentialID(), UserVerified: true,
+		Proof:          webauthn.ProofOf(h.only(t, alice)),
 		BackupEligible: true, BackupState: true, AAGUID: aaguid,
 		Methods: []amr.Method{amr.SWK, amr.MFA}, At: now,
 	}
@@ -389,7 +390,7 @@ func TestBeginPasskey_RefusesEmptyPurpose(t *testing.T) {
 	}
 }
 
-// Check 3: a passkey sign-in without user verification is refused, never
+// A passkey sign-in without user verification is refused, never
 // downgraded to a single factor.
 func TestPasskey_WithoutUserVerification(t *testing.T) {
 	t.Parallel()
@@ -470,7 +471,7 @@ func TestPasskey_TopOrigin(t *testing.T) {
 	h.requireSignInRefused(t, err, webauthn.ErrInvalidCredentials, alice)
 }
 
-// Check 2: topOrigin present without crossOrigin.
+// TopOrigin present without crossOrigin.
 func TestPasskey_TopOriginOnly(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
@@ -498,7 +499,7 @@ func TestPasskey_CorruptSignature(t *testing.T) {
 	h.requireSignInRefused(t, err, webauthn.ErrInvalidCredentials, alice)
 }
 
-// Check 8: only canonical DER is an ES256 signature. Both encodings below
+// Only canonical DER is an ES256 signature. Both encodings below
 // carry a signature that verifies; only the encoding is wrong.
 func TestPasskey_NonDERSignature(t *testing.T) {
 	t.Parallel()
@@ -527,7 +528,7 @@ func TestPasskey_NonDERSignature(t *testing.T) {
 	}
 }
 
-// Check 7: BE is fixed when the credential is created. A credential stored
+// BE is fixed when the credential is created. A credential stored
 // as device-bound that asserts backup eligibility is refused, and the stored
 // value is not rewritten.
 func TestPasskey_BackupEligibilityChanged(t *testing.T) {
@@ -542,7 +543,7 @@ func TestPasskey_BackupEligibilityChanged(t *testing.T) {
 	}
 }
 
-// Check 7: BE=0 with BS=1 is refused for every credential version, a
+// BE=0 with BS=1 is refused for every credential version, a
 // Version 1 credential adopting its flags included.
 func TestPasskey_BackupStateWithoutEligibility(t *testing.T) {
 	t.Parallel()
@@ -609,7 +610,7 @@ func TestPasskey_Version1Credential_AdoptsFlags(t *testing.T) {
 	}
 }
 
-// Check 9: a write the store did not apply is never a pass, and a credential
+// A write the store did not apply is never a pass, and a credential
 // gone from the store never surfaces store.ErrNotFound.
 func TestPasskey_RecordAssertionNotApplied(t *testing.T) {
 	t.Parallel()
@@ -750,7 +751,7 @@ func TestPasskey_OversizedResponse(t *testing.T) {
 	}
 }
 
-// Check 5: a user handle no subject holds.
+// A user handle no subject holds.
 func TestPasskey_UnknownHandle(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
@@ -799,7 +800,7 @@ func (u untouchable) Subject(context.Context, []byte) (string, error) {
 	return "", store.ErrNotFound
 }
 
-// Check 5 runs only for a response that passes the checks binding it to this
+// The lookup runs only for a response that passes the checks binding it to this
 // flow, origin and RP ID: one that fails them is ErrInvalidCredentials, even
 // with a user handle no subject holds, and reads neither store.
 func TestPasskey_UnkeyedChecksPrecedeLookup(t *testing.T) {
@@ -832,7 +833,7 @@ func TestPasskey_UnkeyedChecksPrecedeLookup(t *testing.T) {
 	}
 }
 
-// Check 5: the application deleted the credential; its holder still offers
+// The application deleted the credential; its holder still offers
 // it, and learns only that this relying party forgot it.
 func TestPasskey_DeletedCredential(t *testing.T) {
 	t.Parallel()
@@ -844,7 +845,7 @@ func TestPasskey_DeletedCredential(t *testing.T) {
 	requireOnly(t, err, webauthn.ErrUnknownCredential)
 }
 
-// Check 5 is the only binding between a user handle and a credential: the
+// The lookup is the only binding between a user handle and a credential: the
 // handle resolves to one subject and the credential belongs to another.
 func TestPasskey_CredentialNotHeldByHandleOwner(t *testing.T) {
 	t.Parallel()
@@ -897,13 +898,13 @@ func TestPasskey_CredentialNotHeldByHandleOwner(t *testing.T) {
 	})
 }
 
-// Check 5: the credential is the handle owner's, but registered under
+// The credential is the handle owner's, but registered under
 // another RP ID that shares the stores and the origin.
 func TestPasskey_CredentialOfOtherRPID(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
 	other, err := webauthn.New(webauthn.Config{
-		RPID: "app.example.test", RPName: "Other", Origins: []string{origin}, Now: h.clock.Now,
+		RPID: "app.example.test", RPName: "Other", Origins: []string{origin}, Audit: h.log, Now: h.clock.Now,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -925,7 +926,7 @@ func TestPasskey_CredentialOfOtherRPID(t *testing.T) {
 	}
 }
 
-// Check 8 on a device-bound credential whose counter went backwards.
+// The counter rule on a device-bound credential whose counter went backwards.
 func TestPasskey_CounterRegression_DeviceBound(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
@@ -943,7 +944,7 @@ func TestPasskey_CounterRegression_DeviceBound(t *testing.T) {
 	}
 }
 
-// Check 8 after the mark: a clone-suspected credential stays refused, even
+// After the mark: a clone-suspected credential stays refused, even
 // with a counter that advances past the stored one, so neither the clone nor
 // the real authenticator signs in until the application clears the mark. The
 // refusal records no use and does not mark again.
@@ -1015,7 +1016,7 @@ func TestPasskey_CloneSuspectedCredential_ForgedSignature(t *testing.T) {
 	}
 }
 
-// Check 8 runs only after a verified signature: a forged assertion carrying a
+// The counter is judged only after a verified signature: a forged assertion carrying a
 // lower counter must not mark the credential, or anyone could lock out its
 // holder.
 func TestPasskey_ForgedCounterRegression_DoesNotMark(t *testing.T) {
@@ -1031,7 +1032,7 @@ func TestPasskey_ForgedCounterRegression_DoesNotMark(t *testing.T) {
 	}
 }
 
-// Check 8 at its boundaries: both zero is a synced passkey; otherwise the
+// The counter rule at its boundaries: both zero is a synced passkey; otherwise the
 // counter must advance past a non-zero stored one.
 func TestPasskey_CounterBoundaries(t *testing.T) {
 	t.Parallel()

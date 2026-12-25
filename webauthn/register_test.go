@@ -144,6 +144,7 @@ func (s ensureOverride) Ensure(context.Context, string, []byte) ([]byte, error) 
 type harness struct {
 	rp    *webauthn.RP
 	clock *clock
+	log   *events
 	flows *flowRecorder
 	creds *webauthntest.MemoryStore
 }
@@ -152,8 +153,8 @@ type harness struct {
 // edit, when non-nil, changes the configuration first.
 func newHarness(t *testing.T, edit func(*webauthn.Config)) *harness {
 	t.Helper()
-	clk := newClock()
-	cfg := webauthn.Config{RPID: rpID, RPName: "Example", Origins: []string{origin}, Now: clk.Now}
+	clk, log := newClock(), &events{}
+	cfg := webauthn.Config{RPID: rpID, RPName: "Example", Origins: []string{origin}, Audit: log, Now: clk.Now}
 	if edit != nil {
 		edit(&cfg)
 	}
@@ -164,6 +165,7 @@ func newHarness(t *testing.T, edit func(*webauthn.Config)) *harness {
 	return &harness{
 		rp:    rp,
 		clock: clk,
+		log:   log,
 		flows: &flowRecorder{FlowStore: flowtest.NewMemoryStore()},
 		creds: webauthntest.NewMemoryStore(),
 	}
@@ -505,6 +507,9 @@ func TestRegister_Conditional(t *testing.T) {
 	if c.UVInitialized {
 		t.Fatal("UVInitialized = true for a response without UV")
 	}
+	if c.Confirmation != webauthn.Unconfirmed {
+		t.Fatalf("Confirmation = %d, want Unconfirmed", c.Confirmation)
+	}
 }
 
 func TestRegister_WrongOrigin(t *testing.T) {
@@ -620,7 +625,7 @@ func TestRegister_FlowOfAnotherRP(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
 	other, err := webauthn.New(webauthn.Config{
-		RPID: "app.example.test", RPName: "Other", Origins: []string{origin}, Now: h.clock.Now,
+		RPID: "app.example.test", RPName: "Other", Origins: []string{origin}, Audit: h.log, Now: h.clock.Now,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -817,7 +822,7 @@ func TestBeginRegistration_StoreFault(t *testing.T) {
 	t.Parallel()
 	valid := webauthn.Credential{
 		Version: webauthn.CurrentVersion, ID: []byte{1, 2, 3}, Subject: alice.ID, RPID: rpID,
-		PublicKey: []byte{4, 5, 6}, Algorithm: -7, CreatedAt: time.Unix(1_700_000_000, 0),
+		PublicKey: []byte{4, 5, 6}, Algorithm: -7, CreatedAt: time.Unix(1_700_000_000, 0), Confirmation: webauthn.Confirmed,
 	}
 	tests := []struct {
 		name  string

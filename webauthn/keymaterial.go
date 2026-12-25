@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/meysam81/go-auth/v2/audit"
 )
 
 // refuseKeyMaterial refuses a response whose clientExtensionResults carries
@@ -33,11 +35,11 @@ func refuseKeyMaterial(response []byte) error {
 	found, err := carriesKeyMaterial(response)
 	switch {
 	case errors.Is(err, errRepeatedOutputs):
-		return fail(ErrInvalidCredentials, "response repeats clientExtensionResults", nil)
+		return fail(ErrInvalidCredentials, audit.ReasonInput, "response repeats clientExtensionResults", nil)
 	case err != nil:
-		return fail(ErrInvalidCredentials, "unreadable response", err)
+		return fail(ErrInvalidCredentials, audit.ReasonMalformed, "unreadable response", err)
 	case found:
-		return fail(ErrInvalidCredentials, "response carries key material (prf or hmac-secret output)", nil)
+		return fail(ErrInvalidCredentials, audit.ReasonInput, "response carries key material (prf or hmac-secret output)", nil)
 	}
 	return nil
 }

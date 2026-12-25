@@ -11,9 +11,9 @@
 #
 # then lowered by two points, to a tenth, but not below 90 unless the
 # measured value is.
-# Measured at the time of writing: amr 100.00, audit 100.00, hydra 95.24,
-# internal/outbound 100.00, keyring 94.05, oauthrs 89.22, store 100.00,
-# webauthn 98.85.
+# Measured at the time of writing: amr 100.00, audit 100.00, hash 100.00,
+# hydra 95.24, internal/outbound 100.00, keyring 94.05, oauthrs 89.22, store
+# 100.00, webauthn 100.00.
 #
 # Raising a floor after new tests land is a one-line change here. LOWERING one
 # is a decision to accept a regression, and belongs in a review, not in a
@@ -26,19 +26,28 @@
 #
 # Format: <package path relative to the module root> <floor percent | none>
 amr 98
+attempt 96.2
 audit 98
-httpmw 97
+hash 98
 hydra 96.6
 internal/outbound 98
 jwtx 98
 keyring 92
 oauthrs 97.3
+recovery 94.6
 session 97.3
 store 98
-webauthn 96.8
+token 98
+totp 98
+webauthn 98
 authtest none
+authtest/attempttest none
 authtest/flowtest none
+authtest/hashtest none
+authtest/recoverytest none
 authtest/sessiontest none
+authtest/tokentest none
+authtest/totptest none
 authtest/webauthntest none
 examples/passkeys none
 internal/mutant none

@@ -74,6 +74,20 @@ jobs:
         run: go mod download
       - name: Run tests
         run: go test -v -race -shuffle=on -coverprofile=coverage.txt -covermode=atomic ./...
+      # The race detector distorts time, so the tests that compare durations
+      # (CWE-208) skip under it and run here. -run that matches nothing exits 0,
+      # hence the check that both ran.
+      - name: Password checks take the same time for every account
+        run: |
+          set -euo pipefail
+          tests=(TestAccountKindIsNotVisibleInTime TestEqualiseTakesTheTimeOfACompare)
+          go test -count=1 -timeout=10m -v -run "^($(IFS='|'; echo "${tests[*]}"))$" ./hash | tee /tmp/duration.txt
+          for name in "${tests[@]}"; do
+            if ! grep -q "^--- PASS: $name " /tmp/duration.txt; then
+              echo "::error::$name did not run"
+              exit 1
+            fi
+          done
       # F-23: three packages shipped at 0.0 % coverage. The floors in
       # .coverage-floor are a ratchet -- a package may climb, never slide back.
       # The gate reads the file rather than hardcoding, so raising a floor after
@@ -183,7 +197,7 @@ jobs:
         run: |
           want=$(.github/dependency-footprint.sh)
           if ! diff -u .dependency-footprint <(printf '%s\n' "$want"); then
-            echo "::error::the packages this module compiles in changed; run \`.github/dependency-footprint.sh > .dependency-footprint\` and review the added lines"
+            echo "::error::the packages this module compiles in changed; run \`.github/dependency-footprint.sh -w\` and review the added lines"
             exit 1
           fi
       - name: Run go fmt

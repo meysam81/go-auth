@@ -37,15 +37,16 @@ func NewWebAuthnStore(cfg Config) (*WebAuthnStore, error) {
 const insertCredential = `INSERT INTO webauthn_credentials (
 	credential_id, subject, rp_id, version, public_key, algorithm, aaguid,
 	transports, sign_count, backup_eligible, backup_state, uv_initialized,
-	discoverable, created_at, last_used_at, clone_suspected_at
+	confirmation, discoverable, created_at, last_used_at, clone_suspected_at
 ) VALUES (
 	:credential_id, :subject, :rp_id, :version, :public_key, :algorithm, :aaguid,
 	:transports, :sign_count, :backup_eligible, :backup_state, :uv_initialized,
-	:discoverable, :created_at, :last_used_at, :clone_suspected_at
+	:confirmation, :discoverable, :created_at, :last_used_at, :clone_suspected_at
 )`
 
 // Insert stores c. It returns [store.ErrDuplicate] when any subject already
-// holds c.ID. A zero CreatedAt, or an empty ID or public key, is refused.
+// holds c.ID. A zero CreatedAt, an empty ID or public key, or a Confirmation that
+// is neither Confirmed nor Unconfirmed, is refused.
 func (s *WebAuthnStore) Insert(ctx context.Context, c webauthn.Credential) error {
 	transports, err := encodeTransports(c.Transports)
 	if err != nil {
@@ -68,6 +69,7 @@ func (s *WebAuthnStore) Insert(ctx context.Context, c webauthn.Credential) error
 		sql.Named("backup_eligible", c.BackupEligible),
 		sql.Named("backup_state", c.BackupState),
 		sql.Named("uv_initialized", c.UVInitialized),
+		sql.Named("confirmation", int64(c.Confirmation)),
 		sql.Named("discoverable", discoverable),
 		sql.Named("created_at", timeArg(c.CreatedAt)),
 		sql.Named("last_used_at", timeArg(c.LastUsedAt)),
@@ -85,7 +87,7 @@ func (s *WebAuthnStore) Insert(ctx context.Context, c webauthn.Credential) error
 const listCredentials = `SELECT
 	credential_id, subject, rp_id, version, public_key, algorithm, aaguid,
 	transports, sign_count, backup_eligible, backup_state, uv_initialized,
-	discoverable, created_at, last_used_at, clone_suspected_at
+	confirmation, discoverable, created_at, last_used_at, clone_suspected_at
 FROM webauthn_credentials
 WHERE subject = :subject AND rp_id = :rp_id
 ORDER BY created_at, credential_id`
@@ -131,7 +133,7 @@ func scanCredential(rows *sql.Rows) (webauthn.Credential, error) {
 	if err := rows.Scan(
 		&c.ID, &c.Subject, &c.RPID, &c.Version, &c.PublicKey, &c.Algorithm, &aaguid,
 		&transports, &c.SignCount, &c.BackupEligible, &c.BackupState, &c.UVInitialized,
-		&discoverable, &created, &lastUsed, &cloneSuspected,
+		&c.Confirmation, &discoverable, &created, &lastUsed, &cloneSuspected,
 	); err != nil {
 		return webauthn.Credential{}, err
 	}
@@ -171,13 +173,16 @@ func encodeTransports(ts []string) (string, error) {
 // spells out. The sign_count predicate is the compare-and-swap: of concurrent
 // assertions read at one counter, the first UPDATE moves it and the rest
 // match nothing. The credential_id predicate keeps a sibling credential with
-// the same counter (synced passkeys all count zero) out of the write.
+// the same counter (synced passkeys all count zero) out of the write. Two
+// assertions of a synced passkey therefore both apply, so uv_initialized is only
+// ever raised: assigned, the later one would undo the earlier.
 const recordAssertion = `UPDATE webauthn_credentials SET
 	sign_count = :sign_count,
 	backup_eligible = :backup_eligible,
 	backup_state = :backup_state,
 	version = :version,
-	last_used_at = :last_used_at
+	last_used_at = :last_used_at,
+	uv_initialized = CASE WHEN :uv_initialized = 1 THEN 1 ELSE uv_initialized END
 WHERE subject = :subject AND credential_id = :credential_id AND sign_count = :prev_sign_count`
 
 // RecordAssertion applies u only while the stored counter still equals
@@ -194,6 +199,7 @@ func (s *WebAuthnStore) RecordAssertion(ctx context.Context, u webauthn.Assertio
 		sql.Named("backup_state", u.BackupState),
 		sql.Named("version", int64(u.Version)),
 		sql.Named("last_used_at", timeArg(u.At)),
+		sql.Named("uv_initialized", u.UVInitialized),
 		sql.Named("subject", u.Subject),
 		sql.Named("credential_id", u.CredentialID),
 		sql.Named("prev_sign_count", int64(u.PrevSignCount)))

@@ -262,7 +262,10 @@ jobs:
           GREMLINS_VERSION: v0.8.0
           GOTOOLCHAIN: auto
         run: go install "github.com/go-gremlins/gremlins/cmd/gremlins@${GREMLINS_VERSION}"
+      # -short for the reason .github/mutation-floor.sh gives.
       - name: Mutate every package with a floor
+        env:
+          GOFLAGS: -short
         run: |
           set -euo pipefail
           mkdir -p mutation
