@@ -129,13 +129,13 @@ what its row lists, beside the standard library.
 | `httpx`                                                                 | designed                | outbound clients                                                                                                                                                      | none                                                                                      | none                                                                      |
 | `hash`                                                                  | designed                | password hashing: argon2id written, bcrypt imported, parameter bounds, a concurrency limiter, equal-cost verification                                                 | none                                                                                      | `golang.org/x/crypto` (`argon2`, `bcrypt`)                                |
 | `token`                                                                 | designed                | one-time secrets: mint, keyed digest, check, single-winner consume, invalidation per subject                                                                          | `keyring`, `audit`, `store`                                                               | none                                                                      |
-| `attempt`                                                               | designed                | attempt budgets: fixed-window counters, keyed budget keys, the password sign-in guard, its step-up marks, client network buckets                                      | `keyring`, `audit`                                                                        | none                                                                      |
+| `attempt`                                                               | built                   | attempt budgets: fixed-window counters, keyed budget keys, the password sign-in guard, its step-up marks, client network buckets                                      | `keyring`, `audit`                                                                        | none                                                                      |
 | `jwtx`                                                                  | built                   | typed JWT issue and verify, one issuer and verifier per token family                                                                                                  | `keyring`, `amr`                                                                          | none                                                                      |
 | `session`                                                               | built                   | server-side session families: keyed token digests, minting against a credential fingerprint, rotation with reuse detection, re-authentication, revocation, attributes | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `totp`                                                                  | designed                | RFC 6238 enrolment and verification, sealed secrets, durable replay guard, failure cap                                                                                | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `recovery`                                                              | designed                | single-use codes, keyed subject-bound digests, atomic spend                                                                                                           | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `challenge`                                                             | designed                | typed second-step and step-up store, opaque hand-off token, per-class budgets, the step-up rule                                                                       | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
-| `webauthn`                                                              | built                   | registration, second-factor and passkey ceremonies                                                                                                                    | `store`, `amr`, `audit`                                                                   | `github.com/go-webauthn/webauthn`                                         |
+| `webauthn`                                                              | built, changes designed | registration, second-factor and passkey ceremonies                                                                                                                    | `store`, `amr`, `audit`                                                                   | `github.com/go-webauthn/webauthn`                                         |
 | `oidcrp`                                                                | designed                | relying party for OpenID Connect and plain OAuth 2.0; presets as data: handshake in, verified facts out                                                               | `keyring`, `audit`, `store`, `httpx`                                                      | `github.com/coreos/go-oidc/v3` (with `go-jose/v4`), `golang.org/x/oauth2` |
 | `httpmw`                                                                | designed                | the session cookie, origin guards, client address, credential extraction, session and access-token middleware                                                         | `keyring`, `audit`, `amr`, `session`, `jwtx`                                              | none                                                                      |
 | `oauthrs`                                                               | built                   | bearer extraction, introspection under required choices, protected-resource metadata, challenges                                                                      | `internal/outbound`                                                                       | none                                                                      |
@@ -1030,7 +1030,243 @@ Designed; not yet built. Its contract is published with the package.
 
 ### 6.7 `attempt`: budgets for failed attempts
 
-Designed; not yet built. Its contract is published with the package.
+`attempt` counts attempts in fixed windows under keys that name nobody, and holds the hit order of
+password sign-in in one type. It never compares a credential, never sends mail and never keeps a
+production count in process memory.
+
+```go
+type Count struct{ N int; ResetAt time.Time } // zero: no window open
+func (c Count) Exceeds(limit int) bool       // above: gates after a Hit
+func (c Count) Reached(limit int) bool       // at or above: gates after a Peek
+
+type Counter interface {
+	// Hit opens a window closing at now+window with count one when none is open at now, else adds
+	// one and keeps the close. One atomic step per key; returns the count including this hit.
+	Hit(ctx context.Context, key string, window time.Duration, now time.Time) (Count, error)
+	Reset(ctx context.Context, key string) error // unknown key is not an error
+}
+type Peeker interface {
+	Peek(ctx context.Context, key string, now time.Time) (Count, error) // zero when none open
+}
+type PeekingCounter interface{ Counter; Peeker }
+type Sweeper interface { // deletes at most limit windows closed at or before before
+	Sweep(ctx context.Context, before time.Time, limit int) (int, error)
+}
+type Marks interface { // durable; no window, sweep or eviction removes a mark
+	Mark(ctx context.Context, key string, now time.Time) error // idempotent
+	Marked(ctx context.Context, keys []string) (bool, error)   // any of keys
+	Unmark(ctx context.Context, keys []string) error
+}
+
+type Limit struct{ Max int; Window time.Duration } // Max 1 to 1,000,000; Window 1s to 31 days
+type Config struct {                               // every field required
+	Ring  *keyring.Ring
+	Audit audit.Logger
+	Name  string // [a-z0-9._-], at most 48, one per budget
+	Limit Limit
+}
+func New(cfg Config) (*Limiter, error)
+func (l *Limiter) Key(parts ...string) (Key, error) // Key is opaque; zero or foreign is refused
+func (l *Limiter) Hit(ctx context.Context, c Counter, k Key, now time.Time) (Count, error)
+func (l *Limiter) Peek(ctx context.Context, p Peeker, k Key, now time.Time) (Count, error)
+func (l *Limiter) Reset(ctx context.Context, c Counter, k Key) error
+var ErrExceeded = errors.New("attempt: budget exceeded")
+
+const NoStop = -1
+type Thresholds struct {
+	Friction int           // at least 1
+	Ceiling  int           // above Friction, at most 100
+	Stop     int           // above Ceiling, at most 1,000,000, or NoStop
+	Window   time.Duration // 1 hour to 90 days
+}
+type PasswordConfig struct { // every field required
+	Ring *keyring.Ring; Audit audit.Logger
+	Name         string     // as Config.Name, at most 40
+	Pair         Limit      // identifier and narrow network
+	Identifier   Thresholds // identifier alone
+	SourceNarrow Limit      // IPv4 address or IPv6 /64, failures only
+	SourceWide   Limit      // IPv6 /48, failures only
+}
+type Networks struct{ Narrow, Wide netip.Prefix } // Wide invalid for IPv4
+func Network(a netip.Addr) Networks              // unmaps and drops the zone
+func (n Networks) Strings() (narrow, wide string) // an invalid prefix is ""
+
+type Decision uint8 // zero refuses: DecisionUnset, Proceed, Friction, Ceiling, Closed, Blocked
+type Gate struct{ Decision Decision; RetryAt time.Time } // RetryAt only when Blocked
+
+func NewPasswordGuard(cfg PasswordConfig) (*PasswordGuard, error)
+func (g *PasswordGuard) Begin(ctx context.Context, c PeekingCounter, m Marks, identifier string, client netip.Addr, now time.Time) (Gate, error)
+func (g *PasswordGuard) ChargeSources(ctx context.Context, c Counter, client netip.Addr, d Decision, matched bool, now time.Time) error
+func (g *PasswordGuard) Succeeded(ctx context.Context, c Counter, identifier string, client netip.Addr) error
+func (g *PasswordGuard) Lift(ctx context.Context, c Counter, m Marks, identifier string, client netip.Addr) error
+```
+
+A nil or zero `Limiter` or guard, a zero or foreign key, an empty identifier, an invalid client (in
+`Begin`, `ChargeSources`, `Succeeded`), a zero gate and `DecisionUnset` all refuse; in `Lift` an
+invalid client resets no pair. The guard takes the address and buckets it itself, so a caller cannot
+leave out the /48 and give an attacker a budget per /64. A `Hit` answered with fewer than one hit or
+a close at or before `now`, a `Peek` with a non-zero count breaking either, and any store error are
+infrastructure failures: password sign-in is then unavailable, never unthrottled. The upper bounds
+keep a typing error from turning a budget off. `ChargeSources` refuses `DecisionUnset`, `Blocked`,
+a match at `Proceed`, `Friction` or `Closed`; it records `PasswordRefused` and never returns
+`ErrExceeded`. `Succeeded` records `PasswordSucceeded` and resets the pair and identifier counts, not
+a mark or a source. `Lift` records `StepUpLifted`, removes the mark and resets the
+identifier and pair counts, each under every ring key and in that order: a failure part way returns
+the error and the call is safe to repeat. `Begin` answers a decision, not an error, and on any error
+the gate is zero.
+
+#### `Begin`
+
+1. Refuse an empty identifier or invalid address; bucket with `Network`.
+2. `Peek` the narrow network, and the wide one for IPv6. Either reached: `Blocked` with the latest
+   close, nothing spent.
+3. `Hit` the pair. Above `Pair.Max`: `Blocked`, and the identifier is not hit, so one source adds at
+   most `Pair.Max` per pair window to an account.
+4. Ask `Marks` whether the identifier is marked, under every ring key.
+5. `Hit` the identifier; `n` is the count.
+6. `Closed` if `Stop` is set and `n > Stop`; else `Ceiling` if marked or `n > Ceiling`; else
+   `Friction` if `n > Friction`; else `Proceed`.
+7. If marked or `n > Ceiling`, `Mark` under the active key (recording `StepUpMarked` when new). A
+   failure is an error: no decision without the mark.
+
+Sources are peeked so a successful sign-in does not charge a shared network; pair and identifier are
+hit so parallel requests cannot pass them. The store holds the same rows for an identifier that names
+an account and one that names nobody, so no answer says which it was; this is why the mark is kept by
+identifier and not as a column on the account.
+
+#### Password sign-in: the order an application keeps
+
+No flow is composed, so these rules are the contract of the primitives involved; each belongs in an
+application test.
+
+1. Normalise the identifier with the account lookup's function, so two spellings share a budget.
+2. Resolve the client address (`httpmw.ClientAddr.Addr`); failure is a server error.
+3. `Begin`, on stores no transaction of the request can roll back. A request limiter in front bounds
+   a burst.
+4. `Blocked`: answer "too many attempts" with `RetryAt`, without looking the account up.
+5. Look the account up. For an account and for none alike, read the session fingerprint, then in one
+   read the password digest, version and invalidation. The fingerprint first, so a change during the
+   sign-in refuses the mint; one read, so an old string is never paired with a new version. An unknown
+   identifier is read under a fixed subject id no account holds, which the credential reader answers
+   with every kind answered and a constant non-zero epoch: a zero epoch is unanswered, so unknown
+   identifiers alone would get a server error (CWE-204). The same store calls on both paths keep
+   timing and faults from saying which accounts exist.
+6. Compare: `Verify` with a digest, `Equalise` with none and at `Closed`. An infrastructure error is a
+   server error. An invalidated password is from here on a mismatch in answer, counts and queue row.
+7. `Proceed` or `Friction`, no match: `ChargeSources(matched=false)`, "wrong identifier or password".
+8. `Proceed` or `Friction`, match: account checks, `Succeeded`, the rehash write (which fails closed),
+   second factor, mint. A refused account gets its refusal with no `Succeeded` and no rewrite. The
+   checks come only after a match, so a refusal tells a stranger nothing.
+9. `Ceiling` or `Closed`: the same work and one answer (status, body, headers, cookies) for every
+   input. `ChargeSources`; set a random value in a `__Host-` cookie; write one queue row with its
+   SHA-256, the subject (the fixed one if none), the fingerprint, the password version, the compare
+   instant and a "send" flag set only for a match. Nothing else is written: a write made only for a
+   right password is visible to a stopwatch.
+10. A worker, off the answer path, drops unflagged rows; for the rest it applies the account checks,
+    spends the step-up mail budget, then issues a `token` of its own purpose (at most 10 minutes,
+    `RevokeOlder`, bound to the row's digest, fingerprint, version and compare instant) and mails it
+    in a link fragment. The budget is spent first, so a refused send voids no earlier token.
+11. Redemption is a `POST` behind the strict origin guard: `Check`; compare the binding's digest with
+    the cookie's SHA-256 in constant time and refuse a mismatch like a bad token without spending it;
+    `Consume`; re-read the password row (the binding's version, not invalidated) and the account
+    checks, else refuse and lift nothing; `Lift` for every identifier; second factor and mint with the
+    binding's fingerprint and version, the compare instant being when the password was proved
+    (`AuthTime` when no later proof is made). The click time would let a delayed link look fresh.
+12. A completed password reset calls `Lift` for every identifier. Passkey sign-in and recovery are
+    never closed by a password budget.
+
+The mailed secret is a 256-bit token and not a short code: a short code needs a guess budget that a
+stranger can spend to lock the owner out. The cookie binds it to the browser that typed the password,
+so a password holder cannot have the owner's click lift the step-up for them. It is never a recovery
+code, factor or session method; NIST SP 800-63B-4 does not accept email as an out-of-band
+authenticator, so it is a brake and nothing more.
+
+#### Other budgets
+
+- A step-up inside a session (before a credential change): a `Limiter` keyed on the subject, hit
+  before the password is compared and before a possession factor is verified where one is asked for.
+  Never `PasswordGuard`, so a stolen session cannot shut the owner's sign-in.
+- Mail: one `Limiter` per kind, keyed on the recipient and hit before sending, and one on the source;
+  over budget sends nothing and answers like a send. The step-up mail has its own budget, spent only
+  after a right password.
+- Requests: a `Limiter` keyed on the network and `httpmw.CleanPath`.
+- Second factors keep their budget in the `challenge` row, since a success there refunds an attempt
+  and a `Counter` has no decrement.
+
+#### Atomic store methods and formats
+
+- `Hit`: one upsert (one script on Redis); N concurrent hits count N.
+- `Reset`, `Unmark`: one statement. `Mark`: idempotent insert.
+- `Peek`, `Marked`: read committed values only.
+- `Sweep`: never deletes an open window; the delete repeats the close condition, or under PostgreSQL
+  read committed a window reopened by a concurrent `Hit` is deleted and a budget refilled. Redis
+  needs no `Sweep`: a TTL collects.
+
+Tables are `goauth_attempts(k, n, reset_at)` and `goauth_attempt_marks(k, marked_at)`, keys compared
+as bytes, at most 256. A replica is not a store of this package. A Redis holding counters must not
+evict under memory pressure; `Marks` on Redis also needs persistence and is not in the Redis module.
+`Hit` and `Mark` are durable before they return and never part of a transaction the attempt can roll
+back.
+
+A key is `v1.` and the unpadded base64url of the `keyring.Digest`, under the budget's purpose, of
+`keyring.Frame(parts...)`. A `Limiter` uses `attempt.limit.<name>`; the guard uses
+`attempt.guard.<name>.pair`, `.ident`, `.narrow`, `.wide`, and a mark is stored under the `.ident`
+key, so a limiter cannot reach the guard's rows. A promoted ring key resets every counter once and
+doubles each budget while it rolls out; a mark is read under every key and rewritten under the active
+one at the next attempt. Rows name no identifier or address while the ring stays secret. An
+application sweeps with `before` at `now` less its clock skew, since `Hit` makes a row per key before
+anything is validated. A mark costs an attacker more than `Ceiling` attempts and stays until `Lift`;
+deleting old marks lifts those step-ups.
+
+#### Invariants
+
+1. A guessable secret is gated by `Hit` before the compare, never `Peek`, which parallel requests all
+   pass.
+2. A window opens at its first hit and never slides, so a refusal's end is known and more hits cannot
+   extend it.
+3. Only a key naming the account that just succeeded is reset; a source never, or an attacker's own
+   account would refill the budget spent on others.
+4. A `Blocked` or `Closed` attempt is never compared with the stored password.
+5. A mark is written before the decision that needs it; only `Lift` removes one. A `Lift` beside a
+   `Begin` can be undone at the cost of one more step-up; removing a ring key orphans its marks.
+6. A counter or mark error refuses the request.
+7. Hits and marks are committed before the compare and never rolled back with the request, which
+   would allow unlimited guessing (CWE-307).
+
+#### Audit, dependencies, residuals
+
+`AttemptsExceeded` is emitted by a `Limiter` on every `ErrExceeded` (budget name only, never the key;
+the sentinel still matches when the event fails) and by the guard on `Blocked` (`pair` or `source`),
+`Ceiling` and `Closed` (`identifier`). `PasswordRefused` (an invalidated password is not matched;
+`Matched` at the ceiling says someone holds the password), `PasswordSucceeded`, `StepUpMarked` and
+`StepUpLifted` as above. Depends on the standard library, `keyring` and `audit`.
+
+Deliberately out: refunds, decrements and sliding windows; an in-memory production counter (a count
+per process multiplies the budget by the instances and forgets it on restart); CAPTCHA, delay and
+notification (the application's answer to `Friction`; one that only asks after comparing has added
+notice, not a gate).
+
+Residuals: a fixed window admits up to twice its limit across a boundary. `Stop` bounds guesses, not
+work: the request limiter and source budgets bound work. An attacker at or under `Ceiling` per window
+is never marked and can continue indefinitely; NIST SP 800-63B-4 3.2.2's 100 consecutive failures
+are not counted across windows. With `Stop` an attacker who keeps the count high denies the owner the
+step-up mail until the window closes; with `NoStop` comparisons are unbounded and safety rests on the
+uniform answer. Source budgets are peeked, so a burst from one source passes until the first failure
+is charged. An attacker sharing the victim's network can exhaust the pair for one window. The step-up
+link works only in the browser that attempted (an owner whose mail opens elsewhere copies the link or
+resets the password); a password holder can void the owner's pending link as
+often as the mail budget allows, and anyone who knows an address can spend its reset budget. An
+account with two identifiers has two budgets and marks. A password-less or unknown identifier reads
+fewer rows. Clock skew between instances shortens windows.
+
+Proof: the `attempttest` suite runs `Counter`, `Peeker`, `Sweeper` and `Marks`, including N
+connections counting exactly 1 to N and durability visible on a second connection. Mutant stores (a
+read-modify-write `Hit` forced by a barrier, a sliding window, early reopen, a spending `Peek`, a
+prefix `Reset`, a `Sweep` of open windows or marks, case-folded keys, first-key-only `Marked`) must
+fail it, and the SQL reference store runs a two-connection sweep test on PostgreSQL. Package tests
+are named for the attack; key framing has a fuzz target. The runnable example carries the sign-in
+order tests (same answer for unknown, invalidated and wrong; equal writes past the ceiling; rolled
+back requests keep hits; refused accounts not rewritten; redemption binding).
 
 ### 6.8 `httpx`: outbound clients
 
@@ -1906,360 +2142,120 @@ Designed; not yet built. Its contract is published with the package.
 
 ### 6.16 `webauthn`: ceremonies
 
-#### Purpose
+A thin, opinionated layer over `github.com/go-webauthn/webauthn`. go-webauthn
+does the parsing and the cryptography; this package decides what is allowed,
+binds every ceremony to its purpose, and owns the checks go-webauthn leaves to
+its caller. The types and store interfaces are in the package's doc comments.
 
-Registration, second-factor and discoverable sign-in ceremonies over `github.com/go-webauthn/webauthn`.
-The package decides what is allowed, binds every ceremony to its purpose, and owns the checks
-go-webauthn leaves to its caller. It never sees a user record, never serves HTTP, never mints a session
-and never treats a registration as a proof of anything about who is signed in.
+**Configuration.** `New` refuses a configuration where an origin's host is
+neither the RP ID nor a subdomain of it, and an origin with a trailing slash, a
+path or an uppercase host (never normalised). Origins are compared exactly and
+are `https`, except `http://localhost` for development; the RP ID is never
+derived from a request header and is fixed for the life of every credential.
+Cross-origin iframes are refused (`topOrigin` present). Algorithms default to
+EdDSA, ES256, RS256 (`-8, -7, -257`); the timeout defaults to five minutes, at
+most fifteen. Attestation conveyance is `none`.
 
-#### Surface
+**Subjects and user handles.** The library never sees a user record: a ceremony
+takes a `Subject` (the application's opaque key, a name a credential manager
+shows, a display name). The user handle (`user.id`) is 64 bytes from
+`crypto/rand`, created once per subject through `HandleStore.Ensure` and never
+changed, and never the subject ID. Reusing it means a second registration on the
+same authenticator replaces that authenticator's discoverable credential instead
+of piling up a duplicate.
 
-```go
-type Config struct {
-	RPID       string           // required; fixed for the life of every credential
-	RPName     string           // required
-	Origins    []string         // required, compared exactly; https, or http://localhost when RPID is localhost
-	Audit      audit.Logger     // required; audit.Discard() records nothing by name
-	Algorithms []int            // nil = -8, -7, -257; otherwise a subset without duplicates
-	Timeout    time.Duration    // 0 = 5 minutes; 30 seconds to 15 minutes
-	Now        func() time.Time // nil = time.Now
-}
+**Credential versions.** `Version` is the credential's schema version, set by the
+library. Version 1 (`ImportedVersion`) marks a credential imported from v1,
+whose backup flags were never recorded: its first assertion records the flags
+instead of comparing them and moves it to the current version. The adoption has
+one race: two concurrent assertions of a synced Version 1 credential (counter
+0), both read before either writes, carrying valid signatures with different BE.
+Both match the conditional update (`sign_count = 0` still holds), so the last
+write's flags stand; an assertion that reads the credential after the first
+write sees the current version and is refused on BE. Two valid signatures with
+different flags need the credential's private key, so this is not an outside
+attack; closing it would add a version condition to `RecordAssertion` and change
+the store contract.
 
-type RP struct{ /* unexported */ }
+**Ceremonies.**
 
-func New(cfg Config) (*RP, error)
+| Functions                                  | When                                                         | Options sent                                                                                                                                                                                                                                        | UV                                                                                |
+| ------------------------------------------ | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `BeginRegistration` / `FinishRegistration` | an authenticated subject adds a credential                   | `excludeCredentials` = the subject's credentials; passkey: `residentKey: required`; security key: `residentKey: discouraged`, `hints: ["security-key"]`, `authenticatorAttachment: "cross-platform"`; optional `mediation: "conditional"` (passkey) | required for a passkey (preferred when conditional), preferred for a security key |
+| `BeginPasskey` / `FinishPasskey`           | sign-in with no identifier                                   | no `allowCredentials`; usable with `mediation: "conditional"` (autofill) or modal                                                                                                                                                                   | required                                                                          |
+| `BeginSecondFactor` / `FinishSecondFactor` | a subject the caller has already authenticated, or a step-up | `allowCredentials` = the subject's credentials                                                                                                                                                                                                      | preferred; the caller may require it                                              |
 
-// The store.Flow kinds. A Finish takes only its own.
-const (
-	KindRegistration = "webauthn.register"
-	KindPasskey      = "webauthn.passkey"
-	KindSecondFactor = "webauthn.second_factor"
-)
+Every `Begin` writes one flow holding the ceremony kind, the caller's purpose
+(`"login"`, `"stepup"`, …), the subject when known, the RP ID and the
+go-webauthn session data, and returns options the browser's
+`PublicKeyCredential.parseCreationOptionsFromJSON` /
+`parseRequestOptionsFromJSON` accepts. Every `Finish` takes the flow (single
+use), checks kind, purpose and subject against the caller's `Expect`, accepts
+the browser's `toJSON()` output, refuses a response over 64 KiB unparsed, and
+returns verified facts only: subject, credential ID, user verification, backup
+flags, AAGUID, the `amr` methods and the time.
 
-type CredentialStore interface {
-	Insert(ctx context.Context, c Credential) error
-	List(ctx context.Context, subject, rpID string) ([]Credential, error)
-	RecordAssertion(ctx context.Context, u AssertionUpdate) (applied bool, err error)
-	MarkCloneSuspected(ctx context.Context, subject string, id []byte, at time.Time) error
-}
+**Checks the package owns.** go-webauthn verifies the signature, the challenge,
+`type`, the origin against the configured list, the RP ID hash and the flags it
+is asked to require. This package adds, in order, each a test named for the
+attack:
 
-type HandleStore interface {
-	Ensure(ctx context.Context, subject string, h []byte) ([]byte, error)
-	Subject(ctx context.Context, handle []byte) (string, error)
-}
+1. The flow exists, is unexpired and unconsumed (atomic `Take`), of the expected
+   kind and purpose, and, when the ceremony names a subject, for that subject.
+2. `topOrigin` absent.
+3. User presence set, except for a conditional create (WebAuthn Level 3 §7.1
+   verifies UP only when mediation is not conditional). User verification set
+   when the ceremony requires it; a passkey sign-in without it is refused, never
+   downgraded.
+4. Registration: algorithm in the allow-list; credential ID absent for every
+   subject (`Insert` → `ErrDuplicate`, which the application must not resolve
+   by re-binding); BE=0 with BS=1 refused.
+5. Discoverable assertion: the user handle is present (a response without one is
+   malformed, `ErrInvalidCredentials`) and resolves to a subject; the credential
+   ID is among that subject's credentials for this RP ID. Either miss is
+   `ErrUnknownCredential`. The lookup runs only after the client data's type,
+   challenge, origin, crossOrigin and topOrigin, the RP ID hash, UP and UV pass:
+   a response failing one is `ErrInvalidCredentials` and reads neither store.
+6. Second-factor assertion: the credential was listed in `allowCredentials` and
+   is among the flow subject's credentials for this RP ID when `Finish` runs. A
+   miss is `ErrInvalidCredentials`, never `ErrUnknownCredential`: the caller
+   already knows the subject.
+7. BE equals the stored value (it never changes; a change is refused and
+   logged); BE=0 with BS=1 refused; a new BS is stored.
+8. Counter: stored and received both 0 is normal (synced passkeys never count).
+   Received greater than stored advances. Otherwise, with a non-zero stored
+   counter, the credential is marked clone-suspected and the ceremony fails with
+   `ErrCloneSuspected`. A credential already marked is refused with
+   `ErrCloneSuspected` once its signature verifies, whatever its counter, with no
+   new mark or recorded use, until the application clears the mark after the
+   owner confirms, or deletes the credential. The
+   error is a `*CloneSuspectedError` naming the subject and the credential,
+   with `New` set when this ceremony set the mark. A canonical DER ECDSA
+   signature is required.
+9. `RecordAssertion` must apply; `applied=false` fails the ceremony. A failed
+   write is never a pass.
 
-type CredentialKind uint8
+**Not included.** An attestation policy (`direct`/`enterprise`, an AAGUID
+allow-list, FIDO MDS3 the operator downloads under its own terms); an AAGUID
+naming table (the community list carries no license, so the application supplies
+names); a Related Origin Requests helper; PRF and largeBlob support.
 
-const (
-	KindUnset   CredentialKind = 0 // refused
-	Passkey     CredentialKind = 1
-	SecurityKey CredentialKind = 2
-)
-
-const (
-	ImportedVersion uint16 = 1
-	CurrentVersion  uint16 = 2
-)
-
-type RegistrationOptions struct {
-	Kind        CredentialKind
-	Purpose     string // required
-	Conditional bool   // Passkey only
-}
-
-type PasskeyOptions struct {
-	Purpose     string // required
-	Conditional bool
-}
-
-type SecondFactorOptions struct {
-	Purpose   string // required
-	RequireUV bool
-	// TrustUserVerification says the application has verified another factor of
-	// this subject in the same exchange, such as the password.
-	TrustUserVerification bool
-}
-
-func (rp *RP) ID() string // "" on a nil or zero RP
-
-type Confirmation uint8 // zero is a store fault; Confirmed = 1, Unconfirmed = 2
-
-// Credential is persisted one column per field.
-type Credential struct {
-	Version          uint16 // 0 or above CurrentVersion on load is a store fault
-	ID               []byte
-	Subject          string
-	RPID             string
-	PublicKey        []byte // COSE_Key
-	Algorithm        int
-	AAGUID           [16]byte // an unsigned claim of the client
-	Transports       []string
-	SignCount        uint32
-	BackupEligible   bool  // fixed at creation; an unsigned claim at registration
-	BackupState      bool
-	UVInitialized    bool  // an unsigned claim at registration; false after a conditional one
-	Confirmation     Confirmation // Unconfirmed after a conditional create, until the owner confirms it
-	Discoverable     *bool // a hint
-	CreatedAt        time.Time
-	LastUsedAt       time.Time
-	CloneSuspectedAt time.Time // non-zero: refused until the application clears it
-}
-
-type Verified struct {
-	Subject        string
-	CredentialID   []byte
-	Proof          amr.Proof // {amr.PasskeyInput, the credential's input id}
-	UserVerified   bool      // the flag of this assertion
-	BackupEligible bool
-	BackupState    bool
-	AAGUID         [16]byte     // never a basis for policy
-	Methods        []amr.Method // hwk or swk, plus mfa when user verification counts
-	At             time.Time
-}
-
-type Subject struct {
-	ID          string // the application's opaque key; 1 to 255 bytes
-	Name        string // required: shown by credential managers
-	DisplayName string
-}
-
-// AssertionUpdate is the one write an assertion makes.
-type AssertionUpdate struct {
-	Subject        string
-	CredentialID   []byte
-	PrevSignCount  uint32 // applies only while the stored counter equals this
-	SignCount      uint32 // never lower than PrevSignCount
-	BackupEligible bool
-	BackupState    bool
-	UVInitialized  bool // true sets the stored value; false leaves it
-	Version        uint16
-	At             time.Time
-}
-
-type Begun struct {
-	FlowID    string
-	Options   json.RawMessage
-	Mediation string // "" or "conditional"
-}
-
-// Expect names what a Finish requires of the flow. Write keyed literals.
-type Expect struct{ FlowID, Purpose, Subject string }
-
-func (rp *RP) BeginRegistration(ctx context.Context, flows store.FlowStore, creds CredentialStore, handles HandleStore, sub Subject, opts RegistrationOptions) (Begun, error)
-func (rp *RP) FinishRegistration(ctx context.Context, flows store.FlowStore, creds CredentialStore, e Expect, response []byte) (Credential, error)
-func (rp *RP) BeginPasskey(ctx context.Context, flows store.FlowStore, opts PasskeyOptions) (Begun, error)
-func (rp *RP) FinishPasskey(ctx context.Context, flows store.FlowStore, creds CredentialStore, handles HandleStore, e Expect, response []byte) (Verified, error)
-func (rp *RP) BeginSecondFactor(ctx context.Context, flows store.FlowStore, creds CredentialStore, handles HandleStore, subject string, opts SecondFactorOptions) (Begun, error)
-func (rp *RP) FinishSecondFactor(ctx context.Context, flows store.FlowStore, creds CredentialStore, e Expect, response []byte) (Verified, error)
-
-func ProofOf(c Credential) amr.Proof                    // the one builder of a passkey proof
-func FingerprintInputs(creds []Credential) amr.Inputs   // all held; marked and unconfirmed suspended
-
-var (
-	ErrInvalidCredentials = errors.New("webauthn: invalid credentials")
-	ErrUnknownCredential  = errors.New("webauthn: unknown credential")
-	ErrCloneSuspected     = errors.New("webauthn: clone suspected")
-)
-
-type CloneSuspectedError struct {
-	Subject      string
-	CredentialID []byte
-	New          bool // this ceremony set the mark
-}
-```
-
-`New` refuses an empty relying party, a nil `Audit`, an incoherent RP ID and origin set, and an origin
-that is not written as a browser writes it (a default port, for instance); every
-method of a nil or zero `RP` returns a plain error. `RegistrationOptions` holds `Kind`, `Purpose`
-(required) and `Conditional` (passkeys only); `SecondFactorOptions` holds `Purpose`, `RequireUV` and
-`TrustUserVerification`, which says the application verified another factor of this subject in the same
-exchange. A required `Audit` makes an existing `New` fail at run time while an API diff shows only an
-added field, so the change is declared as breaking.
-
-A passkey's input id is its credential id followed by `CreatedAt` in microseconds, truncated before the
-insert. An authenticator chooses its credential id, so the id alone is not new on every change: removing
-a credential and registering the same id again would restore an earlier fingerprint.
-`FingerprintInputs` must be given every credential that can sign the subject in, unconfirmed ones and
-clone-marked ones
-included: a credential left out is not held, and the floor falls. A failed list is an error of the
-credential reader, never an empty list.
-
-#### Invariants and orders
-
-The checks of a ceremony are the flow, `topOrigin`, user presence and verification, algorithm and
-credential id, discoverable lookup, listed credential, backup flags, counter and recorded assertion. In
-addition:
-
-1. **Attestation is `none`.** A registration is accepted only with `fmt` `none` and an empty statement,
-   or with packed self attestation and an all-zero AAGUID, which a client passes through unchanged when
-   `none` was asked. That statement is discarded unverified and everything else is refused, before
-   go-webauthn verifies anything, so no attestation verifier ever runs on client input.
-2. **RSA keys under 2048 bits or over 8192 bits are refused at registration**, before go-webauthn
-   verifies anything. The cost of one verification grows with the modulus: measured, 1.3 ms at 8192 bits
-   and 2.2 s at 360000 bits, a key that fits in a response. The upper bound also holds for a stored key at
-   every assertion, before its signature is checked; the lower bound is a rule of registration only.
-3. **User verification counts only once established** (WebAuthn Level 3 sections 4 and 7.2).
-   - A registration that is not conditional sets `UVInitialized` from its own flag. Passkey
-     registrations require user verification unless conditional.
-     - A conditional registration leaves it false, since nothing shows a person was asked for anything,
-       and stores the credential `Unconfirmed` (rule 15). No assertion of an unconfirmed credential sets
-       it.
-   - `mfa` is reported only when this assertion has UV and the stored value is true.
-   - A second-factor ceremony with `TrustUserVerification` establishes it (and reports no `mfa` that
-     time). Nothing else sets it and nothing clears it.
-     The reason: a key registered without a PIN and then stolen can be given one by the thief.
-4. **Signature counter.** A backup-eligible credential is never marked for its counter, because synced
-   passkeys copy it; the stored value keeps the higher of the two. A device-bound credential whose
-   counter does not advance past a non-zero stored one is marked. A marked credential stays refused.
-   Backup eligibility comes from the stored credential.
-   - For an imported credential it was never recorded. An assertion records it and adopts the credential,
-     unless the stored counter is not zero and the assertion claims backup eligibility: then only the
-     counter is recorded, and the credential keeps its imported version and its stored backup flags.
-   - Until it is adopted, an imported credential with a non-zero counter is judged device-bound, whatever
-     its row or the assertion says. So a copy of its key cannot exempt itself, and the real key is not
-     refused for what the copy claimed.
-   - The cost: a genuinely synced passkey that was imported with a non-zero counter stays judged
-     device-bound.
-5. **PRF results, `hmacGetSecret` output and every unrequested extension output are refused.**
-6. **A registration proves nothing about the session.** No signature of the new key is checked, so an
-   application adds no method for it; it asserts the new credential.
-7. **Every `Finish` sits behind the origin guard.** A flow is not bound to a browser.
-8. **Every registration, removal and clone mark set or cleared raises the credential epoch** in the same
-   unit, and registration and removal revoke the other sessions. The epoch stops an earlier set of
-   credentials from returning and fences a late or lost revoke.
-9. **Ceremony flows.** A `Finish` checks the flow id's grammar and then takes with its own kind, so an
-   application's own flow cannot be burned through a ceremony. Flow stores sit outside any transaction
-   a failure rolls back, or the flow is taken first with `store.TakeFirst`.
-10. **Enrolment order.** A _step-up_ is a `challenge` one-shot for one action. A _mailbox proof_ is a
-    single-use `token`, mailed to a verified address and redeemed in the same session, bound to the
-    session family, the action and the epoch; it is no factor.
-    1. Step up before `BeginRegistration`, with the ceremony purpose naming the session family. A sign-in
-       is no proof: a subject without a password uses a passkey that verifies the user, or first sets a
-       password through a mailed link.
-    2. A subject with no second factor also needs a mailbox proof (so do TOTP enrolment and recovery
-       code generation). Without it someone who knows only the password plants a factor that a reset
-       does not remove, and the owner is locked out.
-    3. Read the state (`before`) before the first write. In one transaction with the insert: raise the epoch
-       once, revoke the other sessions, and generate a recovery sheet when this is the first factor. The
-       floor rises at once although nothing shows the authenticator kept the key, so once that committed the
-       codes are returned even if a later step of the request fails.
-    4. Keep the acting session. When it meets the new floor, `session.Restamp`. When it does not, it
-       asserts the new credential in a confirming request and re-authenticates with the cookie and the
-       `session.ConfirmTicket` sealed after the commit. `Added` holds every credential the transaction added,
-       the sheet included. `AuthTime` moves only when the
-       request verified a credential held before the change, or a stolen session could chain changes.
-    5. A conditional create is offered only to a session that meets `amr.MultiFactor` and is fresh within a
-       window the application names, and only when the subject holds a usable TOTP secret or passkey and no
-       suspended second-factor entry (else the inert key would raise a floor nothing meets). Its ceremony
-       purpose names the session family, its transaction is that of step 3 conditional on the epoch recorded
-       at `BeginRegistration`, and the session is kept with `Restamp`. The key is unconfirmed (rule 15).
-11. **Removal order.** Step up (the credential being removed may supply a proof); delete, raise the
-    epoch, revoke the other sessions and discard open challenges; re-authenticate without that
-    credential's proof, or end the session. A password alone never removes the only passkey. A removal never leaves only suspended second-factor
-    entries: a migration placeholder is cleared with it, and a removal that would leave only a marked or
-    unconfirmed passkey is refused.
-12. **Clone marks.** The owner is notified of a new mark. A client that hangs up does not lose it:
-    `MarkCloneSuspected` is called with the request's values, without its cancellation, and with ten
-    seconds of its own. A store that does not answer in that time is an infrastructure error, and no event
-    is recorded. A transaction around an assertion is begun with a context that outlives the request, since
-    `database/sql` rolls back one whose context ends. The mark survives a rolled-back request (the transaction commits on
-    `ErrCloneSuspected`, or the mark is written again). A new mark raises the epoch, so every session of
-    the subject ends at its next request. To clear one: step up with something else, revoke every
-    family, and clear only if that succeeded, raising the epoch.
-13. **The unknown-credential signal** (`signalUnknownCredential`) is sent only when the credential store
-    is known complete; after a restore it would make browsers delete live passkeys.
-14. **Cap the credential count** in the application: every ceremony loads all of a subject's credentials.
-
-15. **A conditionally created credential is unconfirmed and proves nothing.** It is stored `Unconfirmed`
-    and `FingerprintInputs` answers it as held and suspended, so no sign-in, second step, step-up or
-    re-authentication accepts it. A conditional create asks no gesture and no proof: whoever holds a
-    stolen session can plant a software key, and a key worth one factor would be the second factor of a
-    step-up, or complete a sign-in beside a known password. The owner confirms it behind the ordinary
-    step-up, which it cannot satisfy, plus an assertion of that very credential (purpose naming the
-    session family), in one transaction conditional on the step-up's epoch that marks it `Confirmed`,
-    raises the epoch and revokes the other sessions; the session is kept with `Reauthenticate`. Cost: a
-    silently created passkey signs nobody in until confirmed once.
-16. **Origins are compared byte for byte**, in every ceremony and before go-webauthn compares them its own
-    way, which folds letter case and ignores a default port, a path, a query, a fragment and user
-    information. Each of those spellings is refused.
-17. **One spelling per value.** Every base64url member of a response must be canonical: no padding, no
-    white space or line break, no non-zero trailing bits. Measured: Chrome 158.0.8127.88 sends every
-    member that way through `PublicKeyCredential.toJSON()`. Client code that encodes by itself sends
-    unpadded base64url.
-
-#### Store methods
-
-- `Insert`: a credential id is held by at most one subject; `store.ErrDuplicate` means that and nothing else.
-- `List`: a read of the writer, never a replica.
-- `RecordAssertion`: compare-and-set on the counter, counting matched rows; only ever raises
-  `UVInitialized`; writes the version it is given, which is not always the current one; never writes the
-  clone mark.
-- `MarkCloneSuspected`: one update; `store.ErrNotFound` when no row matches. Its context is not ended by
-  the request (rule 12).
-- `HandleStore.Ensure`: create-if-absent; a handle held by another subject is an error and is never moved.
-- `HandleStore.Subject`: exact byte comparison.
-
-No method takes `now`: a write carries its time in its arguments and none decides expiry.
-
-#### Persisted formats
-
-The flow payload is JSON (`purpose`, `subject`, `handle`, `rp_id`, `require_uv`, `trust_uv`,
-`conditional`, go-webauthn's session data; an absent flag is false). A go-webauthn bump may fail the
-ceremonies in flight once. Flow ids are 32 random bytes in base64url. User handles are 64 random bytes
-and never change. A clone mark already set stays set until the application clears it. The passkey input id is part of session records: changing it ends every session proved by a passkey. `Confirmation` is one column; `RecordAssertion`
-never writes it.
-
-#### Audit events
-
-`passkey_registered` (recorded before the insert, so no credential exists without its event),
-`passkey_signed_in` and `second_factor_verified` (with whether a synced counter regressed),
-`passkey_clone_suspected` (after the mark) and `webauthn_refused` (with a reason). Events name a
-credential by `audit.CredentialRef`. `passkey_registered` means a registration verified and offered to the
-store; a duplicate id is followed by a refusal. A refusal that cannot be recorded keeps its sentinel and also
-matches `audit.ErrNotRecorded`; a success that cannot be recorded returns nothing and matches only that
-error. An infrastructure failure or a programming error emits nothing.
-
-#### Dependencies
-
-`github.com/go-webauthn/webauthn` (pinned exactly); `store`, `amr`, `audit`.
-
-#### Out, and residuals
-
-- Attestation policy, AAGUID allow-lists and the metadata service: later; no AAL3 claim until then.
-- No option to ignore unrequested extension output, no stored credential kind, no session-stamp function
-  (the input id replaces it).
-- The counter rule reads assertions in the order in which they arrive. Backup eligibility is what the
-  authenticator states at registration; vouching for it takes attestation, which is out (above).
-- Enrolling a first second factor takes the password and the mailbox (rule 10). The owner is mailed about
-  a conditionally created passkey, which proves nothing until it is confirmed (rule 15).
-- A recovery sheet the user does not keep, with a lost passkey, needs an operator.
-- `RecordAssertion` applies one assertion per non-zero stored counter. A concurrent one that was not applied
-  is begun again.
-- `UVInitialized` set by a registration is the client's unsigned claim, made by whoever registered the
-  credential.
-- A discoverable sign-in finds the credential before it checks the signature, which needs the stored key;
-  section 5 (F-29) covers what its refusals say.
-- Every `Begin` writes a flow; rate-limit unauthenticated ones.
-
-#### Proof
-
-What an application does with a conditional passkey, and the enrolment order, need a session, so their tests
-come with the complete example (`examples/complete`), which is not yet built
-(`TestStepUp_ConditionalKeyIsNotASecondFactor`, `TestSignIn_ConditionalKeyDoesNotCompletePassword`,
-`TestConditional_DoesNotRestartUpgradeWindow`, `TestConfirmConditional_NeedsStepUpAndItsOwnAssertion`,
-`TestEnrol_ConditionalFinishFromAnotherSessionRefused`,
-`TestEnrol_ConditionalNotOfferedWithPlaceholder`, `TestEnrol_RestampAddedIncludesGeneratedSheet`,
-`TestEnrolPasskey_ConfirmSetupFailureStillReturnsCodes`).
-
-The package's own attack tests cover every attestation shape, the counter and user-verification rules (conditional create
-included), an imported credential's clone that claims backup eligibility, a request canceled before and during
-the mark, weak and oversized keys, every spelling of an origin and of a base64url member that is not the
-canonical one, the negative table of WebAuthn Level 3 sections 7.1 and 7.2 for all three
-ceremonies, the W3C section 16 vectors, the flow rules, the proof id and each audit row with a failing
-logger. Fuzz targets cover the three `Finish` paths, the key-material guard, the strict base64url check and the
-assertion behind a known challenge. `authtest/webauthntest` fails mutant stores for read-then-write assertion recording, a cleared mark, the current version written whatever the update says, a lowered `UVInitialized`, a written or dropped `Confirmation`, per-subject uniqueness, a moved handle, a collated handle
-comparison and a silent mark of no row.
+**Key material is refused.** Whatever go-webauthn's unsolicited-output policy,
+no `Finish` accepts a response whose `clientExtensionResults` carries PRF
+results (a `prf` object whose `results` member is anything but `null`, `{}`
+included) or `hmacGetSecret` output (a member of that name that is anything but
+`null`): that is key material the authenticator derived for the client, which a
+server must never receive. The names `clientExtensionResults`, `prf`, `results`
+and `hmacGetSecret` are compared after JSON unescaping under Unicode simple
+case folding (`strings.EqualFold`), the folding `encoding/json` applies to
+member names, so `ſ` (U+017F) matches `s`; every member of a duplicated name is
+examined, so no spelling a decoder might accept passes; a response the check
+cannot read is refused, never passed.
+`prf.enabled` alone, and a `prf` whose `results` is `null`, are left to the
+configured policy. The check runs right after the flow is taken and checked
+(check 1), before go-webauthn parses the response, so a refused response has
+consumed the flow; the answer is `ErrInvalidCredentials`. A client that uses
+PRF removes its output before it posts the response.
 
 ### 6.17 `oauthrs`: protected resource
 
@@ -2539,15 +2535,16 @@ that ignores the kind among others; for `webauthntest` a store that loses `Confi
 moving `Ensure`, case-folded handles and a mark that succeeds on no row. Mutants never run inside an
 application's own `Suite` call. The seam rules have their own tests.
 
-**A virtual authenticator.** `webauthntest.NewAuthenticator` (ES256, Ed25519 and RS256,
-any attestation shape, settable flags and counters, and hooks that forge a wrong
+**A virtual authenticator.** `webauthntest.NewAuthenticator` (ES256 and Ed25519,
+attestation `none`, settable flags and counters, and hooks that forge a wrong
 origin, RP ID hash, challenge or type) gives every check in §6.16 a test that
 produces the attack, not a mock that pretends to. A real browser drives the
 example in CI, because only a browser shows that what `toJSON()` sends is what
 the library accepts, and the suites run against a reference SQLite store
 (`examples/sqlitestore`).
 
-Built today: `flowtest`, `webauthntest` and `sessiontest`; every other suite arrives with its package.
+Built today: `flowtest`, `webauthntest`, `sessiontest` and `attempttest`; every other suite arrives with its
+package, and the broken stores for `Confirmation` and `UVInitialized` with the change that adds the fields they need.
 
 ### 6.22 Examples
 

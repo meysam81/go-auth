@@ -26,7 +26,9 @@
 #
 # Format: <package path relative to the module root> <floor percent>
 amr 97
+attempt 96
 audit 96
+authtest/attempttest 91
 authtest/flowtest 91
 authtest/sessiontest 91
 authtest/webauthntest 89
