@@ -3,11 +3,9 @@ package webauthnstore
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
-	"unicode/utf8"
 
 	"github.com/meysam81/go-auth/v2/sqlstore"
 	"github.com/meysam81/go-auth/v2/sqlstore/internal/sqlkit"
@@ -60,7 +58,7 @@ func (s *CredentialStore) Insert(ctx context.Context, c webauthn.Credential) err
 		return wrap(method, err)
 	}
 	err = s.locked(ctx, c.Subject, func(ctx context.Context, q sqlstore.DBTX) error {
-		return changeOne(ctx, q, store.ErrDuplicate, s.text(insertPasskey), args...)
+		return sqlkit.ChangeOne(ctx, q, store.ErrDuplicate, s.text(insertPasskey), args...)
 	})
 	if err != nil {
 		return wrap(method, err)
@@ -89,7 +87,7 @@ func encode(c *webauthn.Credential) ([]any, error) {
 	if rpErr := sqlkit.CheckText("RP ID", c.RPID); rpErr != nil {
 		return nil, rpErr
 	}
-	transports, err := encodeTransports(c.Transports)
+	transports, err := sqlkit.Strings("a transport", c.Transports)
 	if err != nil {
 		return nil, err
 	}
@@ -110,43 +108,6 @@ func encode(c *webauthn.Credential) ([]any, error) {
 		sqlkit.Bool(c.BackupEligible), sqlkit.Bool(c.BackupState), sqlkit.Bool(c.UVInitialized), int64(c.Confirmation),
 		discoverable, createdAt, lastUsedAt, cloneSuspectedAt,
 	}, nil
-}
-
-// encodeTransports writes nil and none alike as [], never as null.
-func encodeTransports(transports []string) (string, error) {
-	for _, transport := range transports {
-		if !utf8.ValidString(transport) { // encoding/json would store another text
-			return "", errors.New("a transport is not valid UTF-8")
-		}
-	}
-	if transports == nil {
-		transports = []string{}
-	}
-	b, err := json.Marshal(transports)
-	if err != nil {
-		return "", fmt.Errorf("transports: %w", err)
-	}
-	return string(b), nil
-}
-
-// decodeTransports accepts one array of strings and nothing else. encoding/json
-// takes a null for an empty string, hence the pointers.
-func decodeTransports(text string) ([]string, error) {
-	var stored []*string
-	if err := json.Unmarshal([]byte(text), &stored); err != nil {
-		return nil, fmt.Errorf("transports: %w", err)
-	}
-	if stored == nil {
-		return nil, errors.New("transports: null where a list is stored")
-	}
-	var transports []string
-	for _, transport := range stored {
-		if transport == nil {
-			return nil, errors.New("transports: a null in the list")
-		}
-		transports = append(transports, *transport)
-	}
-	return transports, nil
 }
 
 var listPasskeys = sqlkit.Q(`SELECT credential_id, subject, rp_id, version, public_key, algorithm, aaguid, transports, sign_count,
@@ -210,8 +171,8 @@ func decode(rows *sql.Rows) (webauthn.Credential, error) {
 	}
 	copy(c.AAGUID[:], aaguid)
 	var err error
-	if c.Transports, err = decodeTransports(transports); err != nil {
-		return webauthn.Credential{}, err
+	if c.Transports, err = sqlkit.ReadStrings[string](transports); err != nil {
+		return webauthn.Credential{}, fmt.Errorf("transports: %w", err)
 	}
 	for _, flag := range []struct {
 		column string
@@ -269,7 +230,7 @@ func (s *CredentialStore) RecordAssertion(ctx context.Context, u webauthn.Assert
 		return false, wrap(method, err)
 	}
 	notApplied := errors.New("not applied")
-	err = changeOne(ctx, q, notApplied, s.text(recordAssertion),
+	err = sqlkit.ChangeOne(ctx, q, notApplied, s.text(recordAssertion),
 		int64(u.SignCount), sqlkit.Bool(u.BackupEligible), sqlkit.Bool(u.BackupState), int64(u.Version), at,
 		sqlkit.Bool(u.UVInitialized), u.Subject, u.CredentialID, int64(u.PrevSignCount))
 	switch {
@@ -306,7 +267,7 @@ func (s *CredentialStore) update(ctx context.Context, method string, q sqlstore.
 	if err := sqlkit.CheckSubject(subject); err != nil {
 		return wrap(method, err)
 	}
-	if err := changeOne(ctx, q, store.ErrNotFound, query, args...); err != nil {
+	if err := sqlkit.ChangeOne(ctx, q, store.ErrNotFound, query, args...); err != nil {
 		return wrap(method, err)
 	}
 	return nil
@@ -353,7 +314,7 @@ func (s *CredentialStore) Delete(ctx context.Context, subject string, id []byte)
 		return wrap(method, err)
 	}
 	err := s.locked(ctx, subject, func(ctx context.Context, q sqlstore.DBTX) error {
-		return changeOne(ctx, q, store.ErrNotFound, s.text(deletePasskey), subject, id)
+		return sqlkit.ChangeOne(ctx, q, store.ErrNotFound, s.text(deletePasskey), subject, id)
 	})
 	if err != nil {
 		return wrap(method, err)

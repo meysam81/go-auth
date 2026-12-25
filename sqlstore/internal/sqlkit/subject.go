@@ -10,8 +10,9 @@ import (
 // UTF-8 or holding a NUL byte.
 func CheckSubject(s string) error { return CheckKey("subject", s) }
 
-// Conn is what [LockSubject] runs on.
+// Conn is what [LockSubject] and [ChangeOne] run on.
 type Conn interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 

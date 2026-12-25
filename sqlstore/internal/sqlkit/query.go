@@ -1,7 +1,9 @@
 package sqlkit
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -54,4 +56,29 @@ func OneRow(res sql.Result) (bool, error) {
 		return false, fmt.Errorf("%d rows affected, want 0 or 1", n)
 	}
 	return n == 1, nil
+}
+
+// ChangeOne runs a statement that names one row, and answers none when it matched no
+// row. A matched row counts also when no value in it changed.
+func ChangeOne(ctx context.Context, q Conn, none error, query string, args ...any) error {
+	res, err := q.ExecContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	matched, err := OneRow(res)
+	if err != nil {
+		return err
+	}
+	if !matched {
+		return none
+	}
+	return nil
+}
+
+// ScanOne reads one column of one row; found is false when there is no row.
+func ScanOne(row *sql.Row, into any) (found bool, err error) {
+	if err = row.Scan(into); errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }

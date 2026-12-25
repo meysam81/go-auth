@@ -60,14 +60,14 @@ func (s *HandleStore) Ensure(ctx context.Context, subject string, h []byte) ([]b
 		if _, err := q.ExecContext(ctx, s.text(insertHandle), subject, h); err != nil {
 			return err
 		}
-		found, err := scanOne(q.QueryRowContext(ctx, s.text(handleBySubject), subject), &stored)
+		found, err := sqlkit.ScanOne(q.QueryRowContext(ctx, s.text(handleBySubject), subject), &stored)
 		if err != nil || found {
 			return err
 		}
 		// The insert was refused and the subject has no handle, so h conflicted
 		// with another subject's, or with a rule of the application's own.
 		var one int
-		held, err := scanOne(q.QueryRowContext(ctx, s.text(handleHeld), h), &one)
+		held, err := sqlkit.ScanOne(q.QueryRowContext(ctx, s.text(handleHeld), h), &one)
 		switch {
 		case err != nil:
 			return err
@@ -91,7 +91,7 @@ func (s *HandleStore) Subject(ctx context.Context, handle []byte) (string, error
 		return "", wrap(method, err)
 	}
 	var subject string
-	found, err := scanOne(q.QueryRowContext(ctx, s.text(subjectByHandle), handle), &subject)
+	found, err := sqlkit.ScanOne(q.QueryRowContext(ctx, s.text(subjectByHandle), handle), &subject)
 	switch {
 	case err != nil:
 		return "", wrap(method, err)
