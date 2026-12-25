@@ -132,9 +132,9 @@ what its row lists, beside the standard library.
 | `attempt`                                                               | built                   | attempt budgets: fixed-window counters, keyed budget keys, the password sign-in guard, its step-up marks, client network buckets                                      | `keyring`, `audit`                                                                        | none                                                                      |
 | `jwtx`                                                                  | built                   | typed JWT issue and verify, one issuer and verifier per token family                                                                                                  | `keyring`, `amr`                                                                          | none                                                                      |
 | `session`                                                               | built                   | server-side session families: keyed token digests, minting against a credential fingerprint, rotation with reuse detection, re-authentication, revocation, attributes | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
-| `totp`                                                                  | designed                | RFC 6238 enrolment and verification, sealed secrets, durable replay guard, failure cap                                                                                | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
+| `totp`                                                                  | built                   | RFC 6238 enrolment and verification, sealed secrets, durable replay guard, failure cap                                                                                | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `recovery`                                                              | designed                | single-use codes, keyed subject-bound digests, atomic spend                                                                                                           | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
-| `challenge`                                                             | built                   | typed second-step and step-up store, opaque hand-off token, per-class budgets, the step-up rule                                                                       | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
+| `challenge`                                                             | designed                | typed second-step and step-up store, opaque hand-off token, per-class budgets, the step-up rule                                                                       | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `webauthn`                                                              | built                   | registration, second-factor and passkey ceremonies                                                                                                                    | `store`, `amr`, `audit`                                                                   | `github.com/go-webauthn/webauthn`                                         |
 | `oidcrp`                                                                | designed                | relying party for OpenID Connect and plain OAuth 2.0; presets as data: handshake in, verified facts out                                                               | `keyring`, `audit`, `store`, `httpx`                                                      | `github.com/coreos/go-oidc/v3` (with `go-jose/v4`), `golang.org/x/oauth2` |
 | `httpmw`                                                                | designed                | the session cookie, origin guards, client address, credential extraction, session and access-token middleware                                                         | `keyring`, `audit`, `amr`, `session`, `jwtx`                                              | none                                                                      |
@@ -2642,412 +2642,203 @@ Designed; not yet built. Its contract is published with the package.
 
 ### 6.13 `challenge`: the second step and step-up
 
-`totp` and `recovery` each verify one kind of credential. `challenge` holds the exchange between a first
-proof and the proof still owed, counts the guesses and decides whether what was proved is enough. None of
-them signs anybody in: each returns facts, and the application mints the session.
+Designed; not yet built. Its contract is published with the package.
 
-Common to all three: the constructor is `New(cfg Config)`; every `Config` field is required and a missing
-one is an error that matches no sentinel; every method on a nil or zero-value manager returns an error;
-stores are passed per call; every method that records or compares a time takes `now`, truncated to the
-microsecond; a thing is valid until its expiry, not at it.
+### 6.14 `totp`: RFC 6238 with a durable replay guard
 
-`challenge` keeps a typed record of an exchange that needs one more proof: the second factor of a sign-in,
-a proof for one action of a live session, or a recovery exchange. It spends an attempt before anything is
-compared, budgets attempts per subject and class, and applies one rule to decide that the proofs are
-enough. It never verifies a credential, never sends a message, never mints a session and never keeps a
-session "elevated": a completed challenge authorises the request that completed it and nothing later.
-
-It is a typed store and not a flow record, because a flow is taken once and a challenge survives several
-attempts, counts them and moves forward by compare-and-set.
+`totp` enrols an authenticator app and verifies its codes: a secret is pending until a code proves
+possession, each time step is accepted once, and consecutive failures disable the secret. It draws no QR
+code, stores nothing but sealed secrets and never decides who may enrol or remove one.
 
 #### Surface
 
 ```go
-// Class separates budgets and supersession; the zero value is refused.
-type Class uint8
+type State uint8
 
 const (
-	ClassUnset      Class = iota
-	SignIn                // second factor after a local first proof
-	FederatedSignIn       // second factor after an upstream identity provider
-	StepUp                // a proof for one action of a live session
-	Recovery              // an exchange that has spent a recovery code; only Advance makes one
+	StateUnset State = iota // refused
+	Pending                 // not usable until a code proves possession
+	Enabled
+	Disabled // too many consecutive failures: still held; enrol again
 )
 
-// Record is one open challenge.
+// Record is one secret of one subject.
 type Record struct {
-	ID            string
-	Token         keyring.Digest // digest of the current hand-off token
-	Subject       string
-	Class         Class
-	Action        string // step-up only: the one action it authorises
-	Session       string // step-up only: the session family it belongs to
-	Stage         string // the application's step name, empty until a step sets one
-	Methods       []amr.Method
-	Proofs        []amr.Proof
-	Since         amr.Fingerprint
-	Facts         []byte // the application's, at most 2 KiB
-	Attempts      int
-	CreatedAt     time.Time
-	ExpiresAt     time.Time
-	HardExpiresAt time.Time // no step moves ExpiresAt past it
+	Subject     string
+	ID          string // new for every enrolment: the fingerprint input
+	Secret      keyring.Sealed
+	State       State
+	LastStep    uint64 // the highest time step accepted
+	Failures    int    // consecutive attempts not yet cleared by a success
+	CreatedAt   time.Time
+	ConfirmedAt time.Time // zero while pending
+	ExpiresAt   time.Time // pending only
 }
+// The sealed secret authenticates pending against confirmed; Disabled, Failures and LastStep are
+// plain fields the store is trusted with.
 
-// Binding returns "challenge:" plus the record id: the purpose string for a ceremony that
-// proves this challenge and no other.
-func (r Record) Binding() string
-
-// Counter names one budget. Session is empty except for the per-session step-up counter.
-type Counter struct {
-	Subject string
-	Class   Class
-	Session string
-}
-
-// Charge asks to take one attempt from a counter that allows Limit per Window.
-type Charge struct {
-	Counter Counter
-	Limit   int
-	Window  time.Duration
-}
-
-// Receipt is an attempt taken from one window, the only thing that can give it back.
-type Receipt struct {
-	Counter    Counter
-	WindowEnds time.Time
-}
-
-// Outcome of a spend; the zero value refuses.
-type Outcome uint8
-
-const (
-	OutcomeRefused   Outcome = iota // unknown, expired or superseded token
-	OutcomeSpent                    // one attempt taken from everything asked
-	OutcomeExhausted                // the challenge has no attempt left
-	OutcomeLocked                   // a counter is full
-)
-
-// SpendRequest takes one attempt from a challenge and from every charge, or from none.
-type SpendRequest struct {
-	ID           string
-	Token        keyring.Digest
-	PerChallenge int
-	Charges      []Charge // applied in this order
-}
-
-// SpendResult of Spend or Charge. Receipts is set on OutcomeSpent, RetryAt on OutcomeLocked.
-type SpendResult struct {
-	Outcome  Outcome
-	Record   Record
-	Receipts []Receipt
-	RetryAt  time.Time
-}
-
-// Advance rewrites a live challenge and rotates its token.
-type Advance struct {
-	ID            string
-	Subject       string // of the record
-	Session       string // of the record
-	Class         Class  // the class afterwards
-	Token         keyring.Digest // applies only while this is the current digest
-	Next          keyring.Digest
-	Stage         string
-	Methods       []amr.Method // the whole set afterwards
-	Proofs        []amr.Proof  // the whole set afterwards
-	Facts         []byte       // the whole value afterwards
-	ExpiresAt     time.Time
-	ResetAttempts bool
-	Refund        []Receipt
-}
-
-// Step moves a challenge on without completing it.
-type Step struct {
-	Proven *Proven // nil when the step proved no method of the policy
-	Stage  string  // empty keeps the stage
-	Facts  []byte  // nil keeps the facts
-}
-
-// Store keeps challenges and attempt counters. Create, Spend, Charge and Refund are committed when
-// they return, so a store bound to a caller's transaction refuses them.
+// Store holds per subject at most one pending and one current (enabled or disabled) record.
+// CountAttempt and AdvanceStep are committed when they return; a store bound to a caller's
+// transaction refuses AdvanceStep, and CountAttempt on an enabled record.
 type Store interface {
-	Create(ctx context.Context, r Record, now time.Time) error
-	Find(ctx context.Context, tokens []keyring.Digest, now time.Time) (Record, error)
-	Spend(ctx context.Context, r SpendRequest, now time.Time) (SpendResult, error)
-	Advance(ctx context.Context, a Advance, now time.Time) (bool, error)
-	Consume(ctx context.Context, id string, token keyring.Digest, refund []Receipt, now time.Time) (bool, error)
-	Charge(ctx context.Context, charges []Charge, now time.Time) (SpendResult, error)
-	Refund(ctx context.Context, receipts []Receipt, now time.Time) error
-	Discard(ctx context.Context, subject string, now time.Time) error
+	PutPending(ctx context.Context, r Record, now time.Time) error
+	Pending(ctx context.Context, subject string, now time.Time) (Record, error)
+	Current(ctx context.Context, subject string) (Record, error)
+	CountAttempt(ctx context.Context, subject, id string, max int, now time.Time) (failures int, counted bool, err error)
+	AdvanceStep(ctx context.Context, subject, id string, step uint64, now time.Time) (bool, error)
+	Enable(ctx context.Context, subject, id string, secret keyring.Sealed, step uint64, now time.Time) (bool, error)
+	Reseal(ctx context.Context, subject, id string, old, sealed keyring.Sealed, now time.Time) (bool, error)
+	Delete(ctx context.Context, subject string, now time.Time) error
 }
 
-type Budget struct {
-	PerChallenge int           // attempts on one challenge, 1 to 10
-	PerSubject   int           // per subject and window, PerChallenge to 100
-	PerSession   int           // StepUp: per session and window, 1 to PerSubject-1; zero elsewhere
-	Window       time.Duration // 1 minute to 24 hours
+// Importer is the capability of a store that can take a secret enrolled elsewhere. Insert writes
+// only when the subject has no current record, else store.ErrDuplicate.
+type Importer interface {
+	Insert(ctx context.Context, r Record, now time.Time) error
 }
-
-// Unused declares by name that a class is never opened. New refuses the zero Budget.
-func Unused() Budget
 
 type Config struct {
-	Ring     *keyring.Ring // hand-off token digests, purpose "challenge.token"
-	Audit    audit.Logger
-	Policy   amr.Policy
-	TTL      time.Duration // life of a new challenge, 1 to 15 minutes
-	StageTTL time.Duration // life after each step, 1 to 15 minutes
-	HardTTL  time.Duration // life in total: at least TTL and StageTTL, at most 1 hour
-	SignIn, FederatedSignIn, StepUp, Recovery Budget
+	Ring        *keyring.Ring
+	Audit       audit.Logger
+	Issuer      string        // 1 to 64 bytes, no colon
+	PendingTTL  time.Duration // 1 to 30 minutes
+	MaxFailures int           // 5 to 100 consecutive
 }
 
 func New(cfg Config) (*Manager, error)
-
-// Proven is what one verified credential proved, in the request that hands it over.
-type Proven struct {
-	Methods []amr.Method
-	Proof   amr.Proof
-}
-
-// Expect states what an endpoint serves; the zero value refuses everything.
-type Expect struct{ /* unexported */ }
-func ExpectSignIn() Expect                      // SignIn, FederatedSignIn; in Peek and OpenRecovery also Recovery
-func ExpectStepUp(action, session string) Expect // only StepUp for this action and session
-func (e Expect) At(stage string) Expect          // without it only a challenge with no stage
-
-func (m *Manager) Start(ctx context.Context, st Store, req StartRequest, now time.Time) (Handoff, error)
-func (m *Manager) Peek(ctx context.Context, st Store, token keyring.Secret, e Expect, now time.Time) (Record, error) // spends nothing
-func (m *Manager) Open(ctx context.Context, st Store, token keyring.Secret, e Expect, now time.Time) (Attempt, error)
-func (m *Manager) OpenRecovery(ctx context.Context, st Store, token keyring.Secret, e Expect, now time.Time) (Attempt, error)
-// Recheck refuses an exchange that is no longer live (the attempt's digest still current and
-// unexpired) or whose recorded proofs state no longer backs. A step that writes a credential calls it first.
-func (m *Manager) Recheck(ctx context.Context, st Store, state amr.CredentialState, a Attempt, now time.Time) error
-func (m *Manager) Advance(ctx context.Context, st Store, a Attempt, s Step, now time.Time) (Handoff, error) // rotates the token
-// Complete consumes the challenge if the rule is met with p added. A nil p adds nothing and is
-// accepted only for a challenge at a stage.
-func (m *Manager) Complete(ctx context.Context, st Store, state amr.CredentialState, a Attempt, p *Proven, now time.Time) (Completion, error)
-func (m *Manager) SpendOneShot(ctx context.Context, st Store, req OneShotRequest, now time.Time) (OneShot, error)
-func (m *Manager) CompleteOneShot(ctx context.Context, st Store, state amr.CredentialState, o OneShot, proven []Proven, now time.Time) (Completion, error)
-func (m *Manager) Satisfied(state amr.CredentialState, methods []amr.Method, proofs []amr.Proof) bool
-func (m *Manager) Discard(ctx context.Context, st Store, subject string, now time.Time) error
-
-// OneShotRequest (Subject, Session, Action, Since) is a step-up whose proof arrives with the action.
-func (r OneShotRequest) Binding() string // "step-up:" + base64url SHA-256 of Frame(session, action)
+func (m *Manager) Enrol(ctx context.Context, st Store, subject, account string, now time.Time) (Enrolment, error)
+func (m *Manager) Confirm(ctx context.Context, st Store, subject, code string, now time.Time) (Verified, error)
+func (m *Manager) Verify(ctx context.Context, st Store, subject, code string, now time.Time) (Verified, error)
+func (m *Manager) Remove(ctx context.Context, st Store, subject string, now time.Time) error
+func (m *Manager) Reseal(ctx context.Context, st Store, subject string, now time.Time) error
+func (m *Manager) Import(ctx context.Context, st Importer, subject string, secret keyring.Secret, lastStep uint64, now time.Time) (Record, error)
+func FingerprintInputs(current ...Record) amr.Inputs
 
 var (
-	ErrInvalidChallenge error // bad, stale, expired, consumed, unexpected or exhausted alike
-	ErrLocked           error // a full budget; reachable only after a first proof (LockedError: Subject, Class, RetryAt)
-	ErrProofRequired    error // the rule is not met: ask for the missing factor
+	ErrInvalidCode error // wrong, replayed, malformed or unenrolled alike
+	ErrLocked      error // no attempt left; reachable only after a first factor
 )
 ```
 
-`Completion` carries subject, class, action, session, methods, proofs, `Since` and facts.
+`Enrolment` (id, base32 secret, `otpauth` URI, expiry) is shown once. `Verified` carries subject, method
+`otp`, proof (`TOTPInput`, the record id) and instant.
 
-#### Budgets
+#### Behaviour
 
-`Open` and `OpenRecovery` read the record before they spend. A counter is named (subject, class, session)
-and takes the `Window` of the budget whose limit it applies.
+**The profile is fixed** (RFC 4226, RFC 6238): HMAC-SHA-1, 6 digits, 30-second steps from the Unix epoch,
+the current step and one either side; an instant before the epoch matches nothing. A configurable profile is a way to enrol a secret that never
+verifies. All three candidates are compared in constant time with no early exit and the highest match
+wins, so the guard retires every step the code could stand for. `account` is 1 to 256 bytes, no colon.
 
-| Call           | Accepts                                 | Counters charged, in order                                                         | `PerChallenge` of  |
-| -------------- | --------------------------------------- | ---------------------------------------------------------------------------------- | ------------------ |
-| `Open`         | `SignIn`, `FederatedSignIn`             | (subject, the record's class): its `PerSubject`                                    | the record's class |
-| `Open`         | `StepUp`                                | (subject, `StepUp`, session): `PerSession`; then (subject, `StepUp`): `PerSubject` | `StepUp`           |
-| `OpenRecovery` | `SignIn`, `FederatedSignIn`, `Recovery` | (subject, `Recovery`): `Recovery.PerSubject`                                       | `Recovery`         |
-| `SpendOneShot` | no record                               | as `Open` on `StepUp`                                                              | none               |
+**Code input** is at most 64 bytes; spaces and format characters are removed and six ASCII digits remain.
+The replay guard is keyed on the time step, never the string.
 
-`Open` answers a `Recovery` record with `ErrInvalidChallenge`. `OpenRecovery` with `Recovery` unused, and
-`SpendOneShot` with `StepUp` unused, are programming errors.
+**Order inside `Verify`:**
 
-**The recovery slot.** An `Advance` that records a proof of kind `amr.RecoveryInput` on a sign-in
-challenge moves the record to class `Recovery`, replacing any older one of the subject, so that a later
-sign-in does not destroy an exchange whose code is already spent. Only a spent code reaches the slot:
-`Start` refuses the class, and a step that proves nothing does not move a record. `Completion.Class` is
-then `Recovery`.
+1. A malformed code is refused and writes nothing.
+2. Read `Current`. None: `ErrInvalidCode`. `Disabled` or `Failures` at `MaxFailures`: `ErrLocked`.
+3. Open the secret; one that does not open or is outside 16 to 64 bytes is a store fault.
+4. `CountAttempt`, before any comparison, so concurrent guesses cannot pass the cap.
+5. Compare. No match: `ErrInvalidCode`, or `ErrLocked` on the last allowed attempt.
+6. `AdvanceStep`; false (step used or record changed): `ErrInvalidCode`.
 
-**One-shot use.** A `OneShot` and its copies share one used mark, set before the refund, so it completes
-once and gives back one attempt. A completion ending in `ErrProofRequired` does not use it up.
+A success clears the count. `Confirm` follows the same order on the pending record, reseals it as
+`Enabled` and calls `Enable` with the matched step, so the confirming code cannot be used again. Failures
+on a pending record never touch the current one. `totp_disabled` is logged whenever this call's count
+reached `MaxFailures` and the call did not clear it, so a replayed code sent last cannot disable silently.
+A record that another `Confirm` has just promoted is the current one, and a late attempt at it counts there:
+a `Confirm` whose attempt took the last place and did not succeed therefore reads `Current` once more,
+detached from the request's cancellation, to learn whether it disabled that record.
 
-**After `ErrProofRequired`** nothing is written, the attempt stays spent, the token stays current and the
-same `Attempt` may be advanced. A proof needing a second request is `Complete`, `Advance` with
-`Step.Proven`, `Open`, `Complete`; an accepted one-time code is recorded by that `Advance` and never
-presented again.
+**Disabled is not absent and not suspended.** `FingerprintInputs` answers a disabled record as held, so the
+floor stays at two factors; no new proof can be made from it; sessions it already proved continue, because
+guesses show that someone is guessing and not that the secret is known, and ending sessions would let a
+password holder sign the owner out. It can be enrolled over. Every enrolment gets a new id, so once a
+confirmed enrolment replaces a secret, every session minted while the old one was held stops verifying. An
+unset or empty record leaves the kind unanswered.
 
-#### The rule
-
-`Satisfied` is true only when `methods` is not empty, `state.Complete()`, `Policy.Backed(methods, proofs,
-state)` (every recorded proof still held and not suspended) and `Policy.Satisfies(methods,
-state.Floor())`. `Recheck` applies the first three to the record. So a holder of a second factor needs a
-first factor and a possession factor, or one WebAuthn assertion that verified the user; a security key
-that only tested presence, without a password, is one factor and is refused. A subject with no second
-factor needs any one factor. A recovery method counts as possession only if the application classified it
-so, with `Input: amr.RecoveryInput`.
-
-#### Refused as programming errors
-
-Each would open a hole silently, so none returns a sentinel: an empty `Subject`; an unset class,
-`Recovery`, or an unused class at `Start`; a missing `Since` outside `StepUp`; an empty `Subject`,
-`Session` or `Action` at `SpendOneShot` (they would merge counters or authorise no action); a
-`RecoveryInput` proof on an attempt not from `OpenRecovery` (it would spend the sign-in budget on recovery
-codes); `Action` or `Session` present on a sign-in class or absent on `StepUp`; `SignIn` with a
-`Federated` method or `FederatedSignIn` without one (it would drain the other path's budget); a `Proven`
-with no method, no proof id, or a method the policy does not classify with the proof's kind (`mfa` only
-beside `hwk` or `swk`); `Facts` over 2 KiB, `Action` over 128 bytes, `Stage` over 64; a step that changes
-nothing; an incomplete credential state.
-
-#### Errors
-
-`Peek`, `Open` and `OpenRecovery` answer a malformed, unknown or expired token, a class, action, session or
-stage the `Expect` does not accept, and an exhausted challenge, all with `ErrInvalidChallenge`. A full
-counter is `*LockedError`. A lost compare-and-set is `ErrInvalidChallenge`; a method already recorded
-(other than `mfa`) is `ErrProofRequired`, since a second code from one sheet is not a second proof. A store
-failure matches no sentinel; a logger failure matches `audit.ErrNotRecorded`, beside the refusal's own
-sentinel when the call would have refused.
+`Import` takes base32, 16 to 64 bytes decoded, and a last step at most one past now's. It logs nothing:
+it moves an existing enrolment, and `totp_confirmed` would claim a proof nobody gave.
 
 #### Atomic store methods
 
-| Method    | Guarantee                                                                                                                                                                        |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Create`  | one open challenge per (subject, class, session); the new one replaces the old in one upsert                                                                                     |
-| `Find`    | returns the unexpired record whose current digest matches, else not-found; writes nothing                                                                                        |
-| `Spend`   | the challenge attempt and every charge, or nothing; never over a limit however many callers race                                                                                 |
-| `Advance` | applies only on the current digest, live, within `HardExpiresAt`; removes the other record of the new slot, writes and refunds as one unit, or changes nothing and answers false |
-| `Consume` | ends the challenge once, with its refunds                                                                                                                                        |
-| `Charge`  | `Spend` without a challenge                                                                                                                                                      |
-| `Refund`  | one attempt per receipt, only inside the window it came from, never below zero                                                                                                   |
-| `Discard` | deletes the subject's open challenges; counters stay                                                                                                                             |
-
-- **A cap is a row of its own,** taken by one conditional upsert. A sum over sibling challenge rows lets
-  two `READ COMMITTED` transactions both pass.
-- A window is fixed: it starts at the first attempt after the previous one ended and is not extended.
-  `RetryAt` is the latest full window's end. A budget is reported locked only for a challenge that could
-  otherwise have been tried.
-- `Create`, `Advance` and `Discard` take the store's per-subject lock, so two moves into one slot run in
-  turn. `recovery.Spend` takes the same lock first, so the transaction of order 11 cannot deadlock. On a
-  caller's transaction `Advance` is a savepoint, so a false answer leaves the transaction as it was.
-- Every write but `Consume`, `Advance` and `Discard` is committed when it returns: an attempt that rolls
-  back with a failed request is an uncounted guess. The application passes `Start`, `Open`, `OpenRecovery`,
-  `SpendOneShot` and `CompleteOneShot` a store outside its request transaction. `Consume`, and with it
-  `Complete`, may ride the transaction that performs the action.
-- `Create` writes every column, to an empty value too, and an empty field of an `Advance` replaces the old
-  value like any other. A column that kept its old value would let a new token stand for another action or
-  stage, or keep a fact the application cleared.
-- A store without transactions meets each method with one script.
+| Method               | Guarantee                                                                                                                                                                                 |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PutPending`         | replaces the pending record, never the current one                                                                                                                                        |
+| `Pending`, `Current` | the unexpired pending record; the enabled or disabled one; an error is never "none"                                                                                                       |
+| `CountAttempt`       | adds a failure only below `max`, on a live pending or enabled record; an enabled one reaching `max` is disabled in the same statement                                                     |
+| `AdvanceStep`        | only a step greater than `LastStep`, on enabled or disabled; sets enabled, zero failures (a disabled record is reached only by an attempt counted before a later one took the last place) |
+| `Enable`             | promotes that pending id over the current record, all or nothing, one winner                                                                                                              |
+| `Reseal`             | replaces the sealed bytes only while they equal the old ones                                                                                                                              |
+| `Delete`             | removes both slots                                                                                                                                                                        |
+| `Insert`             | writes the current slot only when empty                                                                                                                                                   |
 
 #### Persisted formats
 
-The hand-off token is 32 random bytes, 43 base64url characters, with no claim. Only its `keyring.Digest`
-(purpose `challenge.token`) is stored, so version and key id travel with it. It is opaque and not signed:
-the record is the source of truth. The challenge id is 16 random bytes; instants are microseconds; stored
-class numbers are 1 `SignIn`, 2 `FederatedSignIn`, 3 `StepUp`, 4 `Recovery`, never reused. Every
-`Advance` replaces the digest. Dropping a ring key, a rollback or a schema change costs the challenges in
-flight one failed attempt and a new sign-in.
+The sealed secret is a `keyring.Sealed` under `totp.secret` with associated data `Frame(subject, record id,
+state byte)`: `Pending` (1) for the pending record, `Enabled` (2) for the current one, disabled included.
+State numbers are 1, 2, 3 and never change. Record id: 16 random bytes. New secrets are 20 bytes; 16 to 64
+are accepted. `LastStep` is Unix seconds divided by 30. The URI is
+`otpauth://totp/{issuer}:{account}?secret=...&issuer={issuer}&algorithm=SHA1&digits=6&period=30`,
+percent-encoded. A secret copied to another subject or record does
+not open. Dropping a ring key loses the enrolments under it, so `Reseal` first; a new key reaches every
+instance before it becomes active.
 
 #### Order of operations
 
-1. **Read the credential fingerprint as soon as the subject is known, before any of its credentials,** and
-   pass it as `Since`, so that a change during the exchange refuses the mint.
-2. **After a first proof decide with the state:** mint at once when `Satisfied` is true or the
-   application's admission waives the floor for this federated sign-in; otherwise `Start`. A state that
-   cannot be read is a server error and neither happens. An admission that asks more than the floor checks
-   it with `amr.Policy.Satisfies` before `Complete`. The class is `FederatedSignIn` when a method is
-   `Federated`.
-3. **Every `Proven` was verified for the challenge's subject.** `Proven` names none, so the library cannot
-   check.
-4. **`Open` before comparing anything,** so that no guess is free. A mismatch with `Expect` costs no
-   attempt.
-5. **A sign-in endpoint passes `ExpectSignIn()`; a step-up endpoint `ExpectStepUp(action, family)`** with
-   the action it is about to perform and its own session's family, so a proof does not authorise another.
-6. **A passkey as second factor:** `Peek`, `webauthn.BeginSecondFactor` with `record.Binding()`; then
-   `Open`, `FinishSecondFactor` for that purpose and subject, `Complete` with `Verified.Methods` and
-   `Verified.Proof` unchanged. A one-shot step-up uses `request.Binding()`. Neither string is written by
-   hand, and the application never builds a passkey proof.
-7. **A step-up settles its first step before it verifies a one-time code,** because `totp` counts every
-   wrong code toward a permanent disable and a stolen session must not disable the owner's authenticator. It
-   uses the application's own factors: a sign-in, however recent, is never a proof, and no method or proof
-   of the acting session is passed in as a `Proven`. One user-verified passkey assertion may answer the
-   whole step-up.
-   - With a password: hit an `attempt.Limiter` keyed on the subject, then compare, and call `totp.Verify` or
-     a recovery method only on a match, behind a subject-keyed limiter too. A step-up never uses
-     `attempt.PasswordGuard` or a sign-in budget, so a stolen session cannot shut the owner out of signing
-     in.
-   - Without a password: a factor alone (a code, a recovery code, a presence-only key) is refused before
-     anything is spent or verified. The person first sets a password through a mailed single-use link
-     (`token`, the reset path), which sets a password and never creates or removes a factor, then steps up
-     as above.
-8. **Read the state after the proof and pass it to `Complete`,** so a credential changed since `Start`
-   refuses the exchange.
-9. **A step that writes a credential checks first, because a refused completion does not undo the write** (a
-   pending enrolment is a write). With one database: one transaction that first locks the application's row
-   for the subject, as every credential change does, before the session store's lock; then `Recheck`, write,
-   `Complete` if last, roll back on refusal (`totp.Confirm` there commits on `ErrInvalidCode` and
-   `ErrLocked`). With split stores: `Recheck` immediately before the write; if `Complete` then refuses,
-   delete a just-registered passkey (it would sign in alone), keep a just-confirmed secret (removing it
-   lowers the floor for whoever holds the password) and tell the owner.
-10. **Stages guard multi-step exchanges.** The first `Advance` sets a stage and later endpoints name it
-    with `At`, so the ordinary endpoint cannot complete an exchange that owes a step. Only the last stage's
-    endpoint calls `Complete`; the recorded methods may already meet the rule earlier.
-11. **A recovery code is spent and recorded together:** `recovery.Spend` and its `Advance` in one
-    transaction where the stores share a database, else a sign-in between them burns the code.
-12. **A step that proves a method** gives back its attempt and resets the challenge's own count; a step
-    with no `Proven` does neither, so repeating it is bounded.
-13. **Mint after `Complete`:** the other order lets one proof mint twice.
-14. **A step-up authorises the request that completes it.** The completion goes to
-    `session.Reauthenticate` when the token is renewed, and always after a credential change that keeps the
-    acting session.
-15. **Before spending, answer from the state an account that cannot finish:** no password and no
-    user-verifying passkey offered is "unavailable", with or without a second factor, and is offered the
-    mailed link that sets a password. A held second factor that cannot be proved (every entry suspended, no
-    unused recovery code) is "unavailable" with or without a password. With no verified address there is no
-    mailed link: verify one first, or an operator helps. No attempt is spent.
-16. **Call `Discard` on every password change or reset, sheet replacement and factor removal** made outside
-    the exchange, and on a change such as the address a mailed code went to, because `Discard` also stops
-    steps that would write before reaching `Complete`. An exchange that changes a credential named in its
-    proofs cannot complete: `Recheck`, write, `Discard`, send the person to sign in.
+1. **Enrolling, replacing and removing each require a fresh proof,** since a stolen session must not plant
+   or drop a factor. Adding the first second factor to an account with none also requires a proof of the
+   mailbox, or a password holder plants a factor that a reset does not remove and locks the owner out.
+2. **Spend a `challenge` attempt before `Verify`:** the cap here is per secret and permanent, the budget
+   there per window.
+3. **`Enrol` returns the secret once;** that response is not cached or logged.
+4. **`Confirm` and `Remove` are credential changes** under the `amr` credential-state contract: do what
+   it asks in the same unit, revoke the other sessions, move the acting one with `session.Reauthenticate`.
+   So is `Import`, whose caller runs one unit that locks the subject, requires the source value unconsumed,
+   imports, consumes it and raises the epoch, or a secret since replaced or removed comes back.
+5. **A store error is never "not enrolled";** the credential reader returns it.
+6. **After `Remove`** with no second factor left, the application decides about the recovery sheet and
+   treats sessions as in 4. A removal never leaves only suspended second-factor entries: a migration
+   placeholder is cleared with it, and a removal that would leave only a marked or unconfirmed passkey is
+   refused.
+7. **On `totp_disabled` tell the owner:** someone holds the first factor. The event is lost if the process
+   dies between count and comparison, so the settings page also shows a `Disabled` state from `Current`.
+8. **The first enrolment leaves a recovery sheet;** without one, a disabled secret and no passkey leaves no
+   way in.
 
-A recovery exchange is stages over the sign-in token: a recovery code (`OpenRecovery`, `Check`, queue the
-mail, `Spend`, `Advance`), an emailed code as the application's brake (never a method), then a new
-authenticator (`Recheck`, write, `Complete`).
+`CountAttempt` and `AdvanceStep` are committed whatever happens to the request, so `Verify` gets a store
+outside the request transaction. `Confirm` counts too: give it such a store, or commit on `ErrInvalidCode`
+and `ErrLocked`.
 
 #### Audit, dependencies, limits
 
-Events: `challenge_started`, `challenge_completed`, `challenge_refused` (reasons `malformed`, `unknown`,
-`input`, `used`, `locked`, `factor_required`, `credential_changed`; at warning). They go through
-`audit.Record`. A refusal whose event cannot be recorded keeps its sentinel and also matches
-`ErrNotRecorded`. A start or completion that cannot be recorded fails: `Start` consumes its record, a
-completion returns nothing, and the challenge stays consumed unless `Consume` rode the caller's
-transaction.
+Events: `totp_enrolled`, `totp_confirmed`, `totp_verified`, `totp_refused` (`malformed`, `unknown`,
+`replayed`, `locked`), `totp_disabled` (`too_many_failures`), `totp_removed`, through `audit.Record`. A
+refusal keeps its sentinel and also matches `ErrNotRecorded`; a disable stands. When the last read of
+`Confirm` fails, the refusal, or the error of a failed `Enable`, also matches `ErrNotRecorded`. Otherwise a logging failure
+fails the call: `Enrol` returns no secret and `Verify` no fact. `Confirm` returns no fact but the
+enrolment stands (undoing it would leave no factor or restore a replaced secret) unless the caller's
+transaction rolls back. A removal stands; in a caller's transaction the caller commits it.
 
-Dependencies: the standard library, `keyring`, `audit`, `store`, `amr`. It does not import `jwtx`.
+Dependencies: the standard library; `keyring`, `audit`, `store`, `amr`.
 
-Out: an email or SMS factor (a mailed code is a stage, never a method); "remember this device" (a second
-long-lived credential with its own theft model); a signed hand-off token; ordering of stages.
-
-Residuals: a password holder can fill the `SignIn` budget each window and keep the owner from the second
-step, or the `Recovery` budget through recovery, and can supersede an open sign-in challenge; passkey
-sign-in stays open and `LockedError` names the subject so the owner can be told. No method clears a
-counter, not even after a password reset, so a short `Window` bounds the wait. A session holder can fill
-that session's step-up counter and, with several stolen sessions, the subject's ceiling. A fixed window
-admits twice the limit across a boundary.
+Out: QR rendering; SHA-256, eight digits or other periods (uneven authenticator support); recovery.
+Residuals: a code is usable for up to 90 seconds (RFC 6238 section 5.2 permits one step; ASVS 6.5.5 asks
+30 seconds). A first-factor holder can disable the secret (NIST SP 800-63B-4 section 3.2.2 requires
+disabling); a subject with no passkey or recovery code then needs an operator to verify them and `Remove`.
+A session alone cannot disable when order 7 of `challenge` is kept: no code is verified before the
+password, and an account without a password is not stepped up on a code. A change of the record that races
+the count of a `Confirm` can leave a disabling unlogged, or logged twice. TOTP is not phishing-resistant.
 
 #### How it is proven
 
-Named attack tests cover spend-before-compare, the parallel budget cap (RFC 4226 section 7.3), each row of
-the budget table, action and session binding, the recovery slot, `Recheck` on discarded, superseded,
-expired and changed exchanges, and the staged-recovery orders, the last against a small application written
-in the package's tests; the example application carries the handler orders. `authtest/challengetest`
-round-trips every field and races seven methods, `Create`, `Spend`, `Advance`, `Consume`, `Charge`,
-`Refund` and `Discard`, with forced interleavings, and its mutant stores (a cap summed over rows, a counter read then
-written, `Advance` unconditioned or leaving two records, among others) must fail it. The library holds no
-database driver, so the SQL of the contract runs on a model of row locks at `READ COMMITTED` that is held
-to what PostgreSQL 17.12 answered for the same pairs of statements. Fuzz: `FuzzHandoffToken`,
-`FuzzExchange_NeverOverBudget` (beside a plain model), `FuzzStoredRecord_FailsClosed` and
-`FuzzRule_NeverGrantsUnbacked`.
-
-Built today: the package and `challengetest`; the runs on SQLite and PostgreSQL arrive with `sqlstore`, the
-handler orders with the complete example.
-
-### 6.14 `totp`: RFC 6238 with a durable replay guard
-
-Designed; not yet built. Its contract is published with the package.
+The RFC 4226 appendix D and RFC 6238 appendix B vectors; tests for single use, the respaced replay, the
+concurrent cap, the disabled floor, copied and pending seals, import and re-enrolment.
+`authtest/totptest` round-trips every field, computes codes with its own implementation, races
+`CountAttempt`, `AdvanceStep`, `Enable`, `Reseal` and `Insert`, checks that the harness's `Importer`
+declaration matches the store, and fails mutant stores (read then write, an equal step accepted, a cap
+that never disables, among others). Fuzz: `FuzzCode`, `FuzzImportSecret`, the URI, the store's answers, and
+a Manager beside a plain model of this contract.
 
 ### 6.15 `recovery`: single-use codes
 
@@ -3696,8 +3487,8 @@ example in CI, because only a browser shows that what `toJSON()` sends is what
 the library accepts, and the suites run against a reference SQLite store
 (`examples/sqlitestore`).
 
-Built today: `flowtest`, `webauthntest`, `tokentest`, `sessiontest`, `attempttest`, `hashtest` and
-`challengetest`; every other suite arrives with its package.
+Built today: `flowtest`, `webauthntest`, `tokentest`, `sessiontest`, `attempttest`, `hashtest` and `totptest`; every other suite arrives with its
+package.
 
 ### 6.22 Examples
 
