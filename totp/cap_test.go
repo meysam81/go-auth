@@ -314,6 +314,27 @@ func TestConfirm_UnknownDisablingIsNotRecorded(t *testing.T) {
 	s.wantEvents(t, "a wrong code", refusedAs(audit.ReasonUnknown))
 }
 
+// The attack: the same, with a right code that Enable then fails to store
+// (CWE-778). The answer keeps the store's error and says an event may be missing.
+func TestConfirm_EnableFaultWithUnknownDisablingIsNotRecorded(t *testing.T) {
+	t.Parallel()
+	s := newScene(t)
+	e := s.enroll(t, subject, now)
+	s.overtake(t, &e)
+	s.st.fails = func(_ int, method string) error {
+		if method == "Enable" || method == "Current" {
+			return errStore
+		}
+		return nil
+	}
+	got, err := s.m.Confirm(t.Context(), s.st, subject, codeAt(t, e.Secret, now), now)
+	if !errors.Is(err, errStore) || !errors.Is(err, audit.ErrNotRecorded) ||
+		errors.Is(err, totp.ErrInvalidCode) || errors.Is(err, totp.ErrLocked) {
+		t.Errorf("error = %v, want the store's and audit.ErrNotRecorded alone", err)
+	}
+	wantZero(t, "a right code", got)
+}
+
 // hangUp ends the request once its attempt is counted, and answers a read of a
 // request that ended with the error of its context.
 type hangUp struct {
