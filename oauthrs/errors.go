@@ -4,7 +4,7 @@ import "errors"
 
 // ErrInvalidToken is every extraction and verification failure: no bearer
 // token, a malformed or repeated Authorization header, a token in the URI
-// query, and a token that is not an active access token from the issuer.
+// query, and a token whose introspection answer breaks a rule of the config.
 var ErrInvalidToken = errors.New("oauthrs: invalid token")
 
 // failure matches ErrInvalidToken and carries a reason for logs only.

@@ -41,11 +41,20 @@ func admin(t *testing.T, status int, header http.Header, body string) (*hydra.Cl
 		}
 	}))
 	t.Cleanup(srv.Close)
-	c, err := hydra.New(hydra.Config{AdminURL: srv.URL, HTTPClient: &http.Client{Timeout: 5 * time.Second}})
+	c, err := hydra.New(hydra.Config{AdminURL: srv.URL, HTTPClient: ownTransport(t)})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	return c, got, &hits
+}
+
+// ownTransport is a client with a transport no other test shares, closed
+// before the server it talks to.
+func ownTransport(t *testing.T) *http.Client {
+	t.Helper()
+	tr := &http.Transport{}
+	t.Cleanup(tr.CloseIdleConnections)
+	return &http.Client{Timeout: 5 * time.Second, Transport: tr}
 }
 
 const created = "2026-11-14T10:00:00Z"
@@ -157,12 +166,39 @@ func TestClient_LoginAndConsentRequests(t *testing.T) {
 		{
 			name: "reject consent", status: http.StatusOK, answer: redirectJSON,
 			call: func(ctx context.Context, c *hydra.Client) (any, error) {
-				return c.RejectConsent(ctx, "cc1", hydra.Reject{Error: "access_denied"})
+				return c.RejectConsent(ctx, "cc1", hydra.Reject{Error: "access_denied", ErrorDescription: "Consent was refused."})
 			},
 			method: http.MethodPut, path: "/admin/oauth2/auth/requests/consent/reject", query: "consent_challenge=cc1",
+			body: `{"error":"access_denied","error_description":"Consent was refused."}`, want: redirectTo,
+		},
+		{
+			name: "reject login without a description", status: http.StatusOK, answer: redirectJSON,
+			call: func(ctx context.Context, c *hydra.Client) (any, error) {
+				return c.RejectLogin(ctx, "lc1", hydra.Reject{Error: "access_denied"})
+			},
+			method: http.MethodPut, path: "/admin/oauth2/auth/requests/login/reject", query: "login_challenge=lc1",
 			body: `{"error":"access_denied"}`, want: redirectTo,
 		},
 	})
+}
+
+// challengeCalls are the six calls about a login or consent challenge, with
+// good arguments.
+var challengeCalls = map[string]func(context.Context, *hydra.Client, string) (any, error){
+	"login":   func(ctx context.Context, c *hydra.Client, ch string) (any, error) { return c.LoginRequest(ctx, ch) },
+	"consent": func(ctx context.Context, c *hydra.Client, ch string) (any, error) { return c.ConsentRequest(ctx, ch) },
+	"accept login": func(ctx context.Context, c *hydra.Client, ch string) (any, error) {
+		return c.AcceptLogin(ctx, ch, hydra.AcceptLogin{Subject: "u1"})
+	},
+	"reject login": func(ctx context.Context, c *hydra.Client, ch string) (any, error) {
+		return c.RejectLogin(ctx, ch, hydra.Reject{Error: "access_denied"})
+	},
+	"accept consent": func(ctx context.Context, c *hydra.Client, ch string) (any, error) {
+		return c.AcceptConsent(ctx, ch, hydra.AcceptConsent{})
+	},
+	"reject consent": func(ctx context.Context, c *hydra.Client, ch string) (any, error) {
+		return c.RejectConsent(ctx, ch, hydra.Reject{Error: "access_denied"})
+	},
 }
 
 // An unknown, expired or answered challenge is one sentinel whatever Hydra's
@@ -170,38 +206,12 @@ func TestClient_LoginAndConsentRequests(t *testing.T) {
 // refused before any request.
 func TestClient_ChallengeFailures(t *testing.T) {
 	t.Parallel()
-	calls := map[string]func(context.Context, *hydra.Client, string) error{
-		"login": func(ctx context.Context, c *hydra.Client, ch string) error {
-			_, err := c.LoginRequest(ctx, ch)
-			return err
-		},
-		"accept login": func(ctx context.Context, c *hydra.Client, ch string) error {
-			_, err := c.AcceptLogin(ctx, ch, hydra.AcceptLogin{Subject: "u1"})
-			return err
-		},
-		"reject login": func(ctx context.Context, c *hydra.Client, ch string) error {
-			_, err := c.RejectLogin(ctx, ch, hydra.Reject{Error: "access_denied"})
-			return err
-		},
-		"consent": func(ctx context.Context, c *hydra.Client, ch string) error {
-			_, err := c.ConsentRequest(ctx, ch)
-			return err
-		},
-		"accept consent": func(ctx context.Context, c *hydra.Client, ch string) error {
-			_, err := c.AcceptConsent(ctx, ch, hydra.AcceptConsent{})
-			return err
-		},
-		"reject consent": func(ctx context.Context, c *hydra.Client, ch string) error {
-			_, err := c.RejectConsent(ctx, ch, hydra.Reject{Error: "access_denied"})
-			return err
-		},
-	}
-	for name, do := range calls {
+	for name, do := range challengeCalls {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			for status, want := range map[int]bool{404: true, 409: true, 410: true, 500: false, 400: false} {
+			for status, want := range map[int]bool{404: false, 409: true, 410: true, 500: false, 400: false} {
 				c, _, _ := admin(t, status, nil, `{"error":"x"}`)
-				if err := do(t.Context(), c, "ch1"); err == nil || errors.Is(err, hydra.ErrInvalidChallenge) != want {
+				if _, err := do(t.Context(), c, "ch1"); err == nil || errors.Is(err, hydra.ErrInvalidChallenge) != want {
 					t.Errorf("status %d: err = %v, want ErrInvalidChallenge %v", status, err, want)
 				}
 			}
@@ -214,12 +224,12 @@ func TestClient_ChallengeFailures(t *testing.T) {
 				`not json`:                                                 false,
 			} {
 				c, _, _ := admin(t, http.StatusUnauthorized, nil, body)
-				if err := do(t.Context(), c, "ch1"); err == nil || errors.Is(err, hydra.ErrInvalidChallenge) != want {
+				if _, err := do(t.Context(), c, "ch1"); err == nil || errors.Is(err, hydra.ErrInvalidChallenge) != want {
 					t.Errorf("401 %s: err = %v, want ErrInvalidChallenge %v", body, err, want)
 				}
 			}
 			c, _, hits := admin(t, http.StatusOK, nil, redirectJSON)
-			if err := do(t.Context(), c, ""); !errors.Is(err, hydra.ErrInvalidChallenge) || hits.Load() != 0 {
+			if _, err := do(t.Context(), c, ""); !errors.Is(err, hydra.ErrInvalidChallenge) || hits.Load() != 0 {
 				t.Errorf("empty challenge: err = %v after %d requests", err, hits.Load())
 			}
 		})
@@ -276,6 +286,9 @@ func second[T any](_ T, err error) error { return err }
 
 func TestNew_Refuses(t *testing.T) {
 	t.Parallel()
+	if c, err := hydra.New(hydra.Config{AdminURL: "http://hydra-admin:4445", HTTPClient: &http.Client{Timeout: time.Second}}); err != nil || c == nil {
+		t.Fatalf("New refused a good config: %v", err)
+	}
 	for name, cfg := range map[string]hydra.Config{
 		"no client":     {AdminURL: "http://hydra-admin:4445"},
 		"no timeout":    {AdminURL: "http://hydra-admin:4445", HTTPClient: &http.Client{}},

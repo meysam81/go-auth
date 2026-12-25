@@ -27,14 +27,17 @@
 # Format: <package path relative to the module root> <floor percent | none>
 amr 98
 audit 98
-hydra 93.2
+hydra 96.6
 internal/outbound 98
+jwtx 98
 keyring 92
-oauthrs 87.2
+oauthrs 97.3
+session 97.3
 store 98
 webauthn 98
 authtest none
 authtest/flowtest none
+authtest/sessiontest none
 authtest/webauthntest none
 examples/passkeys none
 internal/mutant none
