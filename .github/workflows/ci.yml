@@ -103,55 +103,7 @@ jobs:
       - name: Enforce per-package coverage floor
         if: matrix.go == 'go.mod'
         run: |
-          cat > /tmp/coverage-floor.awk <<'AWK'
-          FNR == NR {
-            if ($0 ~ /^[[:space:]]*(#|$)/) next
-            floor[$1] = $2 + 0
-            order[++nfloor] = $1
-            next
-          }
-          /^mode:/ { next }
-          {
-            path = $1
-            sub(/:[0-9]+\.[0-9]+,[0-9]+\.[0-9]+$/, "", path)
-            sub("^" module "/", "", path)
-            slash = 0
-            for (i = length(path); i > 0; i--) {
-              if (substr(path, i, 1) == "/") { slash = i; break }
-            }
-            pkg = (slash > 0) ? substr(path, 1, slash - 1) : "."
-            total[pkg] += $2
-            if ($3 > 0) covered[pkg] += $2
-            seen[pkg] = 1
-          }
-          END {
-            fail = 0
-            for (i = 1; i <= nfloor; i++) {
-              pkg = order[i]
-              if (!(pkg in seen)) {
-                printf "FAIL  %-18s   ----   recorded in .coverage-floor but absent from the profile: the package was renamed or removed, or its tests stopped being built\n", pkg
-                fail = 1
-                continue
-              }
-              pct = (total[pkg] > 0) ? covered[pkg] * 100.0 / total[pkg] : 0.0
-              if (pct + 0.05 < floor[pkg]) {
-                printf "FAIL  %-18s %6.1f%%  below floor %d%%\n", pkg, pct, floor[pkg]
-                fail = 1
-              } else {
-                printf "ok    %-18s %6.1f%%  floor %d%%\n", pkg, pct, floor[pkg]
-              }
-            }
-            for (pkg in seen) {
-              if (!(pkg in floor)) {
-                pct = (total[pkg] > 0) ? covered[pkg] * 100.0 / total[pkg] : 0.0
-                printf "FAIL  %-18s %6.1f%%  no floor recorded; add it to .coverage-floor\n", pkg, pct
-                fail = 1
-              }
-            }
-            exit fail
-          }
-          AWK
-          if ! awk -v module="$(go list -m)" -f /tmp/coverage-floor.awk \
+          if ! awk -v module="$(go list -m)" -f .github/coverage-floor.awk \
             .coverage-floor coverage.txt; then
             echo "::error::the per-package coverage gate failed; see the FAIL lines above and .coverage-floor"
             exit 1
@@ -499,17 +451,42 @@ jobs:
           GOAUTH_TEST_HYDRA_PUBLIC_URL: http://127.0.0.1:4444
         run: go test -tags interop -race -shuffle=on -count=1 -v ./internal/interop
 
-  # The authtest conformance suites against a real database: the reference
-  # SQLite store in examples/sqlitestore runs the flowtest and
-  # webauthntest suites, plus the SQL-specific cases the suites cannot see
-  # (time precision and zone, BLOB columns, the conditional updates under
-  # concurrent callers). It is its own module, so the driver never enters the
-  # library's dependency graph.
+  # sqlstore on real databases: the authtest suites, forced interleavings, broken
+  # statements that must fail, and every failure in the middle of a method, on
+  # SQLite and on the oldest and the newest PostgreSQL that sqlstore supports. SQLite
+  # has one writer and hides most races, so the job needs the server; without its
+  # address the tests fail here and do not skip. They are a module of their own
+  # (internal/sqltest), so no driver enters the library's dependency graph.
   sql-store:
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The version named here is the one the digest holds; both move together.
+        # The steps that do not depend on the server run on the newest entry only.
+        include:
+          - postgres: 15-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
+            newest: false
+          - postgres: 19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
+            newest: true
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        ports:
+          - 127.0.0.1:5432:5432
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust # reachable from this runner only
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    defaults:
+      run:
+        working-directory: internal/sqltest
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -518,19 +495,67 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version-file: examples/sqlitestore/go.mod
+          go-version-file: internal/sqltest/go.mod
           cache-dependency-path: |
             go.sum
-            examples/sqlitestore/go.sum
-      - name: Run the conformance suites on SQLite
-        working-directory: examples/sqlitestore
+            internal/sqltest/go.sum
+      # The module replaces the library with this tree, so a dependency change at
+      # the root changes its go.mod too (Renovate tidies both: gomodTidyAll in
+      # renovate.json on main).
+      - name: go.mod and go.sum are tidy
+        if: matrix.newest
+        run: go mod tidy -diff || { echo "::error::run go mod tidy in internal/sqltest after changing the root go.mod"; exit 1; }
+      - name: Run go vet
+        run: go vet ./...
+      - name: golangci-lint
+        if: matrix.newest
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        with:
+          version: v2.15
+          args: --timeout=5m
+          working-directory: internal/sqltest
+      # -parallel 4: the tests count their connections, and four broken variants at
+      # a time are what the server has room for (docs/ci.md).
+      - name: Run the tests on SQLite and PostgreSQL
+        env:
+          GOAUTH_TEST_POSTGRES_DSN: postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable
+        run: >-
+          go test -race -shuffle=on -count=1 -parallel 4 -timeout 25m
+          -coverpkg=github.com/meysam81/go-auth/v2/sqlstore/... -covermode=atomic -coverprofile=coverage.txt ./...
+      # The root module's floors for sqlstore hold without a database, so they stop
+      # short of every statement that runs; those have their floors here.
+      - name: Enforce the coverage floors of the database paths
         run: |
-          # The module replaces the library with this tree, so a dependency
-          # change at the root changes its go.mod too (Renovate tidies both:
-          # gomodTidyAll in renovate.json on main).
-          go mod tidy -diff || { echo "::error::run go mod tidy in examples/sqlitestore after changing the root go.mod"; exit 1; }
-          go vet ./...
-          go test -race -count=1 ./...
+          if ! awk -v module=github.com/meysam81/go-auth/v2 \
+            -f ../../.github/coverage-floor.awk .coverage-floor coverage.txt; then
+            echo "::error::the coverage gate of sqlstore failed; see the FAIL lines above and internal/sqltest/.coverage-floor"
+            exit 1
+          fi
+      - name: Upload coverage to Codecov
+        if: matrix.newest
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+        with:
+          files: ./internal/sqltest/coverage.txt
+          flags: unittests
+          name: codecov-sqlstore
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}
+      # As in the govulncheck job, which does not see this module: a current
+      # toolchain, or every advisory fixed since is reported.
+      - name: Setup the newest Go
+        if: matrix.newest
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: stable
+          cache: false
+      - name: Run govulncheck
+        if: matrix.newest
+        env:
+          # renovate: go=golang.org/x/vuln
+          GOVULNCHECK_VERSION: v1.10.0
+        run: |
+          go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+          govulncheck -test ./...
 
   # The squash commit takes the pull request's title (the repository setting
   # in docs/ci.md), and release-please reads that commit to choose the next
