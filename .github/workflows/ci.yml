@@ -512,8 +512,23 @@ jobs:
           DSN: memory
           DEV: "true"
           SECRETS_SYSTEM: ${{ github.sha }} # Hydra needs some value; nothing outside this run trusts it
-          TTL_LOGIN_CONSENT_REQUEST: 15s
+          TTL_LOGIN_CONSENT_REQUEST: 1h # longer than the job, so no flow depends on its speed
+          OIDC_DYNAMIC_CLIENT_REGISTRATION_ENABLED: "true" # anyone can then register a client of any size
           URLS_SELF_ISSUER: http://127.0.0.1:4444/
+          URLS_LOGIN: http://127.0.0.1:1/login
+          URLS_CONSENT: http://127.0.0.1:1/consent
+      # The tests of expiry alone talk to this one.
+      hydra-expiring:
+        image: oryd/hydra:v26.2.0@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9
+        ports:
+          - 127.0.0.1:4446:4444
+          - 127.0.0.1:4447:4445
+        env:
+          DSN: memory
+          DEV: "true"
+          SECRETS_SYSTEM: ${{ github.sha }}
+          TTL_LOGIN_CONSENT_REQUEST: 15s # loginConsentTTL in the tests
+          URLS_SELF_ISSUER: http://127.0.0.1:4446/
           URLS_LOGIN: http://127.0.0.1:1/login
           URLS_CONSENT: http://127.0.0.1:1/consent
     steps:
@@ -533,6 +548,8 @@ jobs:
         env:
           GOAUTH_TEST_HYDRA_ADMIN_URL: http://127.0.0.1:4445
           GOAUTH_TEST_HYDRA_PUBLIC_URL: http://127.0.0.1:4444
+          GOAUTH_TEST_HYDRA_EXPIRING_ADMIN_URL: http://127.0.0.1:4447
+          GOAUTH_TEST_HYDRA_EXPIRING_PUBLIC_URL: http://127.0.0.1:4446
         run: go test -tags interop -race -shuffle=on -count=1 -v ./internal/interop
 
   # sqlstore on real databases: the authtest suites, forced interleavings, broken

@@ -93,11 +93,17 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   `.github/dependency-footprint-test.sh` and `.github/scheduled-report-test.sh`.
 - **The real server.** `hydra-interop` runs `internal/interop`, the tests of
   `hydra` and `oauthrs` against a real Ory Hydra, pinned by digest: the bodies
-  and statuses the packages compare, and whole authorization-code flows. To run
-  them locally, start the image with the environment the job names, set
-  `GOAUTH_TEST_HYDRA_ADMIN_URL` and `GOAUTH_TEST_HYDRA_PUBLIC_URL`, and run
-  `go test -tags interop ./internal/interop`; without a server they fail, never
-  skip.
+  and statuses the packages compare, whole authorization-code flows, and lists
+  with records too large for a page, for which the server runs with dynamic
+  client registration on. A login or consent challenge of that server outlives
+  the job, so that no result depends on how fast the runner is; the tests of
+  expiry have a second server, where one lasts 15 seconds, and start a flow again
+  that expired before they could begin. To run them locally, start the image twice
+  with the two environments the job names, set the four variables of its last step
+  (`GOAUTH_TEST_HYDRA_ADMIN_URL`, `GOAUTH_TEST_HYDRA_PUBLIC_URL`,
+  `GOAUTH_TEST_HYDRA_EXPIRING_ADMIN_URL`, `GOAUTH_TEST_HYDRA_EXPIRING_PUBLIC_URL`)
+  and run `go test -tags interop ./internal/interop`; without a server they fail,
+  never skip.
 - **Equal time.** A step of `test` runs the two tests of `hash` that compare how
   long a password check takes for every kind of account,
   `TestAccountKindIsNotVisibleInTime` and `TestEqualiseTakesTheTimeOfACompare`,

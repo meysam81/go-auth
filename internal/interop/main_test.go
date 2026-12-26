@@ -6,6 +6,7 @@
 package interop_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -14,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -21,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -37,30 +40,44 @@ const (
 	consentPath = "/admin/oauth2/auth/requests/consent"
 )
 
-// adminURL and publicURL are the server's two addresses, without a final
-// slash. Its issuer is configured as publicURL plus "/", and is never read
-// from a token.
+// server is where one Hydra answers: its admin API and its public port, each
+// without a final slash.
+type server struct{ admin, public string }
+
+// adminURL and publicURL are the two addresses of the server that nearly every
+// test talks to. Its challenges outlive the run, so that no result depends on how
+// fast a flow goes. Its issuer is configured as publicURL plus "/", and is never
+// read from a token.
 var adminURL, publicURL string
 
+// expiring is a second server, for the tests of expiry alone: there a challenge
+// is refused once it is older than loginConsentTTL.
+var expiring server
+
 func TestMain(m *testing.M) {
-	adminURL = strings.TrimSuffix(os.Getenv("GOAUTH_TEST_HYDRA_ADMIN_URL"), "/")
-	publicURL = strings.TrimSuffix(os.Getenv("GOAUTH_TEST_HYDRA_PUBLIC_URL"), "/")
-	if adminURL == "" || publicURL == "" {
-		fmt.Fprintln(os.Stderr, "interop: set GOAUTH_TEST_HYDRA_ADMIN_URL and GOAUTH_TEST_HYDRA_PUBLIC_URL to a running Ory Hydra (docs/ci.md)")
-		os.Exit(1)
+	for name, to := range map[string]*string{
+		"GOAUTH_TEST_HYDRA_ADMIN_URL": &adminURL, "GOAUTH_TEST_HYDRA_PUBLIC_URL": &publicURL,
+		"GOAUTH_TEST_HYDRA_EXPIRING_ADMIN_URL": &expiring.admin, "GOAUTH_TEST_HYDRA_EXPIRING_PUBLIC_URL": &expiring.public,
+	} {
+		if *to = strings.TrimSuffix(os.Getenv(name), "/"); *to == "" {
+			fmt.Fprintf(os.Stderr, "interop: set %s to a running Ory Hydra (docs/ci.md)\n", name)
+			os.Exit(1)
+		}
 	}
-	if err := awaitReady(60 * time.Second); err != nil {
-		fmt.Fprintf(os.Stderr, "interop: Hydra is not ready: %v\n", err)
-		os.Exit(1)
+	for _, base := range []string{adminURL, expiring.admin} {
+		if err := awaitReady(base, 60*time.Second); err != nil {
+			fmt.Fprintf(os.Stderr, "interop: Hydra at %s is not ready: %v\n", base, err)
+			os.Exit(1)
+		}
 	}
 	os.Exit(m.Run())
 }
 
-func awaitReady(limit time.Duration) error {
+func awaitReady(base string, limit time.Duration) error {
 	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{}}
 	defer client.CloseIdleConnections()
 	for deadline := time.Now().Add(limit); ; time.Sleep(250 * time.Millisecond) {
-		status, _, err := exchange(context.Background(), client, http.MethodGet, adminURL+"/health/ready", "", "")
+		status, _, err := exchange(context.Background(), client, http.MethodGet, base+"/health/ready", "", "")
 		if err == nil && status == http.StatusOK {
 			return nil
 		}
@@ -99,12 +116,70 @@ func (s serial) RoundTrip(r *http.Request) (*http.Response, error) {
 	return s.next.RoundTrip(r)
 }
 
-// own is a client with a transport no other caller shares.
+// own is a client with a transport no other caller shares. Its Timeout only ends
+// a run that hangs: it also covers the wait for the requests of other tests.
 func own(t *testing.T) *http.Client {
 	t.Helper()
 	tr := &http.Transport{}
 	t.Cleanup(tr.CloseIdleConnections)
-	return &http.Client{Timeout: 30 * time.Second, Transport: serial{tr}}
+	return &http.Client{Timeout: 5 * time.Minute, Transport: serial{tr}}
+}
+
+// Hydra v26.2.0 gives up on a request whose body has not come after 5 seconds
+// and on an answer it has not sent after 10 (measured). On a busy machine that
+// ends a call about a record of megabytes, which says nothing about what the
+// server would have answered: such a call is made again, at most cutLimit times
+// in all.
+const cutLimit = 20
+
+// whole reads an answer of the admin API to its end, and asks again when the
+// server cut it. Only a POST, which registers a client, may not be repeated: each
+// answer to a challenge has a redirect of its own, and a removal that was done
+// is done.
+type whole struct{ next http.RoundTripper }
+
+func (w whole) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodPost {
+		return w.next.RoundTrip(r)
+	}
+	var cut error
+	for range cutLimit {
+		again := r.Clone(r.Context())
+		if r.GetBody != nil {
+			var err error
+			if again.Body, err = r.GetBody(); err != nil {
+				return nil, err
+			}
+		}
+		resp, err := w.next.RoundTrip(again)
+		if err == nil {
+			var b []byte
+			b, err = io.ReadAll(resp.Body)
+			if err = errors.Join(err, resp.Body.Close()); err == nil {
+				resp.Body = io.NopCloser(bytes.NewReader(b))
+				return resp, nil
+			}
+		}
+		cut = err
+		if !isCut(err) || r.Context().Err() != nil {
+			break
+		}
+	}
+	return nil, cut
+}
+
+// isCut reports whether the server ended the connection before its answer did.
+func isCut(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, net.ErrClosed)
+}
+
+// patient is own for the admin API: a cut answer is no answer.
+func patient(t *testing.T) *http.Client {
+	t.Helper()
+	c := own(t)
+	c.Transport = whole{c.Transport}
+	return c
 }
 
 // raw is what the server itself said, without the packages under test.
@@ -114,7 +189,7 @@ func raw(t *testing.T, method, target, body string) (status int, answer string) 
 	if body != "" {
 		contentType = "application/json"
 	}
-	status, answer, err := exchange(t.Context(), own(t), method, target, contentType, body)
+	status, answer, err := exchange(t.Context(), patient(t), method, target, contentType, body)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, target, err)
 	}
@@ -124,7 +199,7 @@ func raw(t *testing.T, method, target, body string) (status int, answer string) 
 // admin is a hydra.Client for the admin API at base.
 func admin(t *testing.T, base string) *hydra.Client {
 	t.Helper()
-	c, err := hydra.New(hydra.Config{AdminURL: base, HTTPClient: own(t)})
+	c, err := hydra.New(hydra.Config{AdminURL: base, HTTPClient: patient(t)})
 	if err != nil {
 		t.Fatalf("hydra.New: %v", err)
 	}
@@ -175,12 +250,18 @@ type registered struct {
 
 func newClient(t *testing.T, r registration) registered {
 	t.Helper()
+	return newClientAt(t, adminURL, r)
+}
+
+// newClientAt is newClient at the server whose admin API is at base.
+func newClientAt(t *testing.T, base string, r registration) registered {
+	t.Helper()
 	r.Name = "interop " + rand.Text()
 	body, err := json.Marshal(r) //nolint:gosec // G117: the secret is made for this run and sent to register the client
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, answer := raw(t, http.MethodPost, adminURL+"/admin/clients", string(body))
+	status, answer := raw(t, http.MethodPost, base+"/admin/clients", string(body))
 	c := registered{Secret: r.Secret}
 	if err := json.Unmarshal([]byte(answer), &c); err != nil || status != http.StatusCreated || c.ID == "" {
 		t.Fatalf("register a client: %d %s (%v)", status, answer, err)
@@ -192,7 +273,13 @@ func newClient(t *testing.T, r registration) registered {
 // request audience.
 func publicClient(t *testing.T, audience ...string) registered {
 	t.Helper()
-	return newClient(t, registration{
+	return publicClientAt(t, adminURL, audience...)
+}
+
+// publicClientAt is publicClient at the server whose admin API is at base.
+func publicClientAt(t *testing.T, base string, audience ...string) registered {
+	t.Helper()
+	return newClientAt(t, base, registration{
 		AuthMethod: "none", GrantTypes: []string{"authorization_code", "refresh_token"},
 		RedirectURIs: []string{callbackURL}, Scope: scopeRead + " " + scopeWrite + " " + offline, Audience: audience,
 	})
@@ -215,32 +302,75 @@ func newBrowser(t *testing.T) *http.Client {
 // it is answered with.
 func redirected(t *testing.T, browser *http.Client, to string) url.Values {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, to, http.NoBody)
+	q, err := tryRedirected(t.Context(), browser, to)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return q
+}
+
+func tryRedirected(ctx context.Context, browser *http.Client, to string) (url.Values, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, to, http.NoBody)
+	if err != nil {
+		return nil, err
 	}
 	resp, err := browser.Do(req)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	if err = resp.Body.Close(); err != nil {
-		t.Fatal(err)
+	if closeErr := resp.Body.Close(); closeErr != nil {
+		return nil, closeErr
 	}
 	loc, err := resp.Location()
 	if err != nil {
-		t.Fatalf("status %d without a redirect: %v", resp.StatusCode, err)
+		return nil, fmt.Errorf("status %d without a redirect: %w", resp.StatusCode, err)
 	}
-	return loc.Query()
+	return loc.Query(), nil
 }
 
 // follow is redirected for one parameter, which the redirect must carry.
 func follow(t *testing.T, browser *http.Client, to, param string) string {
 	t.Helper()
-	q := redirected(t, browser, to)
-	if q.Get(param) == "" {
-		t.Fatalf("redirected with %v, want a %s", q, param)
+	got, err := tryFollow(t.Context(), browser, to, param)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return q.Get(param)
+	return got
+}
+
+// errExpired is a redirect that says that the flow outlasted its challenge.
+var errExpired = errors.New("the challenge has expired")
+
+func tryFollow(ctx context.Context, browser *http.Client, to, param string) (string, error) {
+	q, err := tryRedirected(ctx, browser, to)
+	switch {
+	case err != nil:
+		return "", err
+	case q.Get("error") == "request_unauthorized":
+		return "", fmt.Errorf("%w: redirected with %v, want a %s", errExpired, q, param)
+	case q.Get(param) == "":
+		return "", fmt.Errorf("redirected with %v, want a %s", q, param)
+	}
+	return q.Get(param), nil
+}
+
+// restarted returns what attempt returns, which runs a flow from its start. When
+// it fails for a reason that says how slow the machine was, and nothing about the
+// server's answers, a new flow starts, at most cutLimit in all.
+func restarted[T any](t *testing.T, what string, slow func(error) bool, attempt func() (T, error)) T {
+	t.Helper()
+	var got T
+	var err error
+	for range cutLimit {
+		if got, err = attempt(); err == nil {
+			return got
+		}
+		if !slow(err) {
+			t.Fatalf("the flow failed: %v", err)
+		}
+	}
+	t.Fatalf("%s in every one of %d flows, the last one: %v", what, cutLimit, err)
+	return got
 }
 
 // begin starts an authorization-code flow with PKCE and returns its login
@@ -248,6 +378,16 @@ func follow(t *testing.T, browser *http.Client, to, param string) string {
 // nothing.
 func begin(t *testing.T, browser *http.Client, client registered, audience string) (challenge, verifier string) {
 	t.Helper()
+	challenge, verifier, err := tryBegin(t.Context(), publicURL, browser, client, audience, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return challenge, verifier
+}
+
+// tryBegin is begin at the server whose public port is at base, with extra at the
+// end of the request's URL.
+func tryBegin(ctx context.Context, base string, browser *http.Client, client registered, audience, extra string) (challenge, verifier string, err error) {
 	verifier = rand.Text() + rand.Text()
 	sum := sha256.Sum256([]byte(verifier))
 	q := url.Values{
@@ -258,7 +398,8 @@ func begin(t *testing.T, browser *http.Client, client registered, audience strin
 	if audience != "" {
 		q.Set("audience", audience)
 	}
-	return follow(t, browser, publicURL+"/oauth2/auth?"+q.Encode(), "login_challenge"), verifier
+	challenge, err = tryFollow(ctx, browser, base+"/oauth2/auth?"+q.Encode()+extra, "login_challenge")
+	return challenge, verifier, err
 }
 
 // tokens is the token endpoint's answer.
@@ -269,20 +410,38 @@ type tokens struct {
 
 func token(t *testing.T, form url.Values) tokens {
 	t.Helper()
-	status, answer, err := exchange(t.Context(), own(t), http.MethodPost, publicURL+"/oauth2/token", "application/x-www-form-urlencoded", form.Encode())
+	got, err := tryToken(t, form)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out tokens
-	if err := json.Unmarshal([]byte(answer), &out); err != nil || status != http.StatusOK || out.Access == "" {
-		t.Fatalf("token endpoint: %d %s (%v)", status, answer, err)
+	return got
+}
+
+func tryToken(t *testing.T, form url.Values) (tokens, error) {
+	t.Helper()
+	status, answer, err := exchange(t.Context(), own(t), http.MethodPost, publicURL+"/oauth2/token", "application/x-www-form-urlencoded", form.Encode())
+	if err != nil {
+		return tokens{}, err
 	}
-	return out
+	var out tokens
+	if json.Unmarshal([]byte(answer), &out) != nil || status != http.StatusOK || out.Access == "" {
+		return tokens{}, fmt.Errorf("token endpoint: %d %s", status, answer)
+	}
+	return out, nil
 }
 
 func redeem(t *testing.T, client registered, code, verifier string) tokens {
 	t.Helper()
-	return token(t, url.Values{"grant_type": {"authorization_code"}, "client_id": {client.ID}, "code": {code},
+	got, err := tryRedeem(t, client, code, verifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func tryRedeem(t *testing.T, client registered, code, verifier string) (tokens, error) {
+	t.Helper()
+	return tryToken(t, url.Values{"grant_type": {"authorization_code"}, "client_id": {client.ID}, "code": {code},
 		"redirect_uri": {callbackURL}, "code_verifier": {verifier}})
 }
 

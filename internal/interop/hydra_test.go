@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/meysam81/go-auth/v2/hydra"
 )
@@ -23,8 +22,8 @@ type challengeCall struct {
 	do                              func(context.Context, *hydra.Client, string) error
 }
 
-func (c challengeCall) target(challenge string) string {
-	return adminURL + c.path + "?" + url.Values{c.param: {challenge}}.Encode()
+func (c challengeCall) target(base, challenge string) string {
+	return base + c.path + "?" + url.Values{c.param: {challenge}}.Encode()
 }
 
 var challengeCalls = []challengeCall{
@@ -99,7 +98,7 @@ func TestInterop_Hydra_NotFoundBodies(t *testing.T) {
 	t.Parallel()
 	c := admin(t, adminURL)
 	for _, call := range challengeCalls {
-		status, answer := raw(t, call.method, call.target(rand.Text()), call.body)
+		status, answer := raw(t, call.method, call.target(adminURL, rand.Text()), call.body)
 		if status != http.StatusNotFound || strings.TrimSpace(answer) != `{"error":"Not Found","error_description":"Unable to locate the requested resource"}` {
 			t.Errorf("%s: the server answered %d %s", call.name, status, answer)
 		}
@@ -370,45 +369,6 @@ func (f twoAnswers) leadsOn(t *testing.T, i int, to string) {
 	got := verify(t, introspector(t, nil), redeem(t, f.client, follow(t, f.browser, to, "code"), f.verifier).Access)
 	if !slices.Equal(got.Scopes, f.grants[i].GrantScope) || !slices.Equal(got.Audience, f.grants[i].GrantAudience) {
 		t.Errorf("token = %+v, want %+v", got, f.grants[i])
-	}
-}
-
-// A challenge older than the server's ttl.login_consent_request, 15 s in this
-// run, is answered 401 request_unauthorized.
-func TestInterop_Hydra_ExpiredChallenge(t *testing.T) {
-	t.Parallel()
-	c := admin(t, adminURL)
-	challenge, _ := begin(t, newBrowser(t), publicClient(t), "")
-	if _, err := c.LoginRequest(t.Context(), challenge); err != nil {
-		t.Fatalf("a fresh challenge: %v", err)
-	}
-	expire(t, challengeCalls[:3], challenge)
-}
-
-// A consent challenge expires like a login challenge.
-func TestInterop_Hydra_ExpiredConsentChallenge(t *testing.T) {
-	t.Parallel()
-	a := acceptedLogin(t)
-	expire(t, challengeCalls[3:], follow(t, a.browser, a.next, "consent_challenge"))
-}
-
-// expire waits until the server refuses challenge as too old, and requires
-// ErrInvalidChallenge of every call about it. The first call reads it.
-func expire(t *testing.T, calls []challengeCall, challenge string) {
-	t.Helper()
-	read := calls[0]
-	status, answer := raw(t, read.method, read.target(challenge), ``)
-	for deadline := time.Now().Add(40 * time.Second); status == http.StatusOK && time.Now().Before(deadline); {
-		time.Sleep(time.Second)
-		status, answer = raw(t, read.method, read.target(challenge), ``)
-	}
-	if status != http.StatusUnauthorized || !strings.Contains(answer, `"error":"request_unauthorized"`) {
-		t.Fatalf("the server answered %d %s; does it run with TTL_LOGIN_CONSENT_REQUEST=15s?", status, answer)
-	}
-	for _, call := range calls {
-		if err := call.do(t.Context(), admin(t, adminURL), challenge); !errors.Is(err, hydra.ErrInvalidChallenge) {
-			t.Errorf("%s: err = %v, want ErrInvalidChallenge", call.name, err)
-		}
 	}
 }
 
