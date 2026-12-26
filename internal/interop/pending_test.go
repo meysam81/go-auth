@@ -35,8 +35,9 @@ func tryAcceptedLogin(t *testing.T, at server) (accepted, error) {
 		return accepted{}, err
 	}
 	a.verifier = verifier
-	a.next, err = admin(t, at.admin).AcceptLogin(t.Context(), login, hydra.AcceptLogin{Subject: a.subject, Remember: true})
-	return a, err
+	c, said := listening(t, at.admin)
+	a.next, err = c.AcceptLogin(t.Context(), login, hydra.AcceptLogin{Subject: a.subject, Remember: true})
+	return a, said.explain(err)
 }
 
 func acceptedConsent(t *testing.T) accepted {
@@ -58,8 +59,9 @@ func tryAcceptedConsent(t *testing.T, at server) (accepted, error) {
 	if err != nil {
 		return accepted{}, err
 	}
-	a.next, err = admin(t, at.admin).AcceptConsent(t.Context(), consent, hydra.AcceptConsent{GrantScope: []string{scopeRead, offline}, Remember: true})
-	return a, err
+	c, said := listening(t, at.admin)
+	a.next, err = c.AcceptConsent(t.Context(), consent, hydra.AcceptConsent{GrantScope: []string{scopeRead, offline}, Remember: true})
+	return a, said.explain(err)
 }
 
 // A grant or a sign-in begins when the browser follows the accept's redirect,

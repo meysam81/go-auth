@@ -3,7 +3,10 @@
 package interop_test
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -15,12 +18,62 @@ import (
 // loginConsentTTL is the ttl.login_consent_request of the expiring server.
 const loginConsentTTL = 15 * time.Second
 
+// refusal keeps the last answer of the admin API that was an error:
+// hydra.ErrInvalidChallenge does not say which one it was.
+type refusal struct {
+	next   http.RoundTripper
+	status int
+	answer string
+}
+
+func (r *refusal) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := r.next.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < http.StatusBadRequest {
+		return resp, nil
+	}
+	b, err := io.ReadAll(resp.Body) // whole has read it: closing it cannot fail
+	if err != nil {
+		return nil, err
+	}
+	r.status, r.answer, resp.Body = resp.StatusCode, string(b), io.NopCloser(bytes.NewReader(b))
+	return resp, nil
+}
+
+// explain adds to err what the server said, and errExpired only when that was
+// that the request has expired.
+func (r *refusal) explain(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, hydra.ErrInvalidChallenge) && r.status == http.StatusUnauthorized && strings.Contains(r.answer, saysExpired):
+		return fmt.Errorf("%w: %w: %s", errExpired, err, r.answer)
+	}
+	return fmt.Errorf("%w: the server's last error was %d %s", err, r.status, r.answer)
+}
+
+// listening is admin with the server's own words kept.
+func listening(t *testing.T, base string) (*hydra.Client, *refusal) {
+	t.Helper()
+	httpClient := patient(t)
+	said := &refusal{next: httpClient.Transport}
+	httpClient.Transport = said
+	c, err := hydra.New(hydra.Config{AdminURL: base, HTTPClient: httpClient})
+	if err != nil {
+		t.Fatalf("hydra.New: %v", err)
+	}
+	return c, said
+}
+
 // inTime runs a flow at the expiring server up to what a test of expiry starts
-// from. A flow that expired at any step on the way there starts over.
+// from. A flow that the server called expired at any step on the way there starts
+// over; every other refusal fails the test.
 func inTime[T any](t *testing.T, attempt func() (T, error)) T {
 	t.Helper()
 	return restarted(t, "a challenge expired after "+loginConsentTTL.String()+", before the test could begin,", func(err error) bool {
-		return errors.Is(err, errExpired) || errors.Is(err, hydra.ErrInvalidChallenge)
+		return errors.Is(err, errExpired)
 	}, attempt)
 }
 
@@ -33,8 +86,9 @@ func TestInterop_Hydra_ExpiredChallenge(t *testing.T) {
 		if err != nil {
 			return "", err
 		}
-		_, err = admin(t, expiring.admin).LoginRequest(t.Context(), challenge)
-		return challenge, err
+		c, said := listening(t, expiring.admin)
+		_, err = c.LoginRequest(t.Context(), challenge)
+		return challenge, said.explain(err)
 	}))
 }
 
@@ -50,8 +104,9 @@ func TestInterop_Hydra_ExpiredConsentChallenge(t *testing.T) {
 		if err != nil {
 			return "", err
 		}
-		_, err = admin(t, expiring.admin).ConsentRequest(t.Context(), challenge)
-		return challenge, err
+		c, said := listening(t, expiring.admin)
+		_, err = c.ConsentRequest(t.Context(), challenge)
+		return challenge, said.explain(err)
 	}))
 }
 

@@ -192,7 +192,7 @@ jobs:
           DEV: "true"
           SECRETS_SYSTEM: ${{ github.sha }} # Hydra needs some value; nothing outside this run trusts it
           TTL_LOGIN_CONSENT_REQUEST: 1h # longer than the job, so no flow depends on its speed
-          OIDC_DYNAMIC_CLIENT_REGISTRATION_ENABLED: "true" # anyone can then register a client of any size
+          OIDC_DYNAMIC_CLIENT_REGISTRATION_ENABLED: "true" # the tests register the large clients they need
           URLS_SELF_ISSUER: http://127.0.0.1:4444/
           URLS_LOGIN: http://127.0.0.1:1/login
           URLS_CONSENT: http://127.0.0.1:1/consent

@@ -338,15 +338,20 @@ func follow(t *testing.T, browser *http.Client, to, param string) string {
 	return got
 }
 
-// errExpired is a redirect that says that the flow outlasted its challenge.
+// errExpired is an answer or a redirect that says that the flow outlasted its
+// challenge.
 var errExpired = errors.New("the challenge has expired")
+
+// saysExpired is in the error_description of both, for a login and a consent
+// request. The error itself, request_unauthorized, does not name the reason.
+const saysExpired = "request has expired"
 
 func tryFollow(ctx context.Context, browser *http.Client, to, param string) (string, error) {
 	q, err := tryRedirected(ctx, browser, to)
 	switch {
 	case err != nil:
 		return "", err
-	case q.Get("error") == "request_unauthorized":
+	case q.Get("error") == "request_unauthorized" && strings.Contains(q.Get("error_description"), saysExpired):
 		return "", fmt.Errorf("%w: redirected with %v, want a %s", errExpired, q, param)
 	case q.Get(param) == "":
 		return "", fmt.Errorf("redirected with %v, want a %s", q, param)
