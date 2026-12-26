@@ -388,6 +388,14 @@ func TestVerify_LargeEntryNotCached(t *testing.T) {
 				fill(a, n)
 				sent = *a
 			})
+			var audience []string
+			if one := strings.Trim(string(sent.Aud), `"`); strings.HasPrefix(one, "[") {
+				if err := json.Unmarshal(sent.Aud, &audience); err != nil {
+					t.Fatal(err)
+				}
+			} else if one != "" {
+				audience = []string{one}
+			}
 			var hits atomic.Int32
 			in := introspector(t, plainEndpoint, func(c *oauthrs.IntrospectorConfig) {
 				c.CacheTTL, c.HTTPClient = time.Minute, scripted(&hits, constant(body))
@@ -398,7 +406,7 @@ func TestVerify_LargeEntryNotCached(t *testing.T) {
 					t.Fatalf("%s at %d: %v", name, n, err)
 				}
 				if tok.Subject != sent.Subject || tok.ClientID != sent.ClientID || string(tok.Ext) != strings.TrimPrefix(string(sent.Ext), "null") ||
-					!slices.Equal(tok.Scopes, strings.Fields(sent.Scope)) || (sent.Aud != nil) != (len(tok.Audience) != 0) {
+					!slices.Equal(tok.Scopes, strings.Fields(sent.Scope)) || !slices.Equal(tok.Audience, audience) {
 					t.Fatalf("%s at %d: the token is not whole", name, n)
 				}
 			}
