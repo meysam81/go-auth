@@ -314,6 +314,37 @@ linters:
             - github.com/jackc/pgx/v5
             - modernc.org/sqlite
 
+        # A module of its own, and the only one that may import a Redis client.
+        redisstore:
+          files:
+            - "${base-path}/redisstore/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/amr$
+            - github.com/meysam81/go-auth/v2/attempt$
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/session$
+            - github.com/meysam81/go-auth/v2/store$
+            - github.com/redis/go-redis/v9$
+
+        redisstore-tests:
+          files:
+            - "${base-path}/redisstore/*_test.go"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/redisstore$
+            - github.com/meysam81/go-auth/v2/amr$
+            - github.com/meysam81/go-auth/v2/attempt$
+            - github.com/meysam81/go-auth/v2/audit$
+            - github.com/meysam81/go-auth/v2/authtest/
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/session$
+            - github.com/meysam81/go-auth/v2/store$
+            - github.com/redis/go-redis/v9$
+
         # The root of authtest holds no code. Each suite may import the package
         # whose contract it tests, what that package's types need, and the two
         # internal helpers; none imports another suite.
@@ -455,6 +486,7 @@ linters:
           files:
             - $test
             - "!${base-path}/internal/sqltest/*.go"
+            - "!${base-path}/redisstore/*.go"
           list-mode: strict
           allow:
             - $gostd
@@ -490,6 +522,7 @@ linters:
             - "!${base-path}/internal/outbound/*.go"
             - "!${base-path}/internal/mutant/*.go"
             - "!${base-path}/internal/roundtrip/*.go"
+            - "!${base-path}/redisstore/*.go"
             - "!${base-path}/authtest/*.go"
             - "!${base-path}/authtest/attempttest/*.go"
             - "!${base-path}/authtest/totptest/*.go"

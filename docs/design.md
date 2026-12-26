@@ -143,7 +143,7 @@ what its row lists, beside the standard library.
 | `sqlstore`                                                              | built, changes designed | the typed stores and the flow store on SQLite and PostgreSQL                                                                                                          | `store`, `keyring`, `amr`, `session`, `token`, `attempt`, `challenge`, `totp`, `recovery` | none, no driver; PostgreSQL 15+ and SQLite 3.37+                          |
 | `sqlstore/webauthnstore`                                                | built                   | the WebAuthn stores on the same schema                                                                                                                                | `sqlstore`, `store`, `webauthn`                                                           | none                                                                      |
 | `authtest/...`                                                          | built, changes designed | one conformance suite per contract, memory stores, a virtual authenticator, a mock identity provider                                                                  | the package under test and its row, and the internal test helpers                         | the package's own                                                         |
-| module `redisstore` (`github.com/meysam81/go-auth/redisstore`, on `v0`) | designed                | flow, session and attempt stores on Redis 7+                                                                                                                          | `store`, `keyring`, `amr`, `session`, `attempt`                                           | `github.com/redis/go-redis/v9`                                            |
+| module `redisstore` (`github.com/meysam81/go-auth/redisstore`, on `v0`) | built                   | flow, session and attempt stores on Redis 7+                                                                                                                          | `store`, `keyring`, `amr`, `session`, `attempt`                                           | `github.com/redis/go-redis/v9`                                            |
 | `examples/`                                                             | built, changes designed | a complete runnable application and a one-package passkey demo; not production code                                                                                   | anything                                                                                  |                                                                           |
 
 "Built" is on the `v2` branch today; "changes designed" means that this document already describes more of
@@ -4478,7 +4478,181 @@ Built today: the handle, the schema, the migrator, the flow store and `webauthns
 
 ### 6.20 `redisstore`: flow, session and attempt stores on Redis
 
-Designed; not yet built. Its contract is published with the package.
+A module of its own that implements `store.FlowStore`, the `session` store interfaces and
+`attempt.Counter` with `Peeker` on Redis 7 or later, single node or cluster. It never stores a durable
+credential (tokens, challenges, TOTP secrets, recovery sheets, passkeys) or `attempt.Marks`: those must
+not be lost to eviction or failover.
+
+Module path `github.com/meysam81/go-auth/redisstore`, tags `redisstore/v0.x.y`: its API may change while
+the store contracts are new, and `v1` keeps the import path. It imports only exported packages of the
+library.
+
+#### Surface
+
+```go
+package redisstore
+
+type Config struct {
+	Client redis.UniversalClient // required
+	Prefix string                // required: 1 to 64 of letters, digits, '.', '_', '-', ':'
+}
+
+type (
+	FlowStore    struct{ /* unexported */ } // store.FlowStore
+	SessionStore struct{ /* unexported */ } // session.Store, Rotator, Toucher, Lister, Purger, AttrsWriter
+	Counter      struct{ /* unexported */ } // attempt.Counter, Peeker
+)
+
+func NewFlowStore(cfg Config) (*FlowStore, error)
+func NewSessionStore(cfg Config) (*SessionStore, error)
+func NewCounter(cfg Config) (*Counter, error)
+
+// CheckServer refuses a server whose eviction policy is not noeviction, or that
+// does not say. Call it at start.
+func CheckServer(ctx context.Context, c redis.UniversalClient) error
+```
+
+A nil client or a bad prefix is a constructor error; `{` and `}` are refused because they would move a
+key's cluster slot. `Counter` has no sweeper: keys expire. `CheckServer` asks every master of a cluster
+and every shard of a ring.
+
+#### Invariants
+
+1. **One script per writing method, with every key it touches declared in `KEYS`.** A family's token rows
+   are fields of the family's key, so a family method's keys follow from its arguments. `Create` first reads
+   which old members of the subject's set it may forget. `Purge` alone writes in two.
+2. **A revoke-all cannot be starved.** `RevokeSubject` passes every family of the subject; if the
+   set grew since it was read, the script sets a 5-second hold that makes `Create` fail for that subject
+   and answers "changed". After three rounds the method is an infrastructure failure. Without the hold a
+   subject who keeps signing in could keep a revoke from ever running. `Purge` first writes the tombstone
+   and marks the subject as being purged, then erases its families and the mark. While the mark stands no
+   session of the subject is usable, so a purge that stops half-way leaves none, and a repeat completes it.
+3. **The session keyspace has one hash tag**, because a lookup by digest and a subject-wide revoke must be
+   one step each. The cost is one shard for all sessions.
+4. Every check comes before the first write: Redis does not undo a script that fails halfway. A field that
+   is missing or does not parse is an error there too.
+5. **A full server must still revoke.** Scripts that remove access or keep users signed in (`Revoke`,
+   `RevokeSubject`, `Purge`, `Rotate`, `EraseSuccessors`, `Touch`, `Take`) are flagged to run when memory
+   is full; scripts that grant or count are refused before they start, so they fail closed.
+6. Scripts compare the passed `now` and never ask the server for the time. A time-to-live is relative, so a
+   constant offset of the server's clock does not change it; for a step of that clock see the residuals.
+   `Create` sets that of a family key once, from its `now`, with a margin of one minute. A creator whose
+   clock is ahead of the others by more than the margin ends that session early, by the excess: it fails
+   closed. Every other key of the family takes the lifetime that the server says the family key has left, so
+   no index key ends before it, whatever the clock of the instance that rotates or re-keys: a token that such
+   an instance issued is still known when it is used again after it was replaced, and ends the family, unless
+   a re-key has dropped its row since. For a token that such an instance replaced, the table of `session`
+   decides when its reuse ends the family. With a grace window it ends nothing until the window has closed by
+   the clock of the instance that the token is presented to, and then ends the family: detection can lag by the
+   difference between the two clocks. Without a window it ends the family at once. Both hold unless a re-key
+   has dropped the row of the token since. A set's is only extended.
+7. Instants stay exact integers: Lua's text conversion loses microseconds, so a script never stringifies
+   a computed instant with it.
+8. A script error or timeout is an infrastructure failure; after a timeout the request counts as failed.
+
+#### Atomic store methods
+
+Each answers every case as the `sqlstore` statement of the same name, so both stores agree on every row of
+the `session` outcome table.
+
+| Method                                     | Guarantee                                                                                          |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| `FlowStore.Put`, `Take`                    | a live id is held, consumed or not; one winner; another kind is not found                          |
+| `Counter.Hit`, `Peek`                      | one window per key, counted atomically                                                             |
+| `Create`                                   | family, row, index and set together, after one read; refused by a tombstone or a hold              |
+| `Activate`, `Rekey`, `SetAttrs`, `Touch`   | conditional on state, generation or revision; the first two refuse a subject being purged          |
+| `Rotate`                                   | one decision; a replay returns the sealed successor, head digest and generation and writes nothing |
+| `Revoke`                                   | one family, on fixed keys, so a rotating token holder cannot delay it                              |
+| `RevokeSubject`, `Purge`                   | every family at once; `Purge` leaves a tombstone and takes two steps                               |
+| `EraseSuccessors`, `List`, `Get`, `Lookup` | per family; reads decide nothing; `Get` and `Lookup` find no subject being purged                  |
+
+#### Persisted format
+
+`p` is `Prefix` followed by `:1:`; the `1` is the layout version. `{s}` is the literal hash tag of the
+session keyspace. `<d>` is the digest's bytes in unpadded base64url. Field values use the value encodings
+of `sqlstore`, instants as decimal microseconds; an absent instant is an absent field.
+
+| Key                          | Type       | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Expires with    |
+| ---------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| `p` + `flow:<id>`            | hash       | `kind`, `payload`, `expires_at`, `used_at`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | the flow        |
+| `p` + `attempt:<key>`        | hash       | `n`, `reset_at`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | the window      |
+| `p` + `{s}:fam:<family>`     | hash       | `subject`, `state`, `gen`, `methods`, `proofs`, `fp`, `stand_in`, `auth_time`, `created_at`, `activate_by`, `last_seen_at`, `expires_at`, `revoked_at`, `attrs`, `attrs_version`, `attrs_rev`; `cur`, `pend` and `prev` (the digests of the current, pending and last rotated rows); per token row `g:<d>` (generation), `c:<d>` (created), `r:<d>` (rotated) and `x:<d>` (sealed successor); `epoch` (how often the family was re-keyed after a rotation), `k:<n>` (the cut that ended epoch `n`), `e:<d>` (the epoch in which a row was rotated) | the family      |
+| `p` + `{s}:tok:<d>`          | string     | the family id of one token                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | the family      |
+| `p` + `{s}:sub:<subject>`    | sorted set | the subject's family ids, scored by expiry                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | its last family |
+| `p` + `{s}:hold:<subject>`   | string     | the instant until which `Create` is refused                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | the hold        |
+| `p` + `{s}:purged:<subject>` | string     | the tombstone                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | never           |
+| `p` + `{s}:purging`          | set        | the subjects whose purge has begun and not ended                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | never           |
+
+A row is current when it is `cur`, pending when it is `pend`, rotated otherwise. Only the `cur` and `prev`
+rows can hold a successor. A rotated row is gone when it was rotated at or after `k:<n>`, `n` being its epoch:
+a re-key records its cut and looks for no row. Nothing indexes successors.
+
+`Create` removes a member from the subject's set when it expired more than the margin ago and the server no
+longer has its family. The first condition alone would be the clock of one caller: one that runs ahead would
+take a live session out of reach of `RevokeSubject` and `Purge`. A set holds the sessions of about one
+lifetime, ended ones too.
+
+A layout change takes a new version segment: everyone signs in once and flows in flight fail once.
+
+Audit events: none. Imports: `store`, `keyring`, `amr`, `session`, `attempt`, the standard library and
+`github.com/redis/go-redis/v9`.
+
+#### Out, and residuals
+
+Out: the durable stores named above; a client constructor (the application owns its client, TLS and
+credentials); sharding sessions (it would make revoke-all several steps).
+
+**The clock of a Redis host is slewed, never stepped, while the server runs.** The server drops keys by its
+own clock, and the store cannot detect a step. A step forward drops early what it passes: sessions and flows
+are then refused, which fails closed, while counts are forgotten, so the limits on attempts are weaker until
+the counts have built up again. A step forward past what is left of a session and a minute, and back before the server has reclaimed the expired keys, can leave a
+session that `List`, `RevokeSubject` and `Purge` do not find, usable until it expires or `Revoke` ends it by
+its id; a rotated token of a session that comes back can be unknown, so that its reuse no longer ends the
+session. After such a step the operator removes every key that begins with `p` + `{s}:fam:`, which ends every
+session, and leaves the tombstones. Measured on Redis 7.4.12 and 8.12.2 with steps of 40 days and 3,000
+sessions, in one run on each: back within 0.2 s, 398 and 463 were missed, after 0.5 s none; with 1,000,000
+more expired keys, 719 and 689 were in no subject set after 20 s, the longest tried. Another run gives other
+numbers. The window lasts until the server has reclaimed the expired keys: from under a second to more than
+20 s in these measurements. A constant offset of 400 days either way passed every suite, and steps in one
+direction only hid no session.
+
+The application runs `maxmemory-policy noeviction` (an evicted subject set hides live families from
+revoke-all, an evicted tombstone lets a purged subject back), keeps sessions on a server apart from what
+unauthenticated traffic fills, and, with credentials elsewhere, commits a credential change and then records
+the `RevokeSubject` as owed in that commit, retries it until it succeeds and runs it before any further change
+(`session`, application rule 4). Residuals: replication is asynchronous, so a failover can lose a revocation,
+a consumed flow or a counted attempt (`min-replicas-to-write` makes a revoke fail only once no replica has
+answered for `min-replicas-max-lag`), and an application that cannot accept that keeps sessions in SQL; the
+tombstone, the key names and the mark of an unfinished purge hold the subject id; a family key grows with its
+rotations, bounded by the rotation cap (at most 1,000,000), so the cap is set from the session and access
+token lifetimes; the rows a `Rekey` took stay in it, unusable, until the family goes (with 1,000,000 rotated
+rows its script takes under 0.3 ms on Redis 7.4.12 and 8.12.2, where deleting them took 10.2 and 11.6 s); a
+`Rekey` whose cut lies below those of more than 10,000 earlier ones, after the clock went back, is an
+infrastructure failure before any write (the time grows with the number of cuts: for 10,000 it was measured
+from about 0.04 s to about 0.2 s on a shared 12-core test machine, the higher figure under heavy load, on
+Redis 7.4.12 and 8.12.2); index keys outlive a purge until they expire; `List`, `RevokeSubject` and `Purge` each walk every session of the subject in one script while the
+server runs nothing else (at 10,000 sessions 0.14, 0.12 and 0.02 s at most, at 100,000 1.4, 1.0 and 0.2 s, on
+Redis 7.4.12 and 8.12.2; past five seconds the server answers everyone else `BUSY`). The set holds the
+sign-ins of the last session lifetime and minute, and those of a clock that is wrong for as much longer
+(measured: 1,301 members at 1,300 sign-ins in that time), and nothing here limits them, so the application
+limits the sign-ins of one subject.
+
+#### How it is proven
+
+`flowtest`, `sessiontest` with every capability and `attempttest` on a single Redis 7 node and on a one-node
+Redis 8 cluster, which refuses a script whose keys span slots. Named tests cover what the suites cannot: only
+declared keys are touched; every refusal leaves the keyspace unchanged; a re-key does the same work for 10 and
+for 1,000,000 rotated rows; a full server still revokes; revoke-all gives up rather than loop and ends while
+sign-ins continue; `Revoke` sends one script and needs no retry while its token holder rotates (that it wins
+against a rotation loop is a `sessiontest` test, run on every store); a subject set's expiry never shortens;
+a family that a clock within the margin opened ends no earlier than its record, and one that a clock further
+ahead opened ends early by the excess; no index key ends before its family key, whatever the clock that
+rotates or re-keys, no method after `Create` moves the end of a family key, and the reuse of a token that such
+a clock issued ends the family;
+no sign-in by an instance with a wrong clock hides a session from a revoke or a purge of its subject; what a
+step of the server's clock leaves is as stated, with the keys expired by hand; instants survive scripts;
+a server that never answers, half a record and `min-replicas-to-write` without a replica are errors;
+`CheckServer` refuses. No fuzz target.
 
 ### 6.21 `authtest`: the conformance suites and the virtual authenticator
 
