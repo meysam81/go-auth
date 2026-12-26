@@ -18,6 +18,12 @@ func (m *Manager) Satisfied(state amr.CredentialState, methods []amr.Method, pro
 	return m != nil && m.policy.Backed(methods, proofs, state) && m.policy.Satisfies(methods, state.Floor())
 }
 
+// named reports whether p names a credential: an id, of a kind this release
+// knows. A stored proof of another kind is a fault, for no rule here judges it.
+func named(p *amr.Proof) bool {
+	return p.Kind > amr.NoInput && p.Kind <= amr.OtherInput && len(p.ID) != 0
+}
+
 // checkProven refuses what an application cannot mean. A method the policy
 // classes Unknown but gives the kind of the proof is accepted: it is recorded
 // and counts for nothing.
@@ -25,7 +31,7 @@ func (m *Manager) checkProven(p *Proven) error {
 	if len(p.Methods) == 0 {
 		return errors.New("a Proven names no method")
 	}
-	if p.Proof.Kind == amr.NoInput || len(p.Proof.ID) == 0 {
+	if !named(&p.Proof) {
 		return errors.New("a Proven names no credential")
 	}
 	var mfa, key bool
