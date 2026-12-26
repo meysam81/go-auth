@@ -6,6 +6,40 @@ What an application that uses this library changes when it moves to a newer vers
 
 Newest first.
 
+### `hydra`: what the consent list leaves out, and large records
+
+No signature changes.
+
+- `ListConsentSessions` never named a grant whose consent request had `Skip` true, nor one accepted with a
+  `remember_for` once that has run out: Ory Hydra v26.2.0 leaves both out, though their tokens are live. If you
+  revoke from the ids it returns, call `RevokeConsentSessions` with `Subject` and `All`, or with `Subject` and
+  `Client`, instead.
+- `ListClients` asks for 50 clients on a page, and for fewer when they are large; until now the server chose. A
+  loop that stops after a number of pages may need more of them. `ListConsentSessions` asks for pages of the same
+  size and stops at 100 of them, no longer at 50.
+- Both lists read up to 16 MiB of a page, so an HTTP client with a response cap of its own needs a larger one,
+  and its `Timeout` must leave the server the time to build a page of 50 records, however large, and to send
+  that much of it.
+  One record that alone is over that is an `*OversizedRecordError` with its id and the token of the next page:
+  remove the record and list again.
+- With Ory Hydra's dynamic client registration on, bound the body of a registration in front of the server.
+- A test double must accept the `page_size` parameter.
+- `New` refuses an `AdminURL` that ends in a bare `?` or `#`.
+
+### `oauthrs`: no joined answer without a cache
+
+No signature changes.
+
+- With `CacheTTL` 0, concurrent calls for one token no longer share a request: each takes one of the
+  `MaxConcurrent` requests and asks for itself. Raise `MaxConcurrent` if many requests carry one token at once, or
+  set a `CacheTTL`; a revocation then lags by at most that plus the time of one request.
+- A verified token is cached only when it weighs at most 8 KiB with its `sub`, its `client_id` and 16 bytes for
+  each scope and each audience element counted too. A heavier one is still accepted, and asked about every time.
+- `HasBearer` is true for a header with blanks before the scheme or a tab after it. `BearerToken` refuses it as
+  before, so its challenge now says `invalid_token`.
+- `NewIntrospector` and `NewResource` refuse a URL that ends in a bare `?`, and `NewIntrospector` one that ends in
+  a bare `#`.
+
 ### Stricter about what a store, a key or a caller hands over
 
 No call changes its signature, and a store that keeps its contract needs no change.
