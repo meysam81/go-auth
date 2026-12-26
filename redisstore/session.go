@@ -54,11 +54,11 @@ return redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', '(' .. ARGV[1], 'LIMIT', 0, 
 //
 // The instant of one caller does not decide that a family is over: its clock may run
 // ahead, and a live family that left the set would escape RevokeSubject and Purge. A
-// member goes when the server has dropped its family.
+// member goes when the server has dropped its family. Nor does it decide that the hold
+// of a revoke is over: Create waits while the key is there.
 var createScript = newScript("create", noFlags, `
 if redis.call('EXISTS', KEYS[4]) == 1 then return 'purged' end
-local hold = redis.call('GET', KEYS[5])
-if hold and tonumber(hold) > tonumber(ARGV[1]) then return redis.error_reply('HELD every session of the subject is being ended') end
+if redis.call('EXISTS', KEYS[5]) == 1 then return redis.error_reply('HELD every session of the subject is being ended') end
 if redis.call('EXISTS', KEYS[1], KEYS[2]) > 0 then return 'duplicate' end
 redis.call('ZCARD', KEYS[3]) -- a key of another type fails here, before the first write
 redis.call('HSET', KEYS[1], unpack(ARGV, 6 + tonumber(ARGV[5])))
@@ -192,9 +192,9 @@ func flag(b bool) string {
 // Create inserts the pending family r and its pending token t, or nothing. It
 // answers [session.ErrPurged] for a purged subject and [store.ErrDuplicate] for a
 // family id or a digest that is held. While a RevokeSubject of the subject waits to
-// see every family, it fails with an error that matches no sentinel, for at most
-// five seconds of now. It also makes the subject's set forget up to 100 sessions that
-// are over, which it reads first.
+// see every family, it fails with an error that matches no sentinel, whatever now is,
+// for five seconds after the last sign-in that the revoke met. It also makes the
+// subject's set forget up to 100 sessions that are over, which it reads first.
 func (s *SessionStore) Create(ctx context.Context, r session.Record, t session.TokenRow, now time.Time) (err error) {
 	defer func() { err = annotate("SessionStore.Create", err) }()
 	e := encoder{err: s.ready()}

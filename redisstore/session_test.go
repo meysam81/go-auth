@@ -24,7 +24,7 @@ func TestCreate_HeldSubjectIsAnInfrastructureError(t *testing.T) {
 	t.Parallel()
 	s := newStores(t)
 	subject := name(t, "sub-")
-	s.hold(t, subject, at.Add(holdFor))
+	s.hold(t, subject)
 	r, row := record(t, subject, at)
 	err := s.sessions.Create(t.Context(), r, row, at)
 	infrastructure(t, "Create of a held subject", err)
@@ -32,22 +32,6 @@ func TestCreate_HeldSubjectIsAnInfrastructureError(t *testing.T) {
 		t.Errorf("the error does not say why: %v", err)
 	}
 	s.pending(t, name(t, "sub-"), at) // another subject signs in
-}
-
-// The hold ends with the caller's instant, not with the key.
-func TestHold_EndsAtItsInstant(t *testing.T) {
-	t.Parallel()
-	s := newStores(t)
-	subject := name(t, "sub-")
-	s.hold(t, subject, at)
-	r, row := record(t, subject, at)
-	infrastructure(t, "Create a microsecond before the end", s.sessions.Create(t.Context(), r, row, at.Add(-tick)))
-	if err := s.sessions.Create(t.Context(), r, row, at); err != nil {
-		t.Errorf("Create at the end: %v", err)
-	}
-	if n, err := s.admin.Exists(t.Context(), s.sessions.holdKey(subject)).Result(); n != 1 || err != nil {
-		t.Errorf("the key of the hold: %d, %v; the test needs it to be there still", n, err)
-	}
 }
 
 // An index key can outlive its row: the row of a lost rotation is replaced, and a

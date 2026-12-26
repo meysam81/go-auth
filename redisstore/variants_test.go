@@ -58,6 +58,7 @@ func variants() []variant {
 	test := func(name, fails string, f func(*testing.T), edits ...edit) variant {
 		return variant{name, fails, own(fails, f), edits}
 	}
+	const starved = "TestRevokeSubject_SignInsByAnotherClockCannotStarveIt_CWE613"
 	const stopped, model = "TestPurge_StoppedAfterTheFirstScript", "TestStore_AgreesWithTheMemoryStore"
 	const reuse, endless = "TestManager_ReuseEndsASessionThatAClockAheadRenewed", "TestFamilyWithoutALifetime_TakesNoTokenAndStillEnds"
 	return []variant{
@@ -77,6 +78,12 @@ func variants() []variant {
 		sess("CreateIgnoresTombstone", "PurgeLeavesTombstone", edit{createScript, "if redis.call('EXISTS', KEYS[4]) == 1 then return 'purged' end\n", ""}),
 		sess("CreateIgnoresHeldDigest", "CreateDuplicateLeavesNothing", edit{createScript, "'EXISTS', KEYS[1], KEYS[2])", "'EXISTS', KEYS[1])"}),
 		{"CreateLooksForTheTombstoneFirst", "InterleavedCreate", runTwoStepCreate, []edit{{createScript, "if redis.call('EXISTS', KEYS[4]) == 1 then return 'purged' end\n", ""}}},
+		test("CreateIgnoresTheHold", starved, TestRevokeSubject_SignInsByAnotherClockCannotStarveIt_CWE613, edit{createScript, "if redis.call('EXISTS', KEYS[5]) == 1 then", "if false then"}),
+		test("HoldEndsByTheClockOfTheSignIn", starved, TestRevokeSubject_SignInsByAnotherClockCannotStarveIt_CWE613,
+			edit{createScript, "if redis.call('EXISTS', KEYS[5]) == 1 then", "if tonumber(redis.call('GET', KEYS[5]) or 0) > tonumber(ARGV[1]) then"},
+			edit{revokeSubjectScript, "'SET', KEYS[2], 1,", "'SET', KEYS[2], string.format('%.0f', tonumber(ARGV[1]) + 5000000),"}),
+		test("RevokeSubjectHoldsNobody", starved, TestRevokeSubject_SignInsByAnotherClockCannotStarveIt_CWE613, edit{revokeSubjectScript, "redis.call('SET', KEYS[2], 1, 'PX', ARGV[2])", ""}),
+		test("RevokeSubjectHoldsOnce", "TestHold_EachRoundRenewsIt", TestHold_EachRoundRenewsIt, edit{revokeSubjectScript, "'PX', ARGV[2])", "'PX', ARGV[2], 'NX')"}),
 		test("CreateForgetsByTheClock", "TestRevokeSubject_AfterASignInByAClockAhead", TestRevokeSubject_AfterASignInByAClockAhead, edit{createScript, "if redis.call('EXISTS', KEYS[i]) == 0 then", "if true then"}),
 		test("CreateForgetsNothing", "TestSubjectSet_TrimsExpired", TestSubjectSet_TrimsExpired, edit{createScript, "if redis.call('EXISTS', KEYS[i]) == 0 then", "if false then"}),
 		sess("ActivateIgnoresDigest", "ActivateMatchesDigest", edit{activateScript, "f[2] ~= ARGV[2] or", "not f[2] or"}),
