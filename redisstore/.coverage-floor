@@ -1,0 +1,4 @@
+# Statement-coverage floor of this module, in percent; .coverage-floor at the root
+# explains the format and the rule. Measured with the command CI runs, on a single
+# node and on a cluster alike (99.7), then rounded down by two to three points.
+. 97
