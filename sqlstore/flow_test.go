@@ -2,6 +2,7 @@ package sqlstore_test
 
 import (
 	"bytes"
+	"database/sql/driver"
 	"errors"
 	"math"
 	"strings"
@@ -122,6 +123,27 @@ func TestFlowStore_StatementsOfTheDialect(t *testing.T) {
 			if numbered := strings.Contains(text, "$1"); numbered != (d == sqlstore.Postgres) || numbered == strings.Contains(text, "?") {
 				t.Errorf("dialect %d runs %s", d, text)
 			}
+		}
+	}
+}
+
+// An expiry that is no integer is a fault, and no flow comes back beside it: database/sql
+// would take the bytes of a number for the number (CWE-704).
+func TestFlowStore_ReadsAnIntegerExpiryAlone(t *testing.T) {
+	t.Parallel()
+	for _, stored := range []driver.Value{[]byte("7"), "7", 7.0, true, nil, int64(7)} {
+		s := &scripted{replies: []reply{row("k", []byte{1}, stored)}}
+		flows, err := sqlstore.NewFlowStore(s.handle(t, sqlstore.SQLite))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := flows.Take(t.Context(), "id", "k", now)
+		if stored == int64(7) {
+			if err != nil || got.Kind != "k" || !bytes.Equal(got.Payload, []byte{1}) || !got.ExpiresAt.Equal(time.UnixMicro(7)) {
+				t.Errorf("Take of a whole row = (%+v, %v)", got, err)
+			}
+		} else if field := roundtrip.Diff(got, store.Flow{}); err == nil || field != "" || errors.Is(err, store.ErrNotFound) {
+			t.Errorf("Take with the expiry %T(%v) = (%+v, %v), want a fault of the store alone", stored, stored, got, err)
 		}
 	}
 }
