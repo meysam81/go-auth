@@ -1028,6 +1028,25 @@ func brokenRotates() []broken {
 			}
 			return got, err
 		}},
+		{name: "EraseCountsEveryRow", fails: "EraseSuccessorsCountsWhatItDropped", eraseSuccessors: func(s *brokenStore, before time.Time) (int, error) {
+			s.mu.Lock()
+			held := make(map[string]bool)
+			due := func(t session.TokenRow) bool { return rotated(&t) && t.RotatedAt.Before(before) }
+			for key := range s.tokens {
+				if t := s.tokens[key]; due(t) && len(t.Successor) > 0 {
+					held[t.Family] = true
+				}
+			}
+			written := 0
+			for key := range s.tokens {
+				if t := s.tokens[key]; due(t) && held[t.Family] {
+					written++
+				}
+			}
+			s.mu.Unlock()
+			_, err := s.MemoryStore.EraseSuccessors(context.Background(), before)
+			return written, err
+		}},
 		{name: "EraseIgnoresInstant", fails: "EraseSuccessors", eraseSuccessors: func(s *brokenStore, before time.Time) (int, error) {
 			return s.MemoryStore.EraseSuccessors(context.Background(), before.Add(time.Hour))
 		}},
