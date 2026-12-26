@@ -403,7 +403,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -562,7 +562,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -621,7 +621,7 @@ jobs:
         env:
           GOAUTH_TEST_POSTGRES_DSN: postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable
         run: >-
-          go test -race -shuffle=on -count=1 -parallel 4 -timeout 25m
+          go test -race -shuffle=on -count=1 -parallel 4 -timeout 40m
           -coverpkg=github.com/meysam81/go-auth/v2/sqlstore/... -covermode=atomic -coverprofile=coverage.txt ./...
       # The root module's floors for sqlstore hold without a database, so they stop
       # short of every statement that runs; those have their floors here.

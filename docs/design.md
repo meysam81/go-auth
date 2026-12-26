@@ -1475,6 +1475,12 @@ A database with one writer serialises these methods, and the lock statement is s
 On Redis each method is one script and the keys of a purpose share a hash tag. Used and
 expired records are garbage that the application sweeps.
 
+A sweep deletes the expired row of a secret that was moved in with `Import` too, and that row is what
+refuses the secret a second time. So `Import` is given the expiry that the secret has, never a later one:
+it refuses an expiry that has passed. **Residual:** an application that gives a later expiry than the
+secret's own can move a spent secret in again once the sweep has removed its row, and the secret is good a
+second time. The library cannot see that; it is the application's duty.
+
 **Persisted:** the stored digest is a `keyring.Digest` under `token.<Purpose>`, so dropping
 its key voids the links in flight. The plaintext is never stored; changing `Prefix` voids
 links in flight unless a second `Manager` with the old prefix still verifies them. A release
@@ -2655,8 +2661,8 @@ stand-in each have their own attack test (`TestReauth_ByTokenRefusesStampStaleBe
 fingerprint
 encoding.
 
-Built today: the suite and its in-memory store; the runs on SQLite, PostgreSQL and Redis arrive with
-those stores.
+Built today: the suite and its in-memory store. The runs on SQLite and PostgreSQL are in the SQL
+test module, `internal/sqltest` (`TestSessionStore_PassesSuite`), those on Redis in the module `redisstore`, in a test of the same name.
 
 ### 6.11 `httpmw`: credentials around the application's handlers
 
@@ -3250,8 +3256,8 @@ to what PostgreSQL 17.12 answered for the same pairs of statements. Fuzz: `FuzzH
 `FuzzExchange_NeverOverBudget` (beside a plain model), `FuzzStoredRecord_FailsClosed` and
 `FuzzRule_NeverGrantsUnbacked`.
 
-Built today: the package and `challengetest`; the runs on SQLite and PostgreSQL arrive with `sqlstore`, the
-handler orders with the complete example.
+Built today: the package and `challengetest`. The runs on SQLite and PostgreSQL are in the SQL test module,
+`internal/sqltest`: `TestChallengeStore_PassesSuite`. The handler orders arrive with the complete example.
 
 ### 6.14 `totp`: RFC 6238 with a durable replay guard
 
@@ -4245,8 +4251,9 @@ rotated rows are what reuse detection reads) one unit per family, keeps a row re
 refuses a limit below 1 (SQLite reads a negative limit as none), a zero instant and a bound handle; on an
 error its counts say what was removed. On PostgreSQL it locks the rows it chose with `FOR UPDATE SKIP LOCKED`
 and leaves those that somebody holds for the next run, as `Counter.Sweep` does: a sweep that waits for each
-row can deadlock with another sweep or with a request that takes two counters (measured for `Counter.Sweep`
-on 15.20, 17.12 and 19.0). Only for a family does it wait, and it holds no other lock then.
+row can deadlock with another sweep or with a request that takes two of the rows (measured on 15.20, 17.12
+and 19.0). Only for a family does it wait, and it holds no other lock then. The instant alone decides: one
+that is ahead ends early what ends in between, and still takes a family with all its tokens or not at all.
 
 Constructors refuse a zero `Handle`, a nil database or transaction and `DialectUnset`. Every method that
 takes a subject refuses, before any statement, one that is empty, over 255 bytes, not UTF-8 or holding
@@ -4281,6 +4288,11 @@ hold NUL are refused; flow `Take` answers `store.ErrNotFound` for such an id or 
    deadlock or serialisation failure is an infrastructure failure that writes nothing.
    One order departs from it: a `totp` `Confirm` in a caller's transaction counts first and `Enable` then
    takes the subject row, so a concurrent `PutPending` or `Delete` can deadlock with it.
+   `Consume` knows no subject and takes no lock for one. A caller's transaction that runs it and then takes
+   the subject row (`Discard`, `RevokeSubject`, `Purge`, `DeleteSubject`, an enrolment) can deadlock with a
+   `Create` of the same slot. Begin such a transaction with `RevokeSubject`, `Purge` or the enrolment, then
+   `Consume`, then `Discard` or `DeleteSubject`: these two delete the challenge, so before `Consume` they
+   leave it nothing to end.
 9. **Writes that must survive a failed request are refused on a bound handle**, before anything is
    written, because the caller's rollback would undo them:
 
@@ -4502,7 +4514,8 @@ Placeholders are `$1, $2, ...` on PostgreSQL and `?` on SQLite.
 | `challenge` record and counter `Session`, when empty | the empty string, never `NULL` (it is part of a unique key)                    |
 
 A column that does not decode, or an enum number the release does not know, is a store fault: the call
-fails and matches no sentinel.
+fails and matches no sentinel. The kind of an `amr.Proof` is the exception: the store gives every number back
+as it was stored, and `challenge` and `session`, which read the record, refuse a kind they do not know.
 
 `Migrate` applies the missing steps in one transaction, serialised across replicas by an advisory lock
 (PostgreSQL) or an immediate transaction (SQLite). A newer database is accepted only when its recorded
@@ -4558,8 +4571,8 @@ concurrent starts and from every released schema; the connection rule with a can
 rule for keys, the instants, the stored list of transports, and that both databases store, refuse and
 return the same.
 
-Built today: the handle, the schema, the migrator, the flow, token, attempt, TOTP and recovery stores and
-`webauthnstore`; the session and challenge stores, `DeleteSubject` and `Sweep` follow.
+Built today: the handle, the schema, the migrator, the flow, session, challenge, token, attempt, TOTP and
+recovery stores, `DeleteSubject`, `Sweep` and `webauthnstore`.
 
 ### 6.20 `redisstore`: flow, session and attempt stores on Redis
 

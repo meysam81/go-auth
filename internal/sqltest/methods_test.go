@@ -17,6 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meysam81/go-auth/v2/keyring"
+	"github.com/meysam81/go-auth/v2/session"
+	"github.com/meysam81/go-auth/v2/sqlstore"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/totp"
 	"github.com/meysam81/go-auth/v2/webauthn"
@@ -64,6 +67,8 @@ func seed(t *testing.T, s stores, n byte) world {
 		if err := s.flows.Put(ctx, a.flow, store.Flow{Kind: "k", Payload: []byte(a.flow), ExpiresAt: t0.Add(time.Hour)}, t0); err != nil {
 			t.Fatal(err)
 		}
+		seedSession(t, s, a)
+		seedChallenge(t, s, a)
 		if err := s.creds.Insert(ctx, a.credential()); err != nil {
 			t.Fatal(err)
 		}
@@ -114,6 +119,7 @@ type outcome struct {
 	err  error // the sentinel, or nil
 	zero bool  // the result is the zero value although err is nil
 	runs []string
+	same bool // the answer is not the zero value, and the tables are as before
 }
 
 // method is one exported method of a store that takes a context. A new method that is
@@ -169,6 +175,288 @@ var methods = []method{
 			{name: "taken", arg: theHeld, runs: []string{takeFlow}},
 			{name: "used", arg: theTaken, err: store.ErrNotFound, runs: []string{takeFlow}},
 			{name: "unknown", arg: theFresh, err: store.ErrNotFound, runs: []string{takeFlow}},
+		},
+	},
+	{
+		name: "SessionStore.Create", subject: true, instant: true, durable: true, unit: true, writes: true, lock: lockUnpurged.asked(),
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			err := s.sessions.Create(ctx, a.session(), a.row(a.head(), 1, session.TokenPending), a.at)
+			return err == nil, err //nolint:nilnil // what stands beside an error is checked
+		},
+		ready: func(_ *testing.T, _ stores, a arg) arg { return readyArg(a) },
+		outcomes: []outcome{
+			{name: "stored", arg: theFresh, runs: []string{"Begin", lockUnpurged.asked(), putFamily.asked(), putTokenRow.asked(), "Commit"}},
+			{name: "a held family", arg: theHeld, err: store.ErrDuplicate, runs: []string{"Begin", lockUnpurged.asked(), putFamily.asked(), "Rollback"}},
+			{
+				name: "a held digest", arg: func(w world) arg { w.fresh.id = w.held.id; return w.fresh }, err: store.ErrDuplicate,
+				runs: []string{"Begin", lockUnpurged.asked(), putFamily.asked(), putTokenRow.asked(), "Rollback"},
+			},
+			{name: "a purged subject", arg: purged, err: session.ErrPurged, runs: []string{"Begin", lockUnpurged.asked(), "Rollback"}},
+		},
+	},
+	{
+		name: "SessionStore.Activate", instant: true, durable: true, unit: true, writes: true, lock: lockFamily.asked(),
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return s.sessions.Activate(ctx, session.Activation{Family: a.family(), Digest: a.waiting(), Fingerprint: "again"}, a.at)
+		},
+		ready: readySession,
+		outcomes: []outcome{
+			{name: "a rotation", arg: theHeld, runs: []string{
+				"Begin", lockFamily.asked(), retireCurrent.asked(), promotePending.asked(), clearOlder.asked(), raise.asked(), "Commit",
+			}},
+			{
+				name: "an unknown digest", arg: func(w world) arg { w.held.id = w.fresh.id; return w.held }, zero: true,
+				runs: []string{"Begin", lockFamily.asked(), retireCurrent.asked(), promotePending.asked(), "Rollback"},
+			},
+			{name: "expired", arg: atItsEnd(theHeld), zero: true, runs: []string{"Begin", lockFamily.asked(), "Rollback"}},
+			{name: "revoked", arg: theTaken, zero: true, runs: []string{"Begin", lockFamily.asked(), "Rollback"}},
+			{name: "unknown", arg: theFresh, zero: true, runs: []string{"Begin", lockFamily.asked(), "Rollback"}},
+		},
+	},
+	{
+		name: "SessionStore.Get",
+		call: func(ctx context.Context, s stores, a arg) (any, error) { return s.sessions.Get(ctx, a.family()) },
+		outcomes: []outcome{
+			{name: "found", arg: theHeld, runs: []string{familyByID.asked()}},
+			{name: "unknown", arg: theFresh, err: store.ErrNotFound, runs: []string{familyByID.asked()}},
+		},
+	},
+	{
+		name: "SessionStore.Lookup",
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			r, row, err := s.sessions.Lookup(ctx, []keyring.Digest{{0xff}, a.head()})
+			return found{r, row}, err //nolint:nilnil // what stands beside an error is checked
+		},
+		outcomes: []outcome{
+			{name: "found", arg: theHeld, runs: []string{familyByDigest.asked()}},
+			{name: "unknown", arg: theFresh, err: store.ErrNotFound, runs: []string{familyByDigest.asked()}},
+		},
+	},
+	{
+		name: "SessionStore.Rekey", subject: true, instant: true, durable: true, unit: true, writes: true, lock: rekeyFamily.asked(),
+		call:  func(ctx context.Context, s stores, a arg) (any, error) { return s.sessions.Rekey(ctx, a.rekey(), a.at) },
+		ready: readySession,
+		outcomes: []outcome{
+			{name: "applied", arg: theHeld, runs: []string{"Begin", rekeyFamily.asked(), dropForRekey.asked(), putTokenRow.asked(), "Commit"}},
+			{name: "another subject's", arg: strangers, zero: true, runs: []string{"Begin", rekeyFamily.asked(), "Rollback"}},
+			{name: "expired", arg: atItsEnd(theHeld), zero: true, runs: []string{"Begin", rekeyFamily.asked(), "Rollback"}},
+		},
+	},
+	{
+		name: "SessionStore.Revoke", subject: true, instant: true, unit: true, writes: true, lock: revokeFamily.asked(),
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return s.sessions.Revoke(ctx, a.subject, a.family(), a.at)
+		},
+		ready: readySession,
+		outcomes: []outcome{
+			{name: "ended", arg: theHeld, runs: []string{"Begin", revokeFamily.asked(), clearFamily.asked(), "Commit"}},
+			{name: "another subject's", arg: strangers, zero: true, runs: []string{"Begin", revokeFamily.asked(), "Rollback"}},
+			{name: "ended before", arg: theTaken, zero: true, runs: []string{"Begin", revokeFamily.asked(), "Rollback"}},
+		},
+	},
+	{
+		name: "SessionStore.RevokeSubject", subject: true, instant: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return number(s.sessions.RevokeSubject(ctx, a.subject, "", a.at))
+		},
+		outcomes: []outcome{{name: "one", arg: theHeld, runs: []string{"Begin", lockSubject, revokeFamilies.asked(), clearFamilies.asked(), "Commit"}}},
+	},
+	{
+		name: "SessionStore.Rotate", instant: true, durable: true, unit: true, writes: true, lock: lockFamily.asked(),
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			r := a.rotation(a.head())
+			switch a.prev {
+			case presentsOld:
+				r.Presented = a.old()
+			case isImpatient:
+				r.PendingFor = time.Hour * 24
+			case hasNoGrace:
+				r.Presented, r.Grace = a.old(), 0
+			}
+			return s.sessions.Rotate(ctx, r, a.at)
+		},
+		ready: readySession,
+		outcomes: []outcome{
+			{name: "rotated", arg: theHeld, runs: []string{
+				"Begin", lockFamily.asked(), tokensToDecide.asked(), dropPending.asked(), putTokenRow.asked(), setSuccessor.asked(), "Commit",
+			}},
+			{name: "reuse", arg: asking(hasNoGrace), runs: []string{
+				"Begin", lockFamily.asked(), tokensToDecide.asked(), revokeFamily.asked(), clearFamily.asked(), "Commit",
+			}},
+			{name: "replayed", arg: asking(presentsOld), same: true, runs: []string{"Begin", lockFamily.asked(), tokensToDecide.asked(), "Rollback"}},
+			{name: "retry", arg: asking(isImpatient), same: true, runs: []string{"Begin", lockFamily.asked(), tokensToDecide.asked(), "Rollback"}},
+			{
+				name: "an unknown token", arg: func(w world) arg { w.held.id = w.fresh.id; return w.held }, zero: true,
+				runs: []string{"Begin", lockFamily.asked(), tokensToDecide.asked(), "Rollback"},
+			},
+			{name: "revoked", arg: theTaken, same: true, runs: []string{"Begin", lockFamily.asked(), tokensToDecide.asked(), "Rollback"}},
+			{name: "an unknown family", arg: theFresh, same: true, runs: []string{"Begin", lockFamily.asked(), "Rollback"}},
+		},
+	},
+	{
+		name: "SessionStore.EraseSuccessors", instant: true, durable: true, unit: true, writes: true, lock: lockFamily.asked(),
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return number(s.sessions.EraseSuccessors(ctx, a.at))
+		},
+		ready: func(t *testing.T, s stores, a arg) arg {
+			t.Helper()
+			return justAfterRotation(func(world) arg { return readySession(t, s, a) })(world{})
+		},
+		outcomes: []outcome{
+			{name: "one", arg: justAfterRotation(theHeld), runs: []string{familiesToErase.asked(), "Begin", lockFamily.asked(), eraseFamily.asked(), "Commit"}},
+			{name: "none", arg: func(w world) arg { w.held.at = t0.Add(-24 * time.Hour); return w.held }, zero: true, runs: []string{familiesToErase.asked()}},
+		},
+	},
+	{
+		name: "SessionStore.Touch", instant: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return nil, s.sessions.Touch(ctx, a.family(), a.at)
+		},
+		outcomes: []outcome{
+			{name: "moved", arg: theHeld, runs: []string{touchFamily.asked()}},
+			{name: "ended", arg: theTaken, zero: true, runs: []string{touchFamily.asked()}},
+			{name: "earlier", arg: func(w world) arg { w.held.at = t0.Add(-24 * time.Hour); return w.held }, zero: true, runs: []string{touchFamily.asked()}},
+		},
+	},
+	{
+		name: "SessionStore.List", subject: true, instant: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) { return s.sessions.List(ctx, a.subject, a.at) },
+		outcomes: []outcome{
+			{name: "one", arg: theHeld, runs: []string{liveFamilies.asked()}},
+			{name: "ended", arg: theTaken, zero: true, runs: []string{liveFamilies.asked()}},
+			{name: "expired", arg: atItsEnd(theHeld), zero: true, runs: []string{liveFamilies.asked()}},
+		},
+	},
+	{
+		name: "SessionStore.Purge", subject: true, instant: true, unit: true, writes: true, lock: purgeSubject.asked(),
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return nil, s.sessions.Purge(ctx, a.subject, a.at)
+		},
+		outcomes: []outcome{
+			{name: "purged", arg: theHeld, runs: []string{"Begin", purgeSubject.asked(), lockFamilies.asked(), purgeTokens.asked(), purgeFamilies.asked(), "Commit"}},
+			{name: "nothing", arg: theFresh, runs: []string{"Begin", purgeSubject.asked(), lockFamilies.asked(), purgeTokens.asked(), purgeFamilies.asked(), "Commit"}},
+		},
+	},
+	{
+		name: "SessionStore.SetAttrs", instant: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return s.sessions.SetAttrs(ctx, a.family(), 1, keyring.Sealed{4}, 2, a.at)
+		},
+		outcomes: []outcome{
+			{name: "written", arg: theHeld, runs: []string{writeAttrs.asked()}},
+			{name: "ended", arg: theTaken, zero: true, runs: []string{writeAttrs.asked()}},
+			{name: "expired", arg: atItsEnd(theHeld), zero: true, runs: []string{writeAttrs.asked()}},
+		},
+	},
+	{
+		name: "ChallengeStore.Create", subject: true, instant: true, durable: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			err := s.challenges.Create(ctx, a.challenge(), a.at)
+			return err == nil, err //nolint:nilnil // what stands beside an error is checked
+		},
+		ready: func(_ *testing.T, _ stores, a arg) arg { return readyArg(a) },
+		outcomes: []outcome{
+			{name: "stored", arg: theFresh, runs: []string{"Begin", lockSubject, putChallenge.asked(), "Commit"}},
+			{name: "replaced", arg: theTaken, runs: []string{"Begin", lockSubject, putChallenge.asked(), "Commit"}},
+		},
+	},
+	{
+		name: "ChallengeStore.Find", instant: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return s.challenges.Find(ctx, []keyring.Digest{{0xff}, a.handoff()}, a.at)
+		},
+		outcomes: []outcome{
+			{name: "found", arg: theHeld, runs: []string{challengeByDigest.asked()}},
+			{name: "expired", arg: atItsEnd(theHeld), err: store.ErrNotFound, runs: []string{challengeByDigest.asked()}},
+			{name: "unknown", arg: theFresh, err: store.ErrNotFound, runs: []string{challengeByDigest.asked()}},
+		},
+	},
+	{
+		name: "ChallengeStore.Spend", subject: true, instant: true, durable: true, unit: true, writes: true, lock: spendAttempt.asked(),
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return s.challenges.Spend(ctx, a.attempt(), a.at)
+		},
+		ready: readyChallenge,
+		outcomes: []outcome{
+			{name: "spent", arg: theHeld, runs: []string{"Begin", spendAttempt.asked(), takeOne.asked(), "Commit"}},
+			{name: "exhausted", arg: theTaken, same: true, runs: []string{"Begin", spendAttempt.asked(), "Rollback", attemptsOf.asked()}},
+			{name: "locked", arg: strangers, same: true, runs: []string{
+				"Begin", spendAttempt.asked(), takeOne.asked(), "Rollback", attemptsOf.asked(), fullCounter.asked(),
+			}},
+			{name: "expired", arg: atItsEnd(theHeld), zero: true, runs: []string{"Begin", spendAttempt.asked(), "Rollback", attemptsOf.asked()}},
+			{name: "unknown", arg: theFresh, zero: true, runs: []string{"Begin", spendAttempt.asked(), "Rollback", attemptsOf.asked()}},
+		},
+	},
+	{
+		name: "ChallengeStore.Advance", subject: true, instant: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return s.challenges.Advance(ctx, a.advance(), a.at)
+		},
+		ready: readyChallenge,
+		outcomes: []outcome{
+			{name: "applied", arg: theHeld, runs: []string{"Begin", lockSubject, clearSlot.asked(), step.asked(), giveOne.asked(), "Commit"}},
+			{name: "expired", arg: atItsEnd(theHeld), zero: true, runs: []string{"Begin", lockSubject, clearSlot.asked(), step.asked(), "Rollback"}},
+			{
+				// The record of the slot is another one, which stays (CWE-362).
+				name: "an unknown challenge for a held slot", zero: true, runs: []string{"Begin", lockSubject, clearSlot.asked(), step.asked(), "Rollback"},
+				arg: func(w world) arg { w.held.prev = isUnknown; return w.held },
+			},
+		},
+	},
+	{
+		name: "ChallengeStore.Consume", subject: true, instant: true, unit: true, writes: true, lock: endChallenge.asked(),
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return s.challenges.Consume(ctx, a.challengeID(), a.handoff(), a.receipts(), a.at)
+		},
+		ready: readyChallenge,
+		outcomes: []outcome{
+			{name: "consumed", arg: theHeld, runs: []string{"Begin", endChallenge.asked(), giveOne.asked(), "Commit"}},
+			{name: "expired", arg: atItsEnd(theHeld), zero: true, runs: []string{"Begin", endChallenge.asked(), "Rollback"}},
+			{name: "unknown", arg: theFresh, zero: true, runs: []string{"Begin", endChallenge.asked(), "Rollback"}},
+		},
+	},
+	{
+		name: "ChallengeStore.Charge", subject: true, instant: true, durable: true, unit: true, writes: true, lock: takeOne.asked(),
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return s.challenges.Charge(ctx, a.charges(), a.at)
+		},
+		ready: func(_ *testing.T, _ stores, a arg) arg { return readyArg(a) },
+		outcomes: []outcome{
+			{name: "taken", arg: theHeld, runs: []string{"Begin", takeOne.asked(), "Commit"}},
+			{name: "a new window", arg: atItsEnd(theTaken), runs: []string{"Begin", takeOne.asked(), "Commit"}},
+			{name: "locked", arg: theTaken, same: true, runs: []string{"Begin", takeOne.asked(), "Rollback", fullCounter.asked()}},
+		},
+	},
+	{
+		name: "ChallengeStore.Refund", subject: true, instant: true, durable: true, unit: true, writes: true, lock: giveOne.asked(),
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			err := s.challenges.Refund(ctx, a.receipts(), a.at)
+			return err == nil, err //nolint:nilnil // what stands beside an error is checked
+		},
+		ready: readyChallenge,
+		outcomes: []outcome{
+			{name: "given back", arg: theHeld, runs: []string{"Begin", giveOne.asked(), "Commit"}},
+			{name: "an unknown counter", arg: theFresh, same: true, runs: []string{"Begin", giveOne.asked(), "Commit"}},
+		},
+	},
+	{
+		name: "ChallengeStore.Discard", subject: true, instant: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return nil, s.challenges.Discard(ctx, a.subject, a.at)
+		},
+		outcomes: []outcome{
+			{name: "removed", arg: theHeld, runs: []string{"Begin", lockSubject, discardAll.asked(), "Commit"}},
+			{name: "none", arg: theFresh, runs: []string{"Begin", lockSubject, discardAll.asked(), "Commit"}},
+		},
+	},
+	{
+		name: "DeleteSubject", subject: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return nil, sqlstore.DeleteSubject(ctx, s.on(), a.subject)
+		},
+		outcomes: []outcome{
+			{name: "deleted", arg: theHeld, runs: slices.Concat([]string{"Begin", lockSubject}, deletionsOfSubject(), []string{"Commit"})},
+			{name: "nothing", arg: theFresh, runs: slices.Concat([]string{"Begin", lockSubject}, deletionsOfSubject(), []string{"Commit"})},
 		},
 	},
 	{
@@ -591,7 +879,7 @@ func every(method) bool { return true }
 func isZero(v any) bool { return v == nil || reflect.ValueOf(v).IsZero() }
 
 func matchesSentinel(err error) bool {
-	return errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDuplicate)
+	return errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDuplicate) || errors.Is(err, session.ErrPurged)
 }
 
 // requireFault fails unless a call answered an error that a caller cannot take for
@@ -606,6 +894,10 @@ func requireFault(t *testing.T, what string, result any, err error) {
 // storeTables are the tables that the stores write.
 var storeTables = []string{
 	"goauth_flows",
+	"goauth_families",
+	"goauth_session_tokens",
+	"goauth_challenges",
+	"goauth_challenge_counters",
 	"goauth_subjects",
 	"goauth_webauthn_handles",
 	"goauth_webauthn_credentials",
@@ -682,10 +974,11 @@ func TestStatements_AreTheStatedOnes(t *testing.T) {
 			if !slices.Equal(got, want) {
 				t.Errorf("%s ran\n%s\nwant\n%s", o.name, strings.Join(got, "\n"), strings.Join(want, "\n"))
 			}
-			if m.unit && (len(got) < 2 || got[1] != p.d.marks(cmp.Or(m.lock, lockSubject))) {
-				t.Errorf("%s: the first statement of the unit is not the subject's lock", o.name)
+			// What comes before the unit is a look for what it is to change.
+			if first := slices.Index(got, string(begin)) + 1; m.unit && first > 0 && (len(got) == first || got[first] != p.d.marks(cmp.Or(m.lock, lockSubject))) {
+				t.Errorf("%s: the first statement of the unit is not its lock", o.name)
 			}
-			if o.err != nil || o.zero || !m.writes {
+			if o.err != nil || o.zero || o.same || !m.writes {
 				p.requireUnchanged(t, o.name, was)
 			}
 		}
@@ -703,7 +996,7 @@ func TestBoundHandle_RefusesDurableWrites(t *testing.T) {
 		tx, h := newBound(t, p, t.Context())
 		bound := newStores(t, h)
 		p.w.forget()
-		result, err := m.call(t.Context(), bound, w.held)
+		result, err := m.call(t.Context(), bound, m.outcomes[0].arg(w))
 		requireFault(t, "a durable write in a transaction", result, err)
 		if ran := p.w.trace(); len(ran) != 0 {
 			t.Errorf("it ran %q before it refused", ran)
@@ -712,20 +1005,21 @@ func TestBoundHandle_RefusesDurableWrites(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.requireUnchanged(t, "the refused write", was)
-		if result, err = m.call(t.Context(), s, w.held); err != nil || isZero(result) {
+		if result, err = m.call(t.Context(), s, m.outcomes[0].arg(w)); err != nil || isZero(result) {
 			t.Errorf("the same call without a transaction = (%+v, %v), want it to work still", result, err)
 		}
 	})
 }
 
 // A duplicate or a not-found inside a caller's transaction is an answer: it takes
-// back what the method wrote, the subject's row included, and nothing of the caller's.
+// back what the method wrote, the subject's row included, and nothing of the caller's. So
+// does an answer that nothing applied.
 func TestAtomic_BoundHandleRollsBackItsOwnWrites(t *testing.T) {
 	t.Parallel()
-	eachMethod(t, func(m method) bool { return m.unit }, func(t *testing.T, p *pool, m method) {
+	eachMethod(t, func(m method) bool { return m.unit && !m.durable }, func(t *testing.T, p *pool, m method) {
 		s := newStores(t, p.handle(t))
 		for i, o := range m.outcomes {
-			if o.err == nil {
+			if o.err == nil && !o.zero && !o.same {
 				continue
 			}
 			w := seed(t, s, byte(i))
@@ -826,7 +1120,13 @@ func TestZeroInstant_Refused(t *testing.T) {
 
 // elsewhere are the exported calls that take a context and are no method of a store,
 // each with tests of its own.
-var elsewhere = []string{"Handle.Atomic", "Migrate", "SchemaVersion"}
+var elsewhere = []string{"Handle.Atomic", "Migrate", "SchemaVersion", "Sweep"}
+
+// keyed are the methods whose text is an id or the key of a counter, and no subject.
+var keyed = []string{
+	"FlowStore.Put", "FlowStore.Take", "SessionStore.Get", "SessionStore.Touch", "SessionStore.SetAttrs", "ChallengeStore.Consume",
+	"Counter.Hit", "Counter.Reset", "Counter.Peek", "Counter.Mark",
+}
 
 // storePackages are the directories exportedCalls reads: every package with a store.
 var storePackages = []string{
@@ -873,6 +1173,24 @@ func exportedCalls(t *testing.T) []string {
 	return names
 }
 
+// holds reports whether a value of the type holds a subject or an instant, at any depth.
+func holds(in, instantType reflect.Type) (subject, instant bool) {
+	switch {
+	case in == instantType:
+		return false, true
+	case in.Kind() == reflect.Slice:
+		return holds(in.Elem(), instantType)
+	case in.Kind() != reflect.Struct:
+		return false, false
+	}
+	_, subject = in.FieldByName("Subject")
+	for f := range in.NumField() {
+		inner, at := holds(in.Field(f).Type, instantType)
+		subject, instant = subject || inner, instant || at
+	}
+	return subject, instant
+}
+
 // A later store, method or function must not be left out of the tables above.
 func TestRefusals_EveryMethodIsListed(t *testing.T) {
 	t.Parallel()
@@ -911,16 +1229,9 @@ func TestRefusals_EveryMethodIsListed(t *testing.T) {
 			instant, subject := false, false
 			for k := 2; k < fn.Type.NumIn(); k++ {
 				in := fn.Type.In(k)
-				instant = instant || in == instantType
-				if in.Kind() == reflect.Struct && in != instantType {
-					_, has := in.FieldByName("Subject")
-					subject = subject || has
-					for f := range in.NumField() {
-						instant = instant || in.Field(f).Type == instantType
-					}
-				}
-				// A flow id and the key of a counter are no subjects, and a named string type is none.
-				subject = subject || in == reflect.TypeFor[string]() && !slices.Contains([]string{"FlowStore", "Counter"}, storeType.Elem().Name())
+				holdsSubject, holdsInstant := holds(in, instantType)
+				instant = instant || holdsInstant
+				subject = subject || holdsSubject || in == reflect.TypeFor[string]() && !slices.Contains(keyed, name)
 			}
 			if m.instant != instant || m.subject != subject {
 				t.Errorf("%s is listed with instant %v and subject %v, and takes %v and %v", name, m.instant, m.subject, instant, subject)
@@ -957,13 +1268,13 @@ func TestFault_EveryEventInTurn(t *testing.T) {
 					failed := events[nth-1]
 					what := fmt.Sprintf("%s: a failure %s event %d, %s,", o.name, when, nth, describe(failed))
 					if failed.kind == rollback {
-						if !errors.Is(err, o.err) || !isZero(result) {
+						if !errors.Is(err, o.err) || isZero(result) == o.same {
 							t.Errorf("%s = (%+v, %v), want the zero value and %v", what, result, err, o.err)
 						}
 					} else {
 						requireFault(t, what, result, err)
 					}
-					if committed := when == after && (failed.kind == commit || !m.unit); !committed || o.err != nil || o.zero {
+					if committed := when == after && (failed.kind == commit || !m.unit); !committed || o.err != nil || o.zero || o.same {
 						p.requireUnchanged(t, what, was)
 					}
 					requireClean(t, p, int(n))

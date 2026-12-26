@@ -139,7 +139,7 @@ their jobs run `go vet`, `go mod tidy -diff` and the tests. A change to the root
   (set `CHROME_PATH` if Chrome is not on `PATH`; without a browser it skips,
   unless `CI` is true).
 - `internal/sqltest` (modernc.org/sqlite and pgx) runs `sqlstore` on SQLite and
-  PostgreSQL: the `flowtest` and `webauthntest` suites, forced interleavings, a
+  PostgreSQL: the `authtest` suites of its stores, forced interleavings, a
   failure at every event of every method, and broken statements that must fail.
   The `sql-store` job runs it on the oldest and the newest PostgreSQL that
   `sqlstore` supports, holds the packages to the floors in
@@ -153,7 +153,7 @@ their jobs run `go vet`, `go mod tidy -diff` and the tests. A change to the root
   docker run -d -p 127.0.0.1:5432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:19-alpine
   cd internal/sqltest
   export GOAUTH_TEST_POSTGRES_DSN='postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable'
-  go test -race -parallel 4 -timeout 25m ./...
+  go test -race -parallel 4 -timeout 40m ./...
   ```
 
   Each test works in a schema of its own and drops it. The tests count their

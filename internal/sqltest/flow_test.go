@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/meysam81/go-auth/v2/internal/roundtrip"
+	"github.com/meysam81/go-auth/v2/sqlstore"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -90,12 +91,11 @@ func documented(t *testing.T, part string) string {
 	return ""
 }
 
-// The purge deletes expired rows and no other. Deleting a consumed row before its flow
+// Sweep deletes expired flows and no other. Deleting a consumed row before its flow
 // expires would free its id, and a flow under a derived id could be stored and taken a
 // second time (replay, CWE-294).
 func TestFlowPurge_DeletesOnlyExpired(t *testing.T) {
 	t.Parallel()
-	purge := strings.Replace(documented(t, "DELETE FROM goauth_flows"), ":now", "?", 1)
 	each(t, func(t *testing.T, d db) {
 		p := d.migrated(t, options{})
 		s, ctx := newStores(t, p.handle(t)), t.Context()
@@ -111,13 +111,16 @@ func TestFlowPurge_DeletesOnlyExpired(t *testing.T) {
 				}
 			}
 		}
-		mustExec(t, p, d.marks(purge), now.UnixMicro())
+		// One microsecond before the live ones end.
+		if got, err := sqlstore.Sweep(ctx, s.on(), now.Add(-time.Microsecond), 10); err != nil || got != (sqlstore.Swept{Flows: 2}) {
+			t.Fatalf("Sweep = %+v, %v, want the 2 flows that have expired", got, err)
+		}
 		if n := p.count(t, "goauth_flows"); n != 2 {
 			t.Errorf("%d rows are left, want the 2 that have not expired", n)
 		}
 		for id, want := range map[string]error{"live": store.ErrDuplicate, "live-taken": store.ErrDuplicate, "expired": nil, "expired-taken": nil} {
 			if err := s.flows.Put(ctx, id, store.Flow{Kind: "k", ExpiresAt: now.Add(time.Hour)}, now); !errors.Is(err, want) {
-				t.Errorf("Put of the id %q after the purge = %v, want %v", id, err, want)
+				t.Errorf("Put of the id %q after the sweep = %v, want %v", id, err, want)
 			}
 		}
 	})

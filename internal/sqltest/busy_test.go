@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meysam81/go-auth/v2/challenge"
+	"github.com/meysam81/go-auth/v2/session"
 	"github.com/meysam81/go-auth/v2/sqlstore"
 	"github.com/meysam81/go-auth/v2/store"
 )
@@ -188,6 +190,16 @@ func TestSQLite_DocumentedSettings(t *testing.T) {
 	})
 }
 
+var errNotApplied = errors.New("not applied")
+
+// applied is the error of a call that has to apply.
+func applied(ok bool, err error) error {
+	if err == nil && !ok {
+		return errNotApplied
+	}
+	return err
+}
+
 // round is what one of many callers does with ids of its own. A call that answers that
 // the database is busy has written nothing, and is made again.
 type round struct {
@@ -204,6 +216,30 @@ func (r *round) run(ctx context.Context, s stores, a arg) error {
 			return s.flows.Put(ctx, a.flow, store.Flow{Kind: "k", Payload: []byte(a.flow), ExpiresAt: a.at.Add(time.Hour)}, a.at)
 		}},
 		{"Take", func() error { _, err := s.flows.Take(ctx, a.flow, "k", a.at); return err }},
+		{"Session Create", func() error {
+			return s.sessions.Create(ctx, a.session(), a.row(a.head(), 1, session.TokenPending), a.at)
+		}},
+		{"Activate", func() error {
+			return applied(s.sessions.Activate(ctx, session.Activation{Family: a.family(), Digest: a.head()}, a.at))
+		}},
+		{"Rotate", func() error {
+			r := a.rotation(a.head())
+			r.Next.Generation = 2
+			got, err := s.sessions.Rotate(ctx, r, a.at)
+			return applied(got.Outcome == session.RotateRotated, err)
+		}},
+		{"Session Revoke", func() error { return applied(s.sessions.Revoke(ctx, a.subject, a.family(), a.at)) }},
+		{"Challenge Create", func() error { return s.challenges.Create(ctx, a.challenge(), a.at) }},
+		{"Challenge Spend", func() error {
+			r := a.attempt()
+			r.Charges[0].Counter.Session = a.flow // half of the callers share a subject
+			got, err := s.challenges.Spend(ctx, r, a.at)
+			return applied(got.Outcome == challenge.OutcomeSpent, err)
+		}},
+		{"Challenge Advance", func() error { return applied(s.challenges.Advance(ctx, a.advance(), a.at)) }},
+		{"Challenge Consume", func() error {
+			return applied(s.challenges.Consume(ctx, a.challengeID(), a.nextHandoff(), nil, a.at))
+		}},
 		{"Insert", func() error { return s.creds.Insert(ctx, a.credential()) }},
 		{"Ensure", func() error { _, err := s.handles.Ensure(ctx, a.subject, a.handle); return err }},
 		{"RecordAssertion", func() error {

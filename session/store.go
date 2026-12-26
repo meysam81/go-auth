@@ -170,6 +170,9 @@ type Rotator interface {
 	// instant; then, one transaction each, it locks the family row and runs
 	//   UPDATE tokens SET successor = NULL
 	//     WHERE family = ? AND state = rotated AND rotated_at < ?
+	//     AND successor IS NOT NULL
+	// A token that holds none is neither written nor counted: a family keeps every
+	// token it rotated.
 	EraseSuccessors(ctx context.Context, rotatedBefore time.Time) (int, error)
 }
 

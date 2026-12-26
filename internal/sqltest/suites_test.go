@@ -14,7 +14,12 @@ import (
 
 // stores is every store of the package on one handle.
 type stores struct {
-	flows   *sqlstore.FlowStore
+	flows *sqlstore.FlowStore
+
+	sessions   *sqlstore.SessionStore
+	challenges *sqlstore.ChallengeStore
+	on         func() sqlstore.Handle // for a function that takes the handle itself
+
 	creds   *webauthnstore.CredentialStore
 	handles *webauthnstore.HandleStore
 
@@ -30,6 +35,14 @@ func newStores(tb testing.TB, h sqlstore.Handle) stores {
 	if err != nil {
 		tb.Fatal(err)
 	}
+	sessions, err := sqlstore.NewSessionStore(h)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	challenges, err := sqlstore.NewChallengeStore(h)
+	if err != nil {
+		tb.Fatal(err)
+	}
 	creds, err := webauthnstore.NewCredentialStore(h)
 	if err != nil {
 		tb.Fatal(err)
@@ -38,7 +51,10 @@ func newStores(tb testing.TB, h sqlstore.Handle) stores {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	s := stores{flows: flows, creds: creds, handles: handles}
+	s := stores{
+		flows: flows, sessions: sessions, challenges: challenges, on: func() sqlstore.Handle { return h },
+		creds: creds, handles: handles,
+	}
 	addCredentialStores(tb, h, &s)
 	return s
 }

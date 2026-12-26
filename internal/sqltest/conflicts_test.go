@@ -77,6 +77,59 @@ var checkedTables = []checked{
 		allowed: map[string][]any{"used_at": {nil, 1}},
 	},
 	{
+		table:   "goauth_subjects",
+		columns: []string{"subject", "rev", "purged_at"},
+		row:     map[string]any{"subject": "s", "rev": 1, "purged_at": nil},
+		refused: map[string][]any{"subject": {nil}, "rev": {nil}},
+		allowed: map[string][]any{"purged_at": {nil, 1}},
+	},
+	{
+		table:   "goauth_families",
+		columns: strings.Split(allFamilyColumns, ", "),
+		row: map[string]any{
+			"family": "f", "subject": "s", "state": 1, "generation": 1, "methods": "[]", "proofs": "[]", "fingerprint": "", "stand_in": 0,
+			"auth_time": 1, "created_at": 1, "activate_by": nil, "last_seen_at": 1, "expires_at": 1, "revoked_at": nil, "attrs": nil,
+			"attrs_version": 0, "attrs_rev": 0,
+		},
+		refused: map[string][]any{
+			"family": {nil}, "subject": {nil}, "state": {nil, 0, 4}, "generation": {nil}, "methods": {nil}, "proofs": {nil}, "fingerprint": {nil},
+			"stand_in": {nil, -1, 2}, "auth_time": {nil}, "created_at": {nil}, "last_seen_at": {nil}, "expires_at": {nil}, "attrs_version": {nil},
+			"attrs_rev": {nil},
+		},
+		allowed: map[string][]any{
+			"state": {1, 2, 3}, "stand_in": {0, 1}, "activate_by": {nil, 1}, "revoked_at": {nil, 1}, "attrs": {nil, []byte{1}},
+			"generation": {int64(math.MaxInt64)}, "attrs_rev": {int64(math.MaxInt64)},
+		},
+	},
+	{
+		table:   "goauth_session_tokens",
+		columns: strings.Split("family, "+sessionColumns, ", "),
+		row: map[string]any{
+			"family": "f", "digest": []byte{1}, "state": 1, "generation": 1, "created_at": 1, "rotated_at": nil, "successor": nil,
+		},
+		refused: map[string][]any{"family": {nil}, "digest": {nil}, "state": {nil, 0, 4}, "generation": {nil}, "created_at": {nil}},
+		allowed: map[string][]any{"digest": {[]byte{}}, "state": {1, 2, 3}, "rotated_at": {nil, 1}, "successor": {nil, []byte{1}}},
+	},
+	{
+		table:   "goauth_challenges",
+		columns: strings.Split(challengeColumns, ", "),
+		row: map[string]any{
+			"id": "c", "token": []byte{1}, "subject": "s", "class": 1, "action": "", "session": "", "stage": "", "methods": "[]", "proofs": "[]",
+			"since": "", "facts": nil, "attempts": 0, "created_at": 1, "expires_at": 1, "hard_expires_at": 1,
+		},
+		refused: map[string][]any{
+			"id": {nil}, "token": {nil}, "subject": {nil}, "class": {nil, 0, 5}, "action": {nil}, "session": {nil}, "stage": {nil}, "methods": {nil},
+			"proofs": {nil}, "since": {nil}, "attempts": {nil}, "created_at": {nil}, "expires_at": {nil}, "hard_expires_at": {nil},
+		},
+		allowed: map[string][]any{"class": {1, 2, 3, 4}, "facts": {nil, []byte{1}}},
+	},
+	{
+		table:   "goauth_challenge_counters",
+		columns: []string{"subject", "class", "session", "used", "window_ends"},
+		row:     map[string]any{"subject": "s", "class": 1, "session": "", "used": 1, "window_ends": 1},
+		refused: map[string][]any{"subject": {nil}, "class": {nil}, "session": {nil}, "used": {nil}, "window_ends": {nil}},
+	},
+	{
 		table:   "goauth_webauthn_handles",
 		columns: []string{"subject", "handle"},
 		row:     map[string]any{"subject": "s", "handle": []byte{1}},
@@ -240,6 +293,23 @@ func TestWrite_OfTwoRowsIsAFault(t *testing.T) {
 			arg               arg
 		}{
 			{"FlowStore.Put", onPut, w.fresh},
+			{"SessionStore.Create", putFamily.pattern(), w.fresh},
+			{"SessionStore.Create", putTokenRow.pattern(), w.fresh},
+			{"SessionStore.Activate", promotePending.pattern(), w.held},
+			{"SessionStore.Activate", raise.pattern(), w.held},
+			{"SessionStore.Rekey", rekeyFamily.pattern(), w.held},
+			{"SessionStore.Rekey", putTokenRow.pattern(), w.held},
+			{"SessionStore.Revoke", revokeFamily.pattern(), w.held},
+			{"SessionStore.Rotate", putTokenRow.pattern(), w.held},
+			{"SessionStore.Rotate", setSuccessor.pattern(), w.held},
+			{"SessionStore.Touch", touchFamily.pattern(), w.held},
+			{"SessionStore.SetAttrs", writeAttrs.pattern(), w.held},
+			{"ChallengeStore.Create", putChallenge.pattern(), w.fresh},
+			{"ChallengeStore.Advance", clearSlot.pattern(), w.held},
+			{"ChallengeStore.Advance", step.pattern(), w.held},
+			{"ChallengeStore.Advance", giveOne.pattern(), w.held},
+			{"ChallengeStore.Consume", endChallenge.pattern(), w.held},
+			{"ChallengeStore.Refund", giveOne.pattern(), w.held},
 			{"CredentialStore.Insert", `^INSERT INTO goauth_webauthn_credentials`, w.fresh},
 			{"CredentialStore.RecordAssertion", onRecord, w.held},
 			{"CredentialStore.Confirm", `SET confirmation = 1`, w.held},

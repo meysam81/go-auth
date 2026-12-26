@@ -12,7 +12,7 @@ import (
 )
 
 // FlowStore is a [store.FlowStore]. It reads no clock. A consumed flow keeps its id
-// until its row is deleted; the package documentation has the statement for that.
+// until [Sweep] deletes its row, once the flow has expired.
 type FlowStore struct{ h Handle }
 
 var _ store.FlowStore = (*FlowStore)(nil)

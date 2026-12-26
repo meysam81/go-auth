@@ -48,17 +48,7 @@ RETURNING n, reset_at`)
 var (
 	resetAttempt = sqlkit.Q(`DELETE FROM goauth_attempts WHERE k = ?`)
 	peekAttempt  = sqlkit.Q(`SELECT n, reset_at FROM goauth_attempts WHERE k = ? AND reset_at > ?`)
-	// SQLite has one writer at a time.
-	sweepAttempts = sqlkit.Q(`DELETE FROM goauth_attempts
-WHERE k IN (SELECT k FROM goauth_attempts WHERE reset_at <= ? LIMIT ?) AND reset_at <= ?`)
-	// PostgreSQL locks the rows as it chooses them, and leaves one that somebody holds. A
-	// delete that waits for each row while it holds others keeps every Hit on those waiting,
-	// and can end in a deadlock with a transaction that takes two keys or with a second sweep
-	// whose plan has another order (measured on PostgreSQL 15.20, 17.12 and 19.0). The common
-	// table expression is materialized so that it runs once and the limit holds.
-	sweepUnheldAttempts = sqlkit.Q(`WITH due AS MATERIALIZED (SELECT k FROM goauth_attempts WHERE reset_at <= ? LIMIT ? FOR UPDATE SKIP LOCKED)
-DELETE FROM goauth_attempts WHERE k IN (SELECT k FROM due) AND reset_at <= ?`)
-	markAttempt = sqlkit.Q(`INSERT INTO goauth_attempt_marks (k, marked_at) VALUES (?, ?)
+	markAttempt  = sqlkit.Q(`INSERT INTO goauth_attempt_marks (k, marked_at) VALUES (?, ?)
 ON CONFLICT (k) DO NOTHING`)
 )
 
@@ -161,19 +151,11 @@ func (c *Counter) Sweep(ctx context.Context, before time.Time, limit int) (int, 
 	if limit < 1 {
 		return 0, failed(method, errors.New("a limit below 1"))
 	}
-	sweep := sweepAttempts
-	if h.d == Postgres {
-		sweep = sweepUnheldAttempts
-	}
-	res, err := q.ExecContext(ctx, h.text(sweep), at, int64(limit), at)
+	n, err := dueAttempts.run(ctx, h, q, at, limit)
 	if err != nil {
 		return 0, failed(method, err)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, failed(method, err)
-	}
-	return int(n), nil
+	return n, nil
 }
 
 // Mark records key, also when it is marked already. It is refused on a handle bound to a

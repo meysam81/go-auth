@@ -85,6 +85,7 @@ var subtests = []subtest{
 	{"ReplayAnswersTheHead", rotates, replayAnswersTheHead},
 	{"ReuseEndsTheFamily", rotates, reuseEndsTheFamily},
 	{"EraseSuccessors", rotates, eraseSuccessors},
+	{"EraseSuccessorsCountsWhatItDropped", rotates, eraseSuccessorsCounts},
 	{"Touch", touches, touch},
 	{"List", lists, list},
 	{"PurgeLeavesTombstone", purges, purgeLeavesTombstone},
@@ -982,6 +983,39 @@ func eraseSuccessors(t *testing.T, p *probe) {
 	p.unchanged(t, "a token rotated at the instant", on)
 	p.unchanged(t, "a token rotated one microsecond after the instant", after)
 	p.unchanged(t, "a current token whose rotation is in flight", inFlight)
+}
+
+// A family keeps every token it rotated, and only the last of them can hold a
+// successor. A store that clears the others again writes more with each rotation, and
+// what it answers says nothing of what it dropped.
+func eraseSuccessorsCounts(t *testing.T, p *probe) {
+	often, twice, ended := p.live(t, exact), p.live(t, exact), p.live(t, exact)
+	const rotations = 8
+	at := exact
+	for n := range rotations {
+		at = at.Add(time.Minute)
+		p.rotate(t, &often, at)
+		p.rotate(t, &ended, at)
+		if n < 2 {
+			p.rotate(t, &twice, at)
+		}
+	}
+	p.revoke(t, "a family rotated many times", &ended, at, true)
+	p.unchanged(t, "a family revoked after many rotations", ended)
+	for _, want := range []int{2, 0} {
+		got, err := as[session.Rotator](t, p).EraseSuccessors(p.ctx, at.Add(tick))
+		if err != nil || got != want {
+			t.Fatalf("EraseSuccessors = %d, %v, want %d: one for each family that holds a successor", got, err, want)
+		}
+	}
+	for _, f := range []*fam{&often, &twice} {
+		for i := range f.rows {
+			f.rows[i].Successor = nil
+		}
+	}
+	p.unchanged(t, "a family rotated many times", often)
+	p.unchanged(t, "a family rotated twice", twice)
+	p.unchanged(t, "a family revoked before the call", ended)
 }
 
 // A visit that arrives late, or from a clock that runs behind, never shortens a
