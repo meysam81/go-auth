@@ -298,8 +298,11 @@ jobs:
   # A red scheduled run notifies nobody by default: it is started by a bot, not
   # by a person GitHub would email. One open issue per run and branch collects
   # the failures: the first opens it, later ones comment on it, and closing it
-  # once the cause is fixed re-arms it. A job that hits its timeout ends `cancelled`,
-  # not `failure`, so that counts too; a run someone cancels by hand does not.
+  # once the cause is fixed re-arms it. Anyone can open an issue with that title, so
+  # only one that this workflow opened is reused: its author is the workflow's token
+  # and it has the label that the workflow gives its issues. A job that hits its timeout
+  # ends `cancelled`, not `failure`, so that counts too; a run someone cancels by hand
+  # does not. .github/scheduled-report-test.sh runs the step below in the gate.
   report:
     needs:
       - govulncheck
@@ -327,10 +330,17 @@ jobs:
           title="${RUN}: failing on ${BRANCH}"
           failed=$(jq -r '[to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | "\(.key)=\(.value.result)"] | join(", ")' <<<"$NEEDS")
           body="Failed: ${failed}. Run: ${RUN_URL}"
-          number=$(gh issue list --state open --search "\"${title}\" in:title" --json number,title \
-            | jq -r --arg t "$title" '[.[] | select(.title == $t)][0].number // empty')
+          label=scheduled-run
+          # Not `gh issue list --app github-actions`: it answers with nothing
+          # (gh 2.106.0) where the JSON names that author.
+          number=$(gh issue list --state open --label "$label" --limit 100 --json number,title,author,labels \
+            | jq -r --arg t "$title" --arg l "$label" '[.[] | select(.title == $t
+                and .author.is_bot and .author.login == "app/github-actions"
+                and any(.labels[]; .name == $l))][0].number // empty')
           if [ -n "$number" ]; then
             gh issue comment "$number" --body "$body"
           else
-            gh issue create --title "$title" --body "$body"
+            # An issue cannot be opened with a label that does not exist.
+            gh label create "$label" --force --color d73a4a --description "Opened by a failed scheduled run"
+            gh issue create --title "$title" --label "$label" --body "$body"
           fi

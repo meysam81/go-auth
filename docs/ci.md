@@ -25,20 +25,40 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   refuses.
 - **What a consumer compiles.** `.dependency-footprint` lists, per importable
   package, every package outside the standard library and this module that it
-  compiles in on linux/amd64, darwin/arm64 or windows/amd64. A line reads
+  compiles in on linux/amd64, darwin/arm64 or windows/amd64, with cgo or without
+  (cgo is on wherever there is a C compiler). A line reads
   `<compiled package> <- <importable package>`, in that order because a secret
   scanner takes a package name such as `token` followed by a path for a
   credential; the script fails on a line of that shape. depguard only sees
   this module's own imports, so a dependency upgrade that starts pulling in a
   new package is invisible to it; here it is an added line in the diff.
   Regenerate with `.github/dependency-footprint.sh -w`.
-  Every package also has a depguard rule of its own that names each package of
-  this module it may import (`docs/design.md` section 2).
+- **The boundaries between the packages.** Every package has a depguard rule of
+  its own that names each package of this module it may import (`docs/design.md`
+  section 2). golangci-lint drops an issue where a `nolint` comment says so, so
+  `checks` runs depguard once more with `.github/boundaries.sh`, on a copy of the
+  tree in which no comment has that effect. `.github/boundaries-test.sh` puts a
+  forbidden import behind each such comment and expects a refusal. Both runs see
+  the files compiled on linux/amd64, so not one that a build constraint leaves out
+  there.
 - **The Go floor.** `test` runs on the Go version go.mod declares as well as on
   the newest release, so code that needs a newer standard library fails before
   a consumer on the declared version finds out. For Go module updates, Renovate
   proposes only versions that build on that version (`constraintsFiltering` in
   `renovate.json` on `main`); tool pins in the workflows are not filtered.
+- **32-bit platforms.** `build` runs `go vet ./...` for 386 and arm, with
+  the `interop` tag and without it, which compiles every package of the library's
+  module and its tests there. Nothing runs on them.
+- **How much the tests reach.** `test` compares the statement coverage of each
+  package with its line in `.coverage-floor`; a line that is not one package and
+  one number, once per package, fails, and so does a package without a line. The
+  floors are two to three points below what was measured. That absorbs drift
+  between runs, and a small real loss with it, such as the only test of one
+  refusal: that each test is still there is for the review to see.
+- **The floors themselves.** Every gate reads its floors from the change it
+  tests, so a change that lowers one passes. Whether it may is left to the review:
+  `checks` compares the four floor files with the base branch and prints a warning
+  for each floor that is lower or gone. The warning does not fail the job.
 - **The parsers.** `packages` lists every package with a fuzz target, and
   `fuzz` runs one job for each: 30 seconds per target, with
   `-fuzzminimizetime=1x`, because by default Go may spend a minute shrinking a
@@ -48,16 +68,29 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   time, and the share of those mutants the package's tests kill may not fall
   below the floor. Every package runs on every pull request, because its result
   also depends on the packages it imports. A mutant that ends without a verdict
-  (it timed out, or its run broke) counts against the floor; one no test
-  reaches is listed and left to `.coverage-floor`. A new package needs a line:
-  a percentage, or `none` for test helpers and examples. Locally, with the
-  gremlins version `ci.yml` pins on `PATH`:
+  (it timed out, its run broke, or it was skipped) counts against the floor; one
+  no test reaches is listed, is not part of the share, and is left to
+  `.coverage-floor`. A configuration file of gremlins (`.gremlins*`) and a
+  `//nomutant:` comment in a Go file can switch mutators off, so the job fails
+  when the tree holds either. A new package needs a line: a percentage, or `none`
+  for test helpers and examples. Locally, with the gremlins version `ci.yml` pins
+  on `PATH`:
   `.github/mutation-floor.sh check webauthn`. The mutants run with `-short`,
   which leaves out the tests that compare durations: they take minutes, and what
-  else runs decides them when several mutants run at once. `packages` first runs
-  `.github/mutation-floor-test.sh`, which feeds the script the input it must
-  refuse. The floor shows that a check is tested, not that it is the right
-  check.
+  else runs decides them when several mutants run at once. The floor shows that a
+  check is tested, not that it is the right check.
+- **The mutants of `sqlstore`.** Its own tests have no database, so `mutation`
+  reaches none of the mutants of what a statement answers. `sql-mutation` runs one
+  job for each package of `sqlstore` with the tests of `internal/sqltest` added, on
+  SQLite, against the floors in `internal/sqltest/.mutation-floor`. It leaves out
+  PostgreSQL, where a mutant that keeps a transaction open can block the tests for
+  good; that file names the mutants which only PostgreSQL reaches, and the
+  `sql-store` job runs the same tests there. Locally:
+  `.github/mutation-floor.sh sql-check sqlstore`.
+- **The gates.** `packages` first feeds the scripts behind the gates what they
+  must refuse or report: `.github/mutation-floor-test.sh`,
+  `.github/coverage-floor-test.sh`, `.github/floor-changes-test.sh`,
+  `.github/dependency-footprint-test.sh` and `.github/scheduled-report-test.sh`.
 - **The real server.** `hydra-interop` runs `internal/interop`, the tests of
   `hydra` and `oauthrs` against a real Ory Hydra, pinned by digest: the bodies
   and statuses the packages compare, and whole authorization-code flows. To run
@@ -73,7 +106,11 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   case outside the band again. The step fails when either did not run.
 - **The release.** Squash merges take the pull request's title and leave the
   body out (the settings below), so the commit release-please reads is exactly
-  the title `pr-title` checked.
+  the title `pr-title` checked. The release pull request cannot merge without
+  `ci-gate` either, short of the bypass described below, so the change behind a
+  release tag was checked. The push that creates the tag starts its own checks at
+  the same time, and the tag does not wait for them: look at them before you use a
+  new one.
 
 ## The separate modules
 
@@ -101,7 +138,7 @@ their jobs run `go vet`, `go mod tidy -diff` and the tests. A change to the root
   The `sql-store` job runs it on the oldest and the newest PostgreSQL that
   `sqlstore` supports, holds the packages to the floors in
   `internal/sqltest/.coverage-floor`, and lints and scans the module, which the
-  jobs of the root do not see. The steps that do not depend on the server run on
+  jobs of the root do not see (`checks` holds it to its package boundary). The steps that do not depend on the server run on
   the entry marked `newest` only; a new major version takes the mark with it.
   Locally, start a server and name it (without the variable the PostgreSQL half
   skips, unless `CI` is true):
@@ -162,9 +199,12 @@ so it cannot go red on a network failure. It also repeats the gate's
 `hydra-interop` job. Every Monday the same file runs
 mutation testing (gremlins) on every package with a floor and writes the test
 efficacy and every surviving mutant into one run summary; the floors are
-enforced by the gate, not here. A failure, a timeout included, opens one issue per run and branch,
-`nightly: failing on <branch>` or `mutation: failing on <branch>`, and later
-failures comment on it; close it once the cause is fixed.
+enforced by the gate, not here, and it has no database, so for `sqlstore` it
+reports what `mutation` does. A failure, a timeout included, opens one issue per run and branch,
+`nightly: failing on <branch>` or `mutation: failing on <branch>`, with the label
+`scheduled-run`, and later failures comment on it; close it once the cause is
+fixed. An issue with that title that the workflow did not open, or that has lost
+the label, is left alone, and the failure opens a new one.
 
 GitHub fires `schedule` only on the default branch, and `workflow_dispatch`
 runs a workflow only if a file at the same path exists there. Until `v2.0.0`

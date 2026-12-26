@@ -1,9 +1,12 @@
 # Per-package mutation-efficacy floor, in percent.
 #
-# This file is the ratchet for how hard the tests bite, as .coverage-floor is
-# for what they reach: CI changes one condition or operator at a time, and
-# fails when a package's tests kill a smaller share of those mutants than its
-# floor. Coverage says a line ran; this says a test notices when it is wrong.
+# This file is for how hard the tests bite what .coverage-floor is for what they
+# reach: CI changes one condition or operator at a time, and fails when a
+# package's tests kill a smaller share of those mutants than its floor. Coverage
+# says a line ran; this says a test notices when it is wrong. A mutant that no
+# test reaches is listed in the run and is not part of the share.
+#
+# As there, a floor that falls is left to the review, and CI warns of it.
 #
 # The numbers are MEASURED with the command CI runs
 #
@@ -41,6 +44,10 @@ session 97.3
 store 98
 token 98
 totp 98
+# These three hold for what runs without a database, which leaves out most of what
+# a statement answers: at the time of writing no test here reaches 39 of the 97
+# mutants of sqlstore, 1 of the 27 of sqlkit and 12 of the 62 of webauthnstore.
+# internal/sqltest/.mutation-floor has the floors with the tests on SQLite added.
 sqlstore 98
 sqlstore/internal/sqlkit 98
 sqlstore/webauthnstore 98

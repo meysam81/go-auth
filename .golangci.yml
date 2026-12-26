@@ -616,7 +616,8 @@ linters:
         - all
 
   exclusions:
-    generated: lax
+    # No file here is generated, and a header that says so would switch every linter off.
+    generated: disable
     rules:
       # A test may legitimately need a deterministic, reproducible pseudo-random
       # stream (fuzz corpora, table shuffling). No token minted in a test is a

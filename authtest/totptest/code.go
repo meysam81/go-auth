@@ -32,9 +32,9 @@ func Code(secret string, at time.Time) (string, error) {
 	mac := hmac.New(sha1.New, key)
 	mac.Write(message[:])
 	sum := mac.Sum(nil)
-	number := 0
+	var number uint32 // 2^31 does not fit the int of a 32-bit platform
 	for _, b := range sum[sum[19]%16:][:4] {
-		number = number<<8 | int(b)
+		number = number<<8 | uint32(b)
 	}
 	return fmt.Sprintf("%06d", number%(1<<31)%1_000_000), nil
 }
