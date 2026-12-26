@@ -528,59 +528,20 @@ func TestRevokeSubject_CreateInFlight(t *testing.T) {
 	if got := s.get(t, inside.rec.Family).State; got != session.StateRevoked {
 		t.Errorf("the family created inside the call is in state %d", got)
 	}
-	// The hold ends before the next sign-in.
-	next := at.Add(holdFor)
-	r, row := record(t, subject, next)
+	if err := s.admin.Del(ctx, s.sessions.holdKey(subject)).Err(); err != nil { // the hold ends before the next sign-in
+		t.Fatal(err)
+	}
+	r, row := record(t, subject, at)
 	w = between(0, func() {
-		if n, err := s.sessions.RevokeSubject(ctx, subject, "", next); n != 0 || err != nil {
+		if n, err := s.sessions.RevokeSubject(ctx, subject, "", at); n != 0 || err != nil {
 			t.Errorf("RevokeSubject before the Create = %d, %v", n, err)
 		}
 	})
-	if err := s.sessions.Create(w.in(ctx), r, row, next); err != nil {
+	if err := s.sessions.Create(w.in(ctx), r, row, at); err != nil {
 		t.Errorf("Create after a revoke: %v", err)
 	}
 	if got := s.get(t, r.Family).State; got != session.StatePending {
 		t.Errorf("the family created after the call is in state %d", got)
-	}
-}
-
-// A second revoke whose clock is behind does not cut the hold of the first short.
-func TestHold_NeverShortens(t *testing.T) {
-	t.Parallel()
-	s := newStores(t)
-	const held = 5 * time.Second // the contract states it
-	subject := name(t, "sub-")
-	hold := func(now time.Time) string {
-		t.Helper()
-		w := between(1, func() { s.member(t, subject, at) })
-		if _, err := s.sessions.RevokeSubject(w.in(t.Context()), subject, "", now); err != nil {
-			t.Fatal(err)
-		}
-		v, err := s.admin.Get(t.Context(), s.sessions.holdKey(subject)).Result()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return v
-	}
-	text := func(now time.Time) string {
-		t.Helper()
-		v, err := instant(now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return v
-	}
-	if got, want := hold(at), text(at.Add(held)); got != want {
-		t.Fatalf("the hold ends at %s, want %s", got, want)
-	}
-	for _, now := range []time.Time{at.Add(-time.Minute), at, at.Add(tick)} {
-		want := text(at.Add(held))
-		if now.After(at) {
-			want = text(now.Add(held))
-		}
-		if got := hold(now); got != want {
-			t.Errorf("after a revoke at %v the hold ends at %s, want %s", now, got, want)
-		}
 	}
 }
 
@@ -677,6 +638,33 @@ func TestList_SkipsPurgedAndExpiredMembers(t *testing.T) {
 	}
 	if got, err := s.sessions.List(t.Context(), subject, at); len(got) != 0 || err != nil {
 		t.Errorf("List of a purged subject = %d families, %v", len(got), err)
+	}
+}
+
+// List reads the subject's set and then the sessions, in two trips. A sign-in that
+// replaces a session between them leaves it with a set that has not the new one and a
+// session that has ended: the package documentation says that it can answer none,
+// although the subject was signed in all the time. A revoke does not rely on it.
+func TestList_ReplacementBetweenItsTripsGivesNone(t *testing.T) {
+	t.Parallel()
+	s := newStores(t)
+	ctx, subject := t.Context(), name(t, "sub-")
+	old := s.active(t, subject, at)
+	var next *family
+	w := between(1, func() {
+		next = s.active(t, subject, at)
+		if ok, err := s.sessions.Revoke(t.Context(), subject, old.rec.Family, at); !ok || err != nil {
+			t.Error(ok, err)
+		}
+	})
+	if got, err := s.sessions.List(w.in(ctx), subject, at); len(got) != 0 || err != nil {
+		t.Errorf("List across a replacement = %d sessions, %v; the documentation says none", len(got), err)
+	}
+	if got, err := s.sessions.List(ctx, subject, at); len(got) != 1 || err != nil || got[0].Family != next.rec.Family {
+		t.Errorf("List after it = %d sessions, %v, want the new one", len(got), err)
+	}
+	if n, err := s.sessions.RevokeSubject(ctx, subject, "", at); n != 1 || err != nil {
+		t.Errorf("RevokeSubject = %d, %v, want 1", n, err)
 	}
 }
 

@@ -14,7 +14,9 @@ const (
 	// rounds is how often RevokeSubject reads the subject's families. The first round
 	// that finds a family it did not pass makes Create wait, so the next one succeeds.
 	rounds = 3
-	// holdFor is how long Create waits, in the caller's instants.
+	// holdFor is how long Create waits. The server counts it: an instant of the caller
+	// that revokes would mean another time to the caller that signs in, whose clock can
+	// be ahead by more than any hold.
 	holdFor = 5 * time.Second
 )
 
@@ -40,23 +42,23 @@ return 1`)
 var membersScript = newScript("members", noWrites, `
 return redis.call('ZRANGE', KEYS[1], 0, -1)`)
 
-// revokeSubjectScript: KEYS subject, hold, then each family; ARGV now, end of the
-// hold, lifetime of the hold, what a family key begins with, the family to keep. It
-// answers -1, and holds Create, when the subject has a family that was not passed.
+// revokeSubjectScript: KEYS subject, hold, then each family; ARGV now, lifetime of
+// the hold, what a family key begins with, the family to keep. It answers -1, and holds
+// Create, when the subject has a family that was not passed. The key is the hold; its
+// value means nothing.
 var revokeSubjectScript = newScript("revokeSubject", allowOOM, luaFinish+`
 local passed = {}
 for i = 3, #KEYS do passed[KEYS[i]] = true end
 for _, id in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do
-  if not passed[ARGV[4] .. id] then
-    local held = redis.call('GET', KEYS[2])
-    if not held or tonumber(held) < tonumber(ARGV[2]) then redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[3]) end
+  if not passed[ARGV[3] .. id] then
+    redis.call('SET', KEYS[2], 1, 'PX', ARGV[2])
     return -1
   end
 end
 local ends = {}
 for i = 3, #KEYS do
   local st = redis.call('HGET', KEYS[i], 'state')
-  if (st == '1' or st == '2') and KEYS[i] ~= ARGV[4] .. ARGV[5] then ends[#ends + 1] = KEYS[i] end
+  if (st == '1' or st == '2') and KEYS[i] ~= ARGV[3] .. ARGV[4] then ends[#ends + 1] = KEYS[i] end
 end
 for _, key in ipairs(ends) do finish(key, ARGV[1]) end
 return #ends`)
@@ -114,15 +116,17 @@ func (s *SessionStore) Revoke(ctx context.Context, subject, family string, now t
 }
 
 // RevokeSubject ends every pending or active family of subject but except and
-// returns how many it ended. It ends all of them in one script or none. While the
-// subject keeps signing in it makes Create refuse the subject for up to five seconds
-// of now; if families still appear after three rounds, it fails with an error that
-// matches no sentinel, and the caller repeats it.
+// returns how many it ended. It ends all of them in one script or none. When the
+// subject signs in meanwhile it makes Create refuse the subject for five seconds, which
+// the server counts, and tries again, so nobody who keeps signing in can keep it from
+// ending, whatever the clocks of the two instances show. If families still appear after
+// three rounds, it fails with an error that matches no sentinel, and the caller repeats
+// it. That takes a hold that is gone before the script of the next round, twice in a row:
+// the round needed more than those five seconds, or the server lost the hold.
 func (s *SessionStore) RevokeSubject(ctx context.Context, subject, except string, now time.Time) (ended int, err error) {
 	defer func() { err = annotate("SessionStore.RevokeSubject", err) }()
-	until := now.Add(holdFor)
 	e := encoder{err: s.ready()}
-	at, hold := e.instant("now", now), e.instant("hold", until)
+	at := e.instant("now", now)
 	e.id("subject", subject)
 	if e.err != nil {
 		return 0, e.err
@@ -137,7 +141,7 @@ func (s *SessionStore) RevokeSubject(ctx context.Context, subject, except string
 		if d.err != nil {
 			return 0, d.err
 		}
-		v, err = revokeSubjectScript.run(ctx, s.client, keys, at, hold, lifetime(until, now), s.familyKey(""), except)
+		v, err = revokeSubjectScript.run(ctx, s.client, keys, at, holdFor.Milliseconds(), s.familyKey(""), except)
 		if err != nil {
 			return 0, err
 		}
@@ -180,7 +184,8 @@ func (s *SessionStore) Purge(ctx context.Context, subject string, now time.Time)
 }
 
 // List returns the subject's active families that expire after now, the oldest
-// first, without their attributes.
+// first, without their attributes. It takes two trips: a family that begins between them
+// is not listed, so when it replaces the only one the list is empty.
 func (s *SessionStore) List(ctx context.Context, subject string, now time.Time) (out []session.Record, err error) {
 	defer func() { err = annotate("SessionStore.List", err) }()
 	e := encoder{err: s.ready()}

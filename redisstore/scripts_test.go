@@ -409,10 +409,7 @@ func (s *stores) survives(t *testing.T, x time.Time) {
 	start := x.Add(-time.Hour)
 	rec, row := record(t, id, start)
 	rec.ExpiresAt, rec.ActivateBy = x, start.Add(tick)
-	s.hold(t, id, start)
-	held := s.sessions.Create(ctx, rec, row, start.Add(-tick))
-	must("create a microsecond before the hold ends", held != nil && !matches(held, store.ErrDuplicate), nil)
-	must("create at the end of the hold", true, s.sessions.Create(ctx, rec, row, start))
+	must("create", true, s.sessions.Create(ctx, rec, row, start))
 	a := session.Activation{Family: rec.Family, Digest: row.Digest, Fingerprint: "fp"}
 	ok, err := s.sessions.Activate(ctx, a, start.Add(tick))
 	not("a mint at its deadline", ok, err)
@@ -512,33 +509,33 @@ func TestCreate_ByAClockBeyondTheMarginEndsTheSessionEarly(t *testing.T) {
 	}
 }
 
-// Of a key that belongs to no family, the lifetime is what is left at the caller's
-// instant, and a minute.
+// Of a flow and a count, the lifetime is what is left at the caller's instant, and a
+// minute. Of a hold it is five seconds, whatever that instant.
 func TestLifetimes_OfFlowsCountsAndHolds(t *testing.T) {
 	t.Parallel()
 	for _, now := range []time.Time{early, at} {
 		s := newStores(t)
-		check := func(key string, left time.Duration, call func()) {
+		check := func(key string, life time.Duration, call func()) {
 			t.Helper()
 			before := s.instant(t)
 			call()
 			after := s.instant(t)
-			if got := s.expiry(t, key); got < before+left+time.Minute || got > after+left+time.Minute {
-				t.Errorf("at %v: %s ends %v to %v after the call, want %v and a minute", now, strings.TrimPrefix(key, s.prefix), got-after, got-before, left)
+			if got := s.expiry(t, key); got < before+life || got > after+life {
+				t.Errorf("at %v: %s ends %v to %v after the call, want %v", now, strings.TrimPrefix(key, s.prefix), got-after, got-before, life)
 			}
 		}
-		check(s.flows.flowKey("f"), time.Hour, func() {
+		check(s.flows.flowKey("f"), time.Hour+time.Minute, func() {
 			if err := s.flows.Put(t.Context(), "f", flow(t, now.Add(time.Hour)), now); err != nil {
 				t.Fatal(err)
 			}
 		})
-		check(s.counts.attemptKey("k"), time.Hour, func() {
+		check(s.counts.attemptKey("k"), time.Hour+time.Minute, func() {
 			if _, err := s.counts.Hit(t.Context(), "k", time.Hour, now); err != nil {
 				t.Fatal(err)
 			}
 		})
 		s.active(t, "u", now)
-		check(s.sessions.holdKey("u"), holdFor, func() {
+		check(s.sessions.holdKey("u"), 5*time.Second, func() {
 			w := &watch{before: map[int]func(redis.Cmder){1: func(redis.Cmder) { s.active(t, "u", now) }}}
 			if n, err := s.sessions.RevokeSubject(w.in(t.Context()), "u", "", now); n != 2 || err != nil {
 				t.Fatalf("RevokeSubject = %d, %v", n, err)
@@ -640,24 +637,22 @@ func TestWrongType_FailsBeforeTheFirstWrite(t *testing.T) {
 	}
 }
 
-// The hold is read before it is written, so one of another type stops the revoke
-// that needs it, and nothing is ended.
-func TestRevokeSubject_HoldOfAnotherTypeStopsIt(t *testing.T) {
+// A key of another type in the place of the hold shuts out every sign-in, as the hold
+// does. The revoke that needs a hold replaces it by one that ends.
+func TestRevokeSubject_ReplacesAHoldOfAnotherType(t *testing.T) {
 	t.Parallel()
 	s := newStores(t)
 	subject := name(t, "sub-")
-	f := s.active(t, subject, at)
-	s.eval(t, `return redis.call('SADD', KEYS[1], 'x')`, []string{s.sessions.holdKey(subject)})
-	var before image
-	w := &watch{before: map[int]func(redis.Cmder){1: func(redis.Cmder) {
-		// A second family, written past Create, which the wrong type stops too.
-		s.member(t, subject, at)
-		before = s.image(t)
-	}}}
-	n, err := s.sessions.RevokeSubject(w.in(t.Context()), subject, "", at)
-	infrastructure(t, "RevokeSubject", err)
-	if n != 0 || s.get(t, f.rec.Family).State != session.StateActive {
-		t.Errorf("it ended %d families", n)
+	s.active(t, subject, at)
+	key := s.sessions.holdKey(subject)
+	s.eval(t, `return redis.call('SADD', KEYS[1], 'x')`, []string{key})
+	r, row := record(t, subject, at)
+	infrastructure(t, "Create", s.sessions.Create(t.Context(), r, row, at))
+	w := between(1, func() { s.member(t, subject, at) }) // written past Create
+	if n, err := s.sessions.RevokeSubject(w.in(t.Context()), subject, "", at); n != 2 || err != nil {
+		t.Errorf("RevokeSubject = %d, %v, want 2", n, err)
 	}
-	s.unchanged(t, "RevokeSubject", before)
+	if left := s.ttl(t, key); left == -1 || left > holdFor.Milliseconds() {
+		t.Errorf("the hold ends in %d ms", left)
+	}
 }

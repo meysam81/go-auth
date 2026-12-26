@@ -438,7 +438,7 @@ func sessionRefusals() []refusal {
 		}),
 		create("a held subject", errAny, func(t *testing.T, s *stores, _ *family, r *session.Record, _ *session.TokenRow) {
 			t.Helper()
-			s.hold(t, r.Subject, at.Add(tick))
+			s.hold(t, r.Subject)
 		}),
 		create("a held family id", store.ErrDuplicate, func(_ *testing.T, _ *stores, f *family, r *session.Record, row *session.TokenRow) {
 			r.Family, row.Family = f.rec.Family, f.rec.Family
@@ -694,13 +694,10 @@ func rotateRefusals() []refusal {
 }
 
 // hold writes the hold of a subject, as a RevokeSubject that met a new family does.
-func (s *stores) hold(t testing.TB, subject string, until time.Time) {
+// It lasts longer, so that no speed of the machine ends it during a test.
+func (s *stores) hold(t testing.TB, subject string) {
 	t.Helper()
-	v, err := instant(until)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.admin.Set(t.Context(), s.sessions.holdKey(subject), v, time.Hour).Err(); err != nil {
+	if err := s.admin.Set(t.Context(), s.sessions.holdKey(subject), 1, time.Hour).Err(); err != nil {
 		t.Fatal(err)
 	}
 }

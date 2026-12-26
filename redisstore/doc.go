@@ -10,7 +10,10 @@
 // has a write. If a server fails and another takes its place, the last writes can be
 // missing although the call that made them succeeded: a session you ended is active
 // again, a purged subject is back, a sign-in flow that was used can be used again, a
-// counted attempt is not counted. The store cannot detect this.
+// counted attempt is not counted. A refresh token that was replaced is the current one
+// again and the token that replaced it is unknown. A re-key is undone: the session has its
+// old token, methods and fingerprint. A session that ended because a token was used twice
+// is active again. The store cannot detect this.
 //
 // What you can do:
 //
@@ -28,9 +31,10 @@
 // have no store here for the same reason.
 //
 // Measured on Redis 7.4.12 and 8.12.2 with a replica that was cut off and then
-// promoted: without min-replicas-to-write a revocation and a consumed flow were
-// undone. With it, and a lag of 3 seconds, both calls failed 6 seconds after the
-// replica was cut off, and at once after it they succeeded and were undone.
+// promoted: without min-replicas-to-write a revocation, a consumed flow, a replaced
+// token, a re-key and the end of a session for a reuse were undone. With it, and a lag of
+// 3 seconds, a revoke and a Take failed 6 seconds after the replica was cut off, and at
+// once after it they succeeded and were undone.
 //
 // # What a step of the server's clock loses
 //
@@ -45,6 +49,10 @@
 //     RevokeSubject and Purge do not find. It can be used until it expires, or until
 //     Revoke ends it by its id. A session that comes back can also have lost a token
 //     it had before: one that is used again is refused and no longer ends the session.
+//   - A step back while a RevokeSubject keeps the sign-ins of its subject waiting makes
+//     them wait for longer, by the step, which fails closed: the subject cannot sign in
+//     for that long. Measured on Redis 7.4.12 and 8.12.2, an hour after a step of an
+//     hour. Remove p{s}:hold:<subject> to end it.
 //
 // After such a step, remove every key that begins with p{s}:fam: (see "Keys"), which
 // ends every session. Do not remove p{s}:purged:, the tombstones: a purged subject
@@ -103,6 +111,11 @@
 // Every instant is the caller's, kept to the microsecond, and no script asks the server
 // for the time. Instants beyond the year 2255 are refused.
 //
+// One wait is counted by the server alone. A RevokeSubject that met a new session makes
+// Create refuse the subject for five seconds, so that nobody who keeps signing in keeps it
+// from ending. Two instances have a part in that, the one that revokes and the one that
+// signs in, so no instant of either decides it: their clocks may differ by any amount.
+//
 // The server drops a key when its lifetime is over. A lifetime is relative, so a
 // constant error of the server's clock does not change it; for a step of that clock see
 // "What a step of the server's clock loses".
@@ -118,8 +131,8 @@
 //     which is what ends the session, unless a re-key has dropped its row since.
 //   - The set of a subject is given the lifetime of a session that joins it, if that is
 //     longer than its own.
-//   - A flow, a count and the wait of a sign-in take what is left of them at the now of
-//     the call that begins them, and a minute.
+//   - A flow and a count take what is left of them at the now of the call that begins
+//     them, and a minute.
 //
 // The clock of the instance that replaces a token does decide when the reuse of that
 // token ends the session, by the table of session.Rotator. With a grace window, the reuse
@@ -150,7 +163,23 @@
 // No script reads the whole hash. Rekey records its cut and searches for no row: the
 // rows it takes answer as deleted ones, and stay in the hash until the session goes.
 // Measured with 1,000,000 refreshes on Redis 7.4.12, a single node, and 8.12.2, a
-// cluster of one node, Rekey held a busy server for less than 0.3 ms, and Purge too.
+// cluster of one node: Rekey and Purge held the server for about 0.3 ms or less on the
+// test machine. Single runs under heavy load took longer, up to 2.9 ms (Purge, 7.4.12).
+//
+// A refresh that is begun and does not finish, because it is refused on the way, its
+// request is abandoned, the server is full or a call fails, leaves the key of its new token
+// behind when the next refresh takes its place. The key leads to nothing and stays until
+// the session ends, and the cap does not count it: there can be one for each
+// Config.Deadline of session that passes, and one more for each re-key, since the refresh
+// after a re-key waits for no other. So this is what the holder of a session can make the
+// server keep: one refresh every 5 seconds for 30 days leaves 518,400 keys. That many,
+// written with names of 61 bytes, took 100 MB on Redis 7.4.12 and 77 MB on 8.12.2.
+// Revoking the session refuses the next one.
+//
+// Such a key is not given a shorter life, because an unfinished refresh has no end in the
+// contract of session: its token is known for as long as the session lasts and can still
+// be activated. A full server takes such refreshes too, because Rotate must be able to end
+// a session there. A re-key leaves the keys of the tokens it drops in the same way.
 //
 // When the clock went back, Rekey also lowers the cuts of the earlier re-keys that
 // now lie after its own, 10,000 at most. Beyond that it fails before it writes anything,
@@ -178,6 +207,41 @@
 // After five seconds (busy-reply-threshold) the server answers every other client with
 // an error until the script ends.
 //
+// List reads which sessions the subject has, and then the sessions, in two trips. A
+// sign-in between them is not in the answer, and when it replaces the only session, by
+// ending the old one, the answer is an empty list although the subject was signed in all
+// the time. List is for showing sessions: to end them call RevokeSubject, which notices.
+//
+// # Moving the sessions to another node of a cluster
+//
+// All sessions are in one slot. From the moment that slot is marked as moving to another
+// node until the move is over, Create, Activate, Get, Lookup, Rotate, Rekey, RevokeSubject
+// and Purge fail with an error that matches no sentinel (TRYAGAIN), for every subject and
+// also while no key has moved yet: nobody signs in, is looked up or refreshes. The server
+// refuses a call with several keys when one of them is not there, and each of these names
+// one that normally does not exist, such as the hold, the tombstone or the mark of an
+// unfinished purge. List can fail once keys have moved. Revoke, Touch and SetAttrs have
+// one key and work all the time.
+//
+// While a purge is unfinished its mark is there, and some of these calls can succeed.
+// Measured in three runs with the slot only marked as moving: Activate, Get and Lookup
+// failed in one and worked in two, and so did a RevokeSubject of a subject that was held.
+// The cause of the difference was not established. Create, Rotate, Rekey and Purge failed
+// in all three.
+//
+// So treat a slot move as a maintenance window. Nobody is let in, and a call that failed
+// completes when it is repeated after the move: repeat a Purge then, and a RevokeSubject.
+//
+// EraseSuccessors reads the keys of one node, the one that has the slot as far as the
+// client knows. It can pass over sessions that are on the other node, during the move and
+// until the client has read the slots again, and it reports no error. A later sweep
+// erases what it passed over.
+//
+// Measured on two masters, Redis 8.12.2 with go-redis 9.24.1, with the slot only marked
+// and with a part of the keys moved: each of these calls failed or did all of its work,
+// and each that failed completed after the move. With a sweep every second and no other
+// traffic, the one that erased the rest came 58 to 61 seconds after the move, in five runs.
+//
 // # Keys
 //
 // p is the prefix and ":1:", the version of the layout; d is a digest in unpadded
@@ -189,7 +253,7 @@
 //	p {s}:fam:<family>      hash    a session and its tokens        the session
 //	p {s}:tok:<d>           string  the family of a token           the session
 //	p {s}:sub:<subject>     zset    the subject's families          its last session
-//	p {s}:hold:<subject>    string  when Create is allowed again    the hold
+//	p {s}:hold:<subject>    string  that Create is to wait          five seconds
 //	p {s}:purged:<subject>  string  the tombstone                   never
 //	p {s}:purging           set     subjects of an unfinished purge never
 //
