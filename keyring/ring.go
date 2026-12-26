@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -34,7 +35,8 @@ const (
 // Key is one master secret under a stable id.
 type Key struct {
 	// ID is required: 1 to 32 of letters, digits, '.', '_', '-'. It is stored in
-	// every digest and sealed value and it is not a secret.
+	// every digest and sealed value and it is not a secret. An error of New quotes
+	// it when it is under 32 bytes; see New.
 	ID string
 	// Secret is required: NewSecret over at least 32 bytes from a cryptographic
 	// random source.
@@ -69,8 +71,9 @@ type masterKey struct {
 // grammar or used twice; a secret under 32 bytes, used by two keys, or holding
 // fewer than 8 distinct byte values. The last rule is a tripwire for a
 // placeholder, not a measure of entropy. The error names the key id and the
-// rule, never the secret. Of an id over 32 bytes it states the length only,
-// because that is likely a secret in the wrong field.
+// rule, never the secret. Of an id of 32 bytes or more, the length a secret has
+// at least, it states the length only, because that may be a secret in the wrong
+// field.
 func New(keys ...Key) (*Ring, error) {
 	if len(keys) == 0 || len(keys) > maxKeys {
 		return nil, fmt.Errorf("keyring: a ring holds 1 to %d keys, not %d", maxKeys, len(keys))
@@ -99,28 +102,36 @@ func New(keys ...Key) (*Ring, error) {
 	return &Ring{state: func() *ringState { return state }}, nil
 }
 
+// inError is how an error names a key. An id as long as the shortest secret may
+// be one in the wrong field: it is counted and never printed.
+func inError(id string) string {
+	if len(id) < minSecret {
+		return strconv.Quote(id)
+	}
+	return fmt.Sprintf("of %d bytes", len(id))
+}
+
 // newMasterKey checks what one key can break alone.
 func newMasterKey(k Key) (masterKey, error) {
-	// An id this long is likely a secret in the wrong field: count it, never print it.
 	if len(k.ID) > maxIDLen {
 		return masterKey{}, fmt.Errorf("keyring: a key id of %d bytes is over %d", len(k.ID), maxIDLen)
 	}
 	if !validID(k.ID) {
-		return masterKey{}, fmt.Errorf("keyring: key id %q is not 1 to %d of letters, digits, '.', '_', '-'", k.ID, maxIDLen)
+		return masterKey{}, fmt.Errorf("keyring: key id %s is not 1 to %d of letters, digits, '.', '_', '-'", inError(k.ID), maxIDLen)
 	}
 	if k.State != Active && k.State != VerifyOnly {
-		return masterKey{}, fmt.Errorf("keyring: key %q has a state that is neither Active nor VerifyOnly", k.ID)
+		return masterKey{}, fmt.Errorf("keyring: key id %s has a state that is neither Active nor VerifyOnly", inError(k.ID))
 	}
 	secret := []byte(k.Secret.Reveal())
 	if len(secret) < minSecret {
-		return masterKey{}, fmt.Errorf("keyring: the secret of key %q is under %d bytes", k.ID, minSecret)
+		return masterKey{}, fmt.Errorf("keyring: the secret of key id %s is under %d bytes", inError(k.ID), minSecret)
 	}
 	distinct := make(map[byte]struct{}, minDistinct)
 	for _, b := range secret {
 		distinct[b] = struct{}{}
 	}
 	if len(distinct) < minDistinct {
-		return masterKey{}, fmt.Errorf("keyring: the secret of key %q has fewer than %d distinct byte values; it is not random", k.ID, minDistinct)
+		return masterKey{}, fmt.Errorf("keyring: the secret of key id %s has fewer than %d distinct byte values; it is not random", inError(k.ID), minDistinct)
 	}
 	return masterKey{id: k.ID, active: k.State == Active, secret: secret}, nil
 }
@@ -129,11 +140,11 @@ func newMasterKey(k Key) (masterKey, error) {
 func (k *masterKey) conflict(earlier *masterKey) error {
 	switch {
 	case k.id == earlier.id:
-		return fmt.Errorf("keyring: key id %q is used twice", k.id)
+		return fmt.Errorf("keyring: key id %s is used twice", inError(k.id))
 	case k.active && earlier.active:
-		return fmt.Errorf("keyring: keys %q and %q are both active; a ring needs exactly one", earlier.id, k.id)
+		return fmt.Errorf("keyring: key ids %s and %s are both active; a ring needs exactly one", inError(earlier.id), inError(k.id))
 	case hmac.Equal(k.secret, earlier.secret):
-		return fmt.Errorf("keyring: keys %q and %q hold the same secret; a rotation between them would rotate nothing", earlier.id, k.id)
+		return fmt.Errorf("keyring: key ids %s and %s hold the same secret; a rotation between them would rotate nothing", inError(earlier.id), inError(k.id))
 	default:
 		return nil
 	}

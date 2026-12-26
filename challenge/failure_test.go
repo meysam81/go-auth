@@ -65,9 +65,9 @@ func (w wrapped) Unwrap() error { return w.cause }
 
 func TestStoreFailure_MatchesNoSentinel(t *testing.T) {
 	t.Parallel()
-	ours := []error{challenge.ErrInvalidChallenge, challenge.ErrLocked, challenge.ErrProofRequired, audit.ErrNotRecorded}
+	ours := []error{challenge.ErrInvalidChallenge, challenge.ErrLocked, challenge.ErrProofRequired, audit.ErrNotRecorded, store.ErrDuplicate, keyring.ErrOpen}
 	causes := map[string]error{
-		"not found": store.ErrNotFound, "duplicate": store.ErrDuplicate, "canceled": context.Canceled,
+		"not found": store.ErrNotFound, "canceled": context.Canceled,
 		"locked error": &challenge.LockedError{Subject: alice, Class: challenge.SignIn},
 	}
 	for _, sentinel := range ours {
@@ -197,6 +197,18 @@ func brokenRecords() []brokenRecord {
 			brokenRecord{"no Since", class, edit(func(r *challenge.Record) { r.Since = "" })},
 			brokenRecord{"no method", class, edit(func(r *challenge.Record) { r.Methods = nil })},
 			brokenRecord{"no proof", class, edit(func(r *challenge.Record) { r.Proofs = nil })})
+	}
+	// A kind that this release does not know was written by a later one, or by
+	// nobody: passed over, it would leave a proof that no rule judges.
+	for _, class := range classes {
+		for name, proof := range map[string]amr.Proof{
+			"of no kind":          {ID: []byte("a")},
+			"of the kind 7":       {Kind: amr.OtherInput + 1, ID: []byte("a")},
+			"of the kind 255":     {Kind: 255, ID: []byte("a")},
+			"that names no input": {Kind: amr.PasswordInput},
+		} {
+			rows = append(rows, brokenRecord{"a proof " + name, class, edit(func(r *challenge.Record) { r.Proofs = append(r.Proofs, proof) })})
+		}
 	}
 	return rows
 }

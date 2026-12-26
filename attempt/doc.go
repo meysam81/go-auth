@@ -19,7 +19,9 @@
 //     failure would erase its own count and allow unlimited guessing.
 //  5. An error of a store refuses the request. So does a count that no open window
 //     has: fewer than one hit, or a close at or before now. Password sign-in is
-//     then unavailable, never unthrottled.
+//     then unavailable, never unthrottled. A store's error that carries
+//     ErrExceeded, audit.ErrNotRecorded or keyring.ErrOpen is kept as text only: a
+//     Lift that failed does not read as one that stands.
 //  6. [ErrExceeded] is the one refusal of a Limiter. The [Count] comes with it and
 //     says when to come back; with any other error it is zero. Begin answers with
 //     a [Decision] and not with a refusal, and on any error its [Gate] is zero.
@@ -195,10 +197,11 @@
 // A Limiter records audit.AttemptsExceeded with its name for every ErrExceeded,
 // which stays one when the event is lost. The guard records it for Blocked, with
 // the scope pair or source, and for Ceiling and Closed, with the scope
-// identifier; audit.StepUpMarked for a mark that is new; audit.PasswordRefused
-// for every attempt that ChargeSources takes. PasswordSucceeded and StepUpLifted
-// are recorded before the first write. No event names an identifier, an address
-// or a key.
+// identifier; audit.StepUpMarked for a new mark, once per call that marks it, so
+// calls that run at the same time each record one; audit.PasswordRefused for
+// every attempt that ChargeSources takes. PasswordSucceeded and StepUpLifted are
+// recorded before the first write. No event names an identifier, an address or a
+// key.
 //
 // # What it does not do
 //

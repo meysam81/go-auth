@@ -24,3 +24,6 @@ func RewriteChallenge(f store.Flow, challenge []byte) (store.Flow, error) {
 	f.Payload = payload
 	return f, nil
 }
+
+// SmallOrder is smallOrder, for the test that holds it to the rule of jwtx.
+func SmallOrder(x []byte) bool { return smallOrder(x) }

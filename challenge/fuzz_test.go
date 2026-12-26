@@ -425,18 +425,27 @@ func FuzzExchange_NeverOverBudget(f *testing.F) {
 }
 
 // FuzzStoredRecord_FailsClosed edits what the store answers: an attempt comes
-// out exactly when every rule of a record holds.
+// out exactly when every rule of a record holds, and the record spent is the one
+// found with this attempt counted.
 func FuzzStoredRecord_FailsClosed(f *testing.F) {
-	f.Add(uint8(1), uint8(0), "", "", "", alice, 0, int64(60), int64(120), uint8(22), true, true, true)
-	f.Add(uint8(3), uint8(0), action, session, "", alice, 2, int64(60), int64(60), uint8(22), false, false, false)
-	f.Add(uint8(4), uint8(0), "", "", "", alice, 0, int64(60), int64(120), uint8(22), true, true, true)
-	f.Add(uint8(0), uint8(1), "x", "", "", "", -1, int64(0), int64(-1), uint8(21), true, false, true)
-	f.Add(uint8(2), uint8(0), "", "", "s", "a\x00", 4, int64(1), int64(0), uint8(23), true, true, false)
-	f.Fuzz(func(t *testing.T, class, digest uint8, act, sess, stage, subject string, attempts int, expires, hard int64, id uint8, since, methods, proofs bool) {
+	f.Add(uint8(1), uint8(0), "", "", "", alice, 0, int64(60), int64(120), uint8(22), true, true, uint8(1), 1, uint8(0))
+	f.Add(uint8(3), uint8(0), action, session, "", alice, 2, int64(60), int64(60), uint8(22), false, false, uint8(0), 3, uint8(0))
+	f.Add(uint8(4), uint8(0), "", "", "", alice, 0, int64(60), int64(120), uint8(22), true, true, uint8(6), 1, uint8(0))
+	f.Add(uint8(0), uint8(1), "x", "", "", "", -1, int64(0), int64(-1), uint8(21), true, false, uint8(1), 0, uint8(0))
+	f.Add(uint8(2), uint8(0), "", "", "s", "a\x00", 4, int64(1), int64(0), uint8(23), true, true, uint8(0), 5, uint8(0))
+	f.Add(uint8(1), uint8(0), "", "", "", alice, 2, int64(60), int64(120), uint8(22), true, true, uint8(1), 2, uint8(0)) // not counted
+	f.Add(uint8(2), uint8(0), "", "", "", alice, 3, int64(60), int64(120), uint8(22), true, true, uint8(5), 5, uint8(0)) // past the limit
+	f.Add(uint8(1), uint8(0), "", "", "", alice, 0, int64(60), int64(120), uint8(22), true, true, uint8(7), 1, uint8(0)) // no known kind
+	for changed := range uint8(5) {
+		f.Add(uint8(1), uint8(0), "", "", "", alice, 0, int64(60), int64(120), uint8(22), true, true, uint8(1), 1, changed+1)
+	}
+	f.Fuzz(func(t *testing.T, class, digest uint8, act, sess, stage, subject string, attempts int, expires, hard int64, id uint8, since, methods bool, kind uint8, spent int, changed uint8) {
 		w := newWorld(t)
 		h := w.start(alice, challenge.SignIn)
 		now := w.now.Truncate(tick)
-		edit := func(r challenge.Record) challenge.Record {
+		proofs := kind != 0
+		var found challenge.Record
+		w.st.find = func(r challenge.Record) challenge.Record {
 			r.Class, r.Action, r.Session, r.Stage, r.Subject, r.Attempts = challenge.Class(class), act, sess, stage, subject, attempts
 			r.ExpiresAt, r.HardExpiresAt = now.Add(time.Duration(expires%3600)*time.Second), now.Add(time.Duration(hard%3600)*time.Second)
 			r.ID = strings.Repeat("A", int(id))
@@ -449,17 +458,30 @@ func FuzzStoredRecord_FailsClosed(f *testing.F) {
 			if !methods {
 				r.Methods = nil
 			}
-			if !proofs {
-				r.Proofs = nil
+			r.Proofs = nil
+			if proofs {
+				r.Proofs = []amr.Proof{{Kind: amr.InputKind(kind), ID: []byte{1}}}
 			}
+			found = r
 			return r
 		}
-		w.st.find = edit
-		w.st.spend = func(res challenge.SpendResult) challenge.SpendResult {
+		w.st.spend = func(challenge.SpendResult) challenge.SpendResult {
 			b := budgetOf(challenge.Class(class))
-			res = challenge.SpendResult{Outcome: challenge.OutcomeSpent, Record: edit(challenge.Record{
-				Token: res.Record.Token, Methods: []amr.Method{amr.PWD}, Proofs: []amr.Proof{{Kind: 1, ID: []byte{1}}}, Since: "s", CreatedAt: now,
-			})}
+			r := found
+			r.Attempts = spent
+			switch changed {
+			case 1:
+				r.Since += "x"
+			case 2:
+				r.Methods = append(slices.Clone(r.Methods), amr.HWK)
+			case 3:
+				r.Proofs = append(slices.Clone(r.Proofs), amr.Proof{Kind: amr.PasskeyInput, ID: []byte{2}})
+			case 4:
+				r.Facts = []byte("x")
+			case 5:
+				r.HardExpiresAt = r.HardExpiresAt.Add(tick)
+			}
+			res := challenge.SpendResult{Outcome: challenge.OutcomeSpent, Record: r}
 			if class == uint8(challenge.StepUp) {
 				res.Receipts = append(res.Receipts, challenge.Receipt{Counter: perSession(subject, sess), WindowEnds: now.Add(b.Window)})
 			}
@@ -475,17 +497,19 @@ func FuzzStoredRecord_FailsClosed(f *testing.F) {
 		good := class >= 1 && class <= 4 && digest == 0 && id == 22 && subject != "" && len(subject) <= 255 &&
 			!strings.Contains(subject, "\x00") && strings.ToValidUTF8(subject, "?") == subject &&
 			attempts >= 0 && life > 0 && life <= limit && (act != "") == stepUp && (sess != "") == stepUp &&
-			(stepUp || since && methods && proofs)
+			(stepUp || since && methods && proofs) && kind <= uint8(amr.OtherInput)
 		w.quiet()
 		w.st.Store = anySpend{w.st.Store}
 		a, err := w.m.Open(w.ctx, w.st, h.Token, e, w.now)
-		served := class != uint8(challenge.Recovery) && good && attempts < budgetOf(challenge.Class(class)).PerChallenge
+		perChallenge := budgetOf(challenge.Class(class)).PerChallenge
+		open := class != uint8(challenge.Recovery) && good && attempts < perChallenge
+		served := open && spent > attempts && spent <= perChallenge && (changed == 0 || changed > 5)
 		switch {
 		case served != (err == nil):
 			t.Fatalf("attempt %+v, %v: every rule holds: %v", a.Record(), err, served)
 		case err != nil && !isZero(a):
 			t.Fatal("an attempt beside an error")
-		case !good && answer(err) != "plain":
+		case (!good || open && !served) && answer(err) != "plain":
 			t.Fatalf("a broken record is answered as %q: %v", answer(err), err)
 		}
 	})
@@ -494,8 +518,8 @@ func FuzzStoredRecord_FailsClosed(f *testing.F) {
 // anySpend spends whatever it is asked, for a test that writes the answer.
 type anySpend struct{ challenge.Store }
 
-func (s anySpend) Spend(_ context.Context, r challenge.SpendRequest, _ time.Time) (challenge.SpendResult, error) {
-	return challenge.SpendResult{Record: challenge.Record{Token: bytes.Clone(r.Token)}}, nil
+func (s anySpend) Spend(context.Context, challenge.SpendRequest, time.Time) (challenge.SpendResult, error) {
+	return challenge.SpendResult{}, nil
 }
 
 func FuzzRule_NeverGrantsUnbacked(f *testing.F) {

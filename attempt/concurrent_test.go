@@ -1,6 +1,7 @@
 package attempt_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -96,5 +97,65 @@ func TestGuard_ConcurrentUse(t *testing.T) {
 	wg.Wait()
 	if n := admitted.Load(); n != 5 {
 		t.Errorf("%d attempts of %d on one pair were admitted, want 5", n, workers*rounds)
+	}
+}
+
+// meetingMarks holds every reader of the marks until all have read, the order in
+// which sign-ins that arrive together can reach any store.
+type meetingMarks struct {
+	attempt.Marks
+	arrived *atomic.Int32
+	callers int32
+	all     chan struct{}
+}
+
+func (m meetingMarks) Marked(ctx context.Context, keys []string) (bool, error) {
+	marked, err := m.Marks.Marked(ctx, keys)
+	if m.arrived.Add(1) == m.callers {
+		close(m.all)
+	}
+	select {
+	case <-m.all:
+		return marked, err
+	case <-time.After(10 * time.Second): // it fails the test and never orders it
+		return false, errors.New("the callers never met")
+	}
+}
+
+// Mark does not say whether the mark was new. Calls that all read none each mark
+// the identifier and each record it, so a reader of the log counts identifiers by
+// their marks and not by these events; a call that finds the mark records none.
+func TestStepUpMarked_OncePerCallThatMarks(t *testing.T) {
+	t.Parallel()
+	const callers = 8
+	r := newGuardRig(t, func(c *attempt.PasswordConfig) {
+		wide := attempt.Limit{Max: 1000, Window: time.Hour}
+		c.Pair, c.SourceNarrow, c.SourceWide = wide, wide, wide
+	})
+	r.fill(t, r.keyOf("ident", who), 10, future.Add(time.Hour)) // up to the ceiling
+	marks := meetingMarks{Marks: r.store, arrived: &atomic.Int32{}, callers: callers, all: make(chan struct{})}
+	var wg sync.WaitGroup
+	for i := range callers {
+		wg.Go(func() {
+			if _, err := r.Begin(t.Context(), r.store, marks, who, source(i), future); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	marked := func() (n int) {
+		for _, e := range r.log.events() {
+			if e.Kind() == audit.KindStepUpMarked {
+				n++
+			}
+		}
+		return n
+	}
+	if n := marked(); n != callers {
+		t.Errorf("%d calls that all read no mark recorded %d events, want one each", callers, n)
+	}
+	r.begin(t, who, source(0), future)
+	if n := marked(); n != 0 {
+		t.Errorf("a call that found the mark recorded %d events, want none", n)
 	}
 }

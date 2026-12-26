@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/base32"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/totp"
@@ -219,6 +221,22 @@ func TestImport_TrailingBitsAreIgnored(t *testing.T) {
 	}
 	if _, err := s.m.Verify(t.Context(), s.st, subject, codeAt(t, keyring.NewSecret(exact), now), now); err != nil {
 		t.Error(err)
+	}
+}
+
+// The answer that the subject has a record is one answer, whatever else the error of
+// the store carries (CWE-755).
+func TestImport_HeldAlreadyMatchesNothingElse(t *testing.T) {
+	t.Parallel()
+	s := newScene(t)
+	s.st.fails = func(int, string) error {
+		return fmt.Errorf("unique index: %w", errors.Join(store.ErrDuplicate, totp.ErrInvalidCode, totp.ErrLocked, audit.ErrNotRecorded))
+	}
+	got, err := s.importSecret(t, inBase32(random(t, 20)), 0)
+	wantPlain(t, "Import", err)
+	wantZero(t, "Import", got)
+	if !errors.Is(err, store.ErrDuplicate) || !strings.Contains(err.Error(), "unique index") {
+		t.Errorf("error = %v, want store.ErrDuplicate with what the store said", err)
 	}
 }
 

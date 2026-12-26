@@ -101,7 +101,11 @@
 //
 // Everything else matches none of them. A failing store, and a store that answers
 // a record or a receipt that breaks the contract, is an infrastructure failure
-// that grants nothing and refuses nobody. A programming error reaches no store
+// that grants nothing and refuses nobody. So is a spend whose record is not the
+// one found, does not count the attempt or is past the limit of the budget, and a
+// record with a proof of a kind this release does not know. An error of a store
+// that carries one of the three, audit.ErrNotRecorded, store.ErrDuplicate or
+// keyring.ErrOpen is kept as text only. A programming error reaches no store
 // and records no event: a missing or oversized field (Subject and Session 1 to
 // 255 bytes, Action 128, Stage 64, Facts 2 KiB), Action or Session on a sign-in or
 // missing on a StepUp, a [Proven] without a method, without a credential or with a

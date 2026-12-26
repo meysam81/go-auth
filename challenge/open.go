@@ -1,6 +1,7 @@
 package challenge
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -25,7 +26,9 @@ func (m *Manager) Peek(ctx context.Context, st Store, token keyring.Secret, e Ex
 
 // Open spends an attempt before anything is compared: from the challenge, from
 // the counters of its class and, for a step-up, from the counter of the session.
-// st must commit on its own, whatever becomes of the request.
+// st must commit on its own, whatever becomes of the request. An answer of st that
+// does not show the attempt counted, within the limit, on the challenge that was
+// found is a fault of the store, and no attempt comes out of it.
 func (m *Manager) Open(ctx context.Context, st Store, token keyring.Secret, e Expect, now time.Time) (Attempt, error) {
 	return m.open(ctx, st, token, e, byOpen, now)
 }
@@ -67,6 +70,11 @@ func (m *Manager) open(ctx context.Context, st Store, token keyring.Secret, e Ex
 	}
 	if !sameChallenge(&res.Record, &r) {
 		return Attempt{}, errors.New("challenge: open: the store spent another challenge than the one asked")
+	}
+	// Under one digest the count only rises. Others may have opened the challenge
+	// since it was found, so it may have risen by more than one.
+	if n := res.Record.Attempts; n <= r.Attempts || n > request.PerChallenge {
+		return Attempt{}, fmt.Errorf("challenge: open: the store spent attempt %d of %d, after %d", n, request.PerChallenge, r.Attempts)
 	}
 	return Attempt{record: res.Record.clone(), receipts: slices.Clone(res.Receipts), recovery: by == byOpenRecovery}, nil
 }
@@ -162,7 +170,7 @@ func wellFormed(r *Record, now time.Time) error {
 		field = "Since"
 	case len(r.Methods) == 0 && !stepUp:
 		field = "Methods"
-	case len(r.Proofs) == 0 && !stepUp:
+	case len(r.Proofs) == 0 && !stepUp || slices.ContainsFunc(r.Proofs, func(p amr.Proof) bool { return !named(&p) }):
 		field = "Proofs"
 	default:
 		return nil
@@ -175,8 +183,13 @@ func wellFormed(r *Record, now time.Time) error {
 func sameChallenge(spent, found *Record) bool {
 	return spent.ID == found.ID && spent.Token.Equal(found.Token) &&
 		spent.Subject == found.Subject && spent.Class == found.Class &&
-		spent.Action == found.Action && spent.Session == found.Session && spent.Stage == found.Stage
+		spent.Action == found.Action && spent.Session == found.Session && spent.Stage == found.Stage &&
+		spent.Since == found.Since && slices.Equal(spent.Methods, found.Methods) &&
+		slices.EqualFunc(spent.Proofs, found.Proofs, sameProof) &&
+		bytes.Equal(spent.Facts, found.Facts) && spent.HardExpiresAt.Equal(found.HardExpiresAt)
 }
+
+func sameProof(a, b amr.Proof) bool { return a.Kind == b.Kind && bytes.Equal(a.ID, b.ID) }
 
 // judge turns the outcome of a spend that is not whole into the answer, in the
 // name of the counters that were charged.

@@ -44,7 +44,7 @@ func acceptAttestation(o *protocol.AttestationObject) error {
 }
 
 // attestedKey returns the COSE algorithm of an attested credential public key, and
-// refuses an RSA key out of bounds. The client-reported publicKeyAlgorithm is
+// refuses an RSA key out of bounds and an Ed25519 key of small order. The client-reported publicKeyAlgorithm is
 // never read: no signature covers it.
 //
 // A key that does not parse, such as a point off its curve, is refused as
@@ -64,23 +64,32 @@ func attestedKey(cose []byte) (int, error) {
 	case webauthncose.EC2PublicKeyData:
 		return int(k.Algorithm), nil
 	case webauthncose.OKPPublicKeyData:
+		if smallOrder(k.XCoord) {
+			return 0, fail(ErrInvalidCredentials, audit.ReasonInput, "Ed25519 key of small order, under which anyone can sign", nil)
+		}
 		return int(k.Algorithm), nil
 	}
 	return 0, fail(ErrInvalidCredentials, audit.ReasonMalformed, "credential public key of an unsupported type", nil)
 }
 
-// refuseOversizedKey is the upper bound of attestedKey for a key that is already
-// stored. An assertion runs it before its signature is checked, which is what
-// costs. The lower bound is not applied again, and a key that does not parse is
-// left to go-webauthn, which refuses it.
-func refuseOversizedKey(stored []byte) error {
+// refuseStoredKey is the rule of attestedKey for a key that is already stored,
+// from an earlier release or an import: the upper bound of an RSA key, and the
+// order of an Ed25519 key. An assertion runs it before its signature is checked,
+// which is what costs. The lower bound is not applied again, and a key that does
+// not parse is left to go-webauthn, which refuses it.
+func refuseStoredKey(stored []byte) error {
 	key, err := webauthncose.ParsePublicKey(stored)
 	if err != nil {
 		return nil //nolint:nilerr // go-webauthn refuses what it cannot parse
 	}
-	if k, ok := key.(webauthncose.RSAPublicKeyData); ok {
+	switch k := key.(type) {
+	case webauthncose.RSAPublicKeyData:
 		if n := modulusBits(k); n > maxRSABits {
 			return fail(ErrInvalidCredentials, audit.ReasonInput, fmt.Sprintf("stored RSA key of %d bits, over %d", n, maxRSABits), nil)
+		}
+	case webauthncose.OKPPublicKeyData:
+		if smallOrder(k.XCoord) {
+			return fail(ErrInvalidCredentials, audit.ReasonInput, "stored Ed25519 key of small order, under which anyone can sign", nil)
 		}
 	}
 	return nil

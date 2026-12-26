@@ -1,6 +1,8 @@
 package keyring_test
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"strings"
@@ -248,5 +250,66 @@ func TestNew_OverlongIDIsNotEchoed(t *testing.T) {
 	}
 	if found := spellings(err.Error(), needles(swapped)); found != nil {
 		t.Errorf("the error shows the overlong id as %v: %q", found, err)
+	}
+}
+
+// Attack: id and secret are swapped in a configuration, or a field is left out,
+// and the secret is of the shortest length New takes, which is also the longest
+// id, so that the refusal writes it whole to the start-up log (CWE-532). Every
+// refusal that names an id is made with such an id.
+func TestNew_SecretInTheIDFieldIsNotEchoed_CWE532(t *testing.T) {
+	t.Parallel()
+	const a, v = keyring.Active, keyring.VerifyOnly
+	misplaced := func(size int) string {
+		raw := make([]byte, 16)
+		if _, err := rand.Read(raw); err != nil {
+			t.Fatal(err)
+		}
+		return hex.EncodeToString(raw)[:size]
+	}
+	random := func() keyring.Secret {
+		raw := make([]byte, 32)
+		if _, err := rand.Read(raw); err != nil {
+			t.Fatal(err)
+		}
+		return keyring.NewSecret(string(raw))
+	}
+	good, weak := random(), keyring.NewSecret(strings.Repeat("ab", 16))
+	label := keyring.NewSecret("2026-12") // what belongs in the id field
+	for _, size := range []int{31, 32} {
+		id := misplaced(size)
+		for name, keys := range map[string][]keyring.Key{
+			"swapped":               {{ID: id, Secret: label, State: a}},
+			"the secret left out":   {{ID: id, State: a}},
+			"the state left out":    {{ID: id, Secret: good}},
+			"a secret not random":   {{ID: id, Secret: weak, State: a}},
+			"outside the grammar":   {{ID: id[:size-1] + "+", Secret: good, State: a}},
+			"used twice":            {{ID: id, Secret: good, State: a}, {ID: id, Secret: random(), State: v}},
+			"active, first of two":  {{ID: id, Secret: good, State: a}, {ID: "k2", Secret: random(), State: a}},
+			"active, second of two": {{ID: "k2", Secret: random(), State: a}, {ID: id, Secret: good, State: a}},
+			"one secret, first":     {{ID: id, Secret: good, State: a}, {ID: "k2", Secret: good, State: v}},
+			"one secret, second":    {{ID: "k2", Secret: good, State: a}, {ID: id, Secret: good, State: v}},
+		} {
+			_, err := keyring.New(keys...)
+			if err == nil {
+				t.Fatalf("%s: no error", name)
+			}
+			held := id[:size-1] // also of the id outside the grammar
+			if size < 32 {
+				if !strings.Contains(err.Error(), held) {
+					t.Errorf("%s: %q does not name the id of %d bytes", name, err, size)
+				}
+				continue
+			}
+			if found := spellings(err.Error(), needles(held)); found != nil {
+				t.Errorf("%s: the error shows what stood in the id field as %v: %q", name, found, err)
+			}
+			if !strings.Contains(err.Error(), "key id") || !strings.Contains(err.Error(), "of 32 bytes") {
+				t.Errorf("%s: %q does not say how long the id is", name, err)
+			}
+			if len(keys) == 2 && keys[0].ID != keys[1].ID && !strings.Contains(err.Error(), `"k2"`) {
+				t.Errorf("%s: %q does not name the other key", name, err)
+			}
+		}
 	}
 }

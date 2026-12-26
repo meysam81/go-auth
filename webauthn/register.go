@@ -27,12 +27,12 @@ type RegistrationOptions struct {
 // use, lists the subject's credentials in excludeCredentials, and writes one
 // flow that FinishRegistration consumes.
 //
-// An empty sub.ID, sub.Name or opts.Purpose, a Kind other than Passkey or
-// SecurityKey, or a conditional SecurityKey, is a programming error: Begin
-// returns a plain error and writes nothing. A store error is returned
-// wrapped, and a user handle or stored credential that fails the store
-// contract is a store fault: both are infrastructure failures that match no
-// sentinel.
+// A sub.ID that is not 1 to 255 bytes of UTF-8 without a NUL byte, an empty
+// sub.Name or opts.Purpose, a Kind other than Passkey or SecurityKey, or a
+// conditional SecurityKey, is a programming error: Begin returns a plain error
+// and writes nothing. A store error is returned wrapped, and a user handle or
+// stored credential that fails the store contract is a store fault: both are
+// infrastructure failures that match no sentinel.
 func (rp *RP) BeginRegistration(ctx context.Context, flows store.FlowStore, creds CredentialStore, handles HandleStore, sub Subject, opts RegistrationOptions) (Begun, error) {
 	if err := rp.usable(); err != nil {
 		return Begun{}, err
@@ -147,8 +147,9 @@ func (rp *RP) registrationOptions(u *user, opts RegistrationOptions) []gowebauth
 // 64 KiB included, one from an origin that is not a configured one byte for
 // byte, and one with a base64url member that is padded, broken over lines or
 // otherwise not the one spelling of its bytes, which toJSON() always sends. An
-// attestation is refused as well, since none was requested, and so is an RSA key
-// under 2048 or over 8192 bits. A credential ID any subject already holds is returned so
+// attestation is refused as well, since none was requested, and so are an RSA key
+// under 2048 or over 8192 bits and an Ed25519 key of small order, under which
+// anyone can sign. A credential ID any subject already holds is returned so
 // that errors.Is(err, store.ErrDuplicate) holds; the application must not
 // resolve it by re-binding the credential. Any other store error is returned
 // wrapped. The flow is consumed by every attempt that reaches it, a response
@@ -156,6 +157,9 @@ func (rp *RP) registrationOptions(u *user, opts RegistrationOptions) []gowebauth
 // pass a FlowStore outside any transaction you roll back on failure.
 func (rp *RP) FinishRegistration(ctx context.Context, flows store.FlowStore, creds CredentialStore, e Expect, response []byte) (Credential, error) {
 	if err := rp.usable(); err != nil {
+		return Credential{}, err
+	}
+	if err := checkExpected(e); err != nil {
 		return Credential{}, err
 	}
 	c, err := rp.finishRegistration(ctx, flows, creds, e, response)
@@ -243,7 +247,7 @@ func (rp *RP) finishRegistration(ctx context.Context, flows store.FlowStore, cre
 		if errors.Is(err, store.ErrDuplicate) {
 			return Credential{}, &duplicateError{store: err.Error()}
 		}
-		return Credential{}, fmt.Errorf("webauthn: insert credential: %w", err)
+		return Credential{}, infra("insert credential", err)
 	}
 	return c, nil
 }

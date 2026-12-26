@@ -82,9 +82,12 @@ func TestAttestedKey(t *testing.T) {
 			XCoord: x.Bytes(), YCoord: y.Bytes(),
 		})
 	}
-	okp := cose(t, webauthncose.OKPPublicKeyData{
-		PublicKeyData: head(webauthncose.OctetKey, webauthncose.AlgEdDSA), Curve: int64(webauthncose.Ed25519), XCoord: make([]byte, 32),
-	})
+	ed := func(lowest byte) []byte {
+		return cose(t, webauthncose.OKPPublicKeyData{
+			PublicKeyData: head(webauthncose.OctetKey, webauthncose.AlgEdDSA), Curve: int64(webauthncose.Ed25519), XCoord: append([]byte{lowest}, make([]byte, 31)...),
+		})
+	}
+	okp := ed(2)
 	for _, tc := range []struct {
 		name   string
 		key    []byte
@@ -93,6 +96,8 @@ func TestAttestedKey(t *testing.T) {
 	}{
 		{"ES256", ec(y), -7, ""},
 		{"Ed25519", okp, -8, ""},
+		{"Ed25519 of zeroed bytes", ed(0), 0, audit.ReasonInput},
+		{"Ed25519, the identity", ed(1), 0, audit.ReasonInput},
 		{"RSA 2048", rsa(2048, 0), -257, ""},
 		{"RSA 2048 with a leading zero byte", rsa(2048, 1), -257, ""},
 		{"RSA 8192 with a leading zero byte", rsa(8192, 1), -257, ""},
@@ -123,16 +128,17 @@ func TestAttestedKey(t *testing.T) {
 			t.Errorf("%s: %v, want a refusal for %s", tc.name, err, tc.reason)
 		}
 	}
-	// A stored key is judged by the upper bound alone.
+	// A stored key is judged by the upper bound and the order alone.
 	for name, tc := range map[string]struct {
 		key    []byte
 		refuse bool
 	}{
 		"RSA 1024": {rsa(1024, 0), false}, "RSA 8192": {rsa(8192, 2), false}, "RSA 8193": {rsa(8193, 0), true},
+		"Ed25519": {okp, false}, "Ed25519 of zeroed bytes": {ed(0), true},
 		"ES256": {ec(y), false}, "unreadable": {[]byte{0xff}, false},
 	} {
-		if err := refuseOversizedKey(tc.key); (err != nil) != tc.refuse {
-			t.Errorf("refuseOversizedKey(%s) = %v, want a refusal %v", name, err, tc.refuse)
+		if err := refuseStoredKey(tc.key); (err != nil) != tc.refuse {
+			t.Errorf("refuseStoredKey(%s) = %v, want a refusal %v", name, err, tc.refuse)
 		}
 	}
 }

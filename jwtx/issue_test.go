@@ -8,6 +8,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -534,5 +535,25 @@ func TestIssue_DecoderCannotChangeTheSignedPayload(t *testing.T) {
 	token, _ := issue(t, mustIssuer[rewrites](t, cfg), jwtx.Claims[rewrites]{Subject: "alice"}, t0)
 	if read := accepted(t, mustVerifier[struct{}](t, cfg), token, "rewrites"); read.Subject != "alice" {
 		t.Errorf("signed the subject %q, want alice", read.Subject)
+	}
+}
+
+// A name is given once among the header parameters and once among the claims. An
+// object inside a claim's value is the application's: its type decides what a name
+// given twice there means, and only the issuer of the family can sign one.
+func TestPayload_NameTwiceInsideAClaimIsTheApplications(t *testing.T) {
+	t.Parallel()
+	type nested struct {
+		Context json.RawMessage `json:"ctx"`
+	}
+	const value = `{"role":"a","role":"b"}`
+	cfg := config(mustSet(t, active("k1", jwtx.EdDSA, edKeys()[0])))
+	token, _ := issue(t, mustIssuer[nested](t, cfg), jwtx.Claims[nested]{Subject: "alice", Custom: nested{json.RawMessage(value)}}, t0)
+	got, err := mustVerifier[nested](t, cfg).Verify(keyring.NewSecret(token), t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got.Custom.Context) != value {
+		t.Errorf("the claim holds %s, want the bytes that were signed", got.Custom.Context)
 	}
 }

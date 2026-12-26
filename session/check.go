@@ -248,6 +248,13 @@ func malformed(what, field string) error {
 	return fmt.Errorf("session: the store returned a %s with a missing or invalid %s", what, field)
 }
 
+// named reports whether p names a credential: an id, of a kind this release
+// knows. A stored proof of another kind says nothing about the subject's
+// credentials, so it is no reason to refuse the person.
+func named(p *amr.Proof) bool {
+	return p.Kind > amr.NoInput && p.Kind <= amr.OtherInput && len(p.ID) != 0
+}
+
 // wellFormedRecord judges the form of a record whose ids were compared. The
 // error names the field, never its value.
 func wellFormedRecord(r *Record) error {
@@ -259,7 +266,7 @@ func wellFormedRecord(r *Record) error {
 		return malformed("family", "Generation")
 	case len(r.Methods) == 0:
 		return malformed("family", "Methods")
-	case len(r.Proofs) == 0 || slices.ContainsFunc(r.Proofs, func(p amr.Proof) bool { return p.Kind == amr.NoInput || len(p.ID) == 0 }):
+	case len(r.Proofs) == 0 || slices.ContainsFunc(r.Proofs, func(p amr.Proof) bool { return !named(&p) }):
 		return malformed("family", "Proofs")
 	case !stamped:
 		return malformed("family", "Fingerprint")

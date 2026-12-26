@@ -37,12 +37,12 @@ type SecondFactorOptions struct {
 // flow is written and no user handle created. Decide whether a subject must
 // pass a second factor from your own records, never from this error: a
 // subject your records hold as enrolled whose Begin fails, for any reason, is
-// refused, never let through without the factor. An empty subject or
-// opts.Purpose is a programming error: Begin returns a plain error and writes
-// nothing. A store error is returned wrapped, and a user handle or stored
-// credential that fails the store contract is a store fault: both are
-// infrastructure failures that match no sentinel. Error text is for logs,
-// never for a client.
+// refused, never let through without the factor. A subject that is not 1 to 255
+// bytes of UTF-8 without a NUL byte, or an empty opts.Purpose, is a programming
+// error: Begin returns a plain error and writes nothing. A store error is
+// returned wrapped, and a user handle or stored credential that fails the store
+// contract is a store fault: both are infrastructure failures that match no
+// sentinel. Error text is for logs, never for a client.
 func (rp *RP) BeginSecondFactor(ctx context.Context, flows store.FlowStore, creds CredentialStore, handles HandleStore, subject string, opts SecondFactorOptions) (Begun, error) {
 	if err := rp.usable(); err != nil {
 		return Begun{}, err
@@ -140,6 +140,9 @@ func (rp *RP) FinishSecondFactor(ctx context.Context, flows store.FlowStore, cre
 	if err := rp.usable(); err != nil {
 		return Verified{}, err
 	}
+	if err := checkExpected(e); err != nil {
+		return Verified{}, err
+	}
 	v, regressed, err := rp.finishSecondFactor(ctx, flows, creds, e, response)
 	if err != nil {
 		return Verified{}, rp.refused(ctx, ceremony{purpose: e.Purpose, subject: e.Subject}, err)
@@ -186,7 +189,7 @@ func (rp *RP) finishSecondFactor(ctx context.Context, flows store.FlowStore, cre
 	if i < 0 {
 		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonUnknown, "credential not among the subject's credentials for this RP ID", nil)
 	}
-	err = refuseOversizedKey(list[i].PublicKey)
+	err = refuseStoredKey(list[i].PublicKey)
 	if err != nil {
 		return Verified{}, false, err
 	}

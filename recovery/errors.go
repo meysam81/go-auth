@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/keyring"
+	"github.com/meysam81/go-auth/v2/store"
 )
 
 // ErrInvalidCode answers a wrong, spent, malformed or unenrolled code alike.
@@ -30,10 +32,12 @@ func (f *failure) Unwrap() error { return f.unrecorded }
 
 // broken reports a dependency that failed inside op. It is no answer about a
 // code, and what it was asked to do may not have happened, so an error that
-// carries ErrInvalidCode or audit.ErrNotRecorded is kept as text only.
+// carries a sentinel a caller acts on is kept as text only.
 func broken(op, what string, err error) error {
-	if errors.Is(err, ErrInvalidCode) || errors.Is(err, audit.ErrNotRecorded) {
-		return fmt.Errorf("recovery: %s: %s: %s", op, what, fmt.Sprint(err))
+	for _, sentinel := range []error{ErrInvalidCode, audit.ErrNotRecorded, store.ErrDuplicate, keyring.ErrOpen} {
+		if errors.Is(err, sentinel) {
+			return fmt.Errorf("recovery: %s: %s: %s", op, what, fmt.Sprint(err))
+		}
 	}
 	return fmt.Errorf("recovery: %s: %s: %w", op, what, err)
 }

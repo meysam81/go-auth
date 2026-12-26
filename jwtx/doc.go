@@ -76,9 +76,11 @@
 //  6. The fields of T, by the rules of encoding/json, which ignores letter case.
 //     Only the issuer of the family signs them.
 //
-// Header and payload are UTF-8, and no name appears twice in either. A claim has
-// its one type: a time is an integer, and null is never an absent claim. The text
-// of the error names the check that refused. It is for logs, never for a client.
+// Header and payload are UTF-8, and no header parameter name and no claim name
+// appears twice. What is inside a claim's value, a name twice in an object
+// included, belongs to the application's type. A claim has its one type: a time is
+// an integer, and null is never an absent claim. The text of the error names the
+// check that refused. It is for logs, never for a client.
 //
 // Issue refuses what no verifier of its family accepts, and text that is not valid
 // UTF-8 in a reserved claim. The exception is a NotBefore: Issue does not compare

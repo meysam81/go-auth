@@ -55,8 +55,10 @@ func checkAuthTime(at, now time.Time) error {
 // ended.
 //
 // It reads the credential state and asks ad twice, around the write of a pending
-// family, so a credential change or a revoke that commits meanwhile is either
-// read or finds the family. A refusal is a [RefusedError]; every other error is
+// family. A credential change or a block that commits before the second reading is
+// seen by it, and a revoke of the subject that lands once the family is written
+// ends it. One that lands before Create finds no family and, without such a change
+// or block, does not stop this Mint. A refusal is a [RefusedError]; every other error is
 // an infrastructure failure, after which the caller holds nothing. The store
 // must commit each method by itself: never pass one bound to a transaction.
 func (m *Manager) Mint(ctx context.Context, st Store, cr CredentialReader, ad Admitter, req MintRequest, now time.Time) (Issued, error) {

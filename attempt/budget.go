@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/keyring"
 )
 
@@ -111,11 +112,14 @@ func (b *budget) keys(parts ...string) ([]string, error) {
 	return keys, nil
 }
 
-// fault names the step a store failed. A store's error that matches
-// ErrExceeded is kept as text: an outage is not a refusal.
+// fault names the step a store failed. A store's error that carries a sentinel a
+// caller acts on is kept as text: an outage is not a refusal, and what the store
+// was asked to do may not have happened, so it is no lost event either.
 func (b *budget) fault(step string, err error) error {
-	if errors.Is(err, ErrExceeded) {
-		return fmt.Errorf("attempt: %s %s: %s", step, b.purpose, err.Error())
+	for _, sentinel := range []error{ErrExceeded, audit.ErrNotRecorded, keyring.ErrOpen} {
+		if errors.Is(err, sentinel) {
+			return fmt.Errorf("attempt: %s %s: %s", step, b.purpose, fmt.Sprint(err))
+		}
 	}
 	return fmt.Errorf("attempt: %s %s: %w", step, b.purpose, err)
 }

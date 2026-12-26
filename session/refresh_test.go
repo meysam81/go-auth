@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -585,10 +586,36 @@ func TestRefresh_RestampsUnderActiveKey(t *testing.T) {
 	}
 }
 
-// An outcome this release does not know, and the zero one, refuse.
+// The attack: a store of another release, or a broken one, answers a number that
+// is no outcome. It is no answer about the token, so nobody is signed out for it
+// and nothing is issued (CWE-754).
+func TestRefresh_UndefinedOutcomeIsAStoreFault(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []session.RotateOutcome{session.RotateRefused + 1, 9, 255} {
+		for _, rotated := range []bool{false, true} {
+			w := newWorld(t)
+			i := w.mint()
+			if rotated {
+				w.refresh(i.Token, base)
+			}
+			w.log.take()
+			w.st.outcome = &outcome
+			got, err := w.tryRefresh(i.Token, base)
+			why := fmt.Sprintf("outcome %d, the token was rotated: %v", outcome, rotated)
+			requireZero(t, why, got)
+			requireInfra(t, why, err)
+			if events := w.log.take(); len(events) != 0 {
+				t.Errorf("%s: events %+v", why, events)
+			}
+			w.requireState(why, i.Session.Family, session.StateActive)
+		}
+	}
+}
+
+// The zero outcome refuses.
 func TestRefresh_UnknownOutcomeRefuses(t *testing.T) {
 	t.Parallel()
-	for _, outcome := range []session.RotateOutcome{session.RotateUnknown, 9, session.RotateRefused} {
+	for _, outcome := range []session.RotateOutcome{session.RotateUnknown, session.RotateRefused} {
 		w := newWorld(t)
 		i := w.mint()
 		w.st.outcome = &outcome
