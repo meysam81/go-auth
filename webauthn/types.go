@@ -10,7 +10,7 @@ import (
 
 // Subject is who a ceremony is for.
 type Subject struct {
-	ID          string // the application's key, 1 to 255 bytes; opaque to the library
+	ID          string // the application's key, 1 to 255 bytes of UTF-8 without NUL; opaque to the library
 	Name        string // required: shown by credential managers, e.g. an email address
 	DisplayName string
 }
@@ -155,7 +155,8 @@ type HandleStore interface {
 	Ensure(ctx context.Context, subject string, h []byte) ([]byte, error)
 
 	// Subject resolves a handle from a discoverable assertion, comparing bytes
-	// exactly. It returns store.ErrNotFound when no subject holds it.
+	// exactly. It returns store.ErrNotFound when no subject holds it. An answer
+	// that is no subject, an empty one included, is a store fault.
 	Subject(ctx context.Context, handle []byte) (string, error)
 }
 
@@ -166,7 +167,8 @@ type Begun struct {
 	Mediation string          // "" or "conditional"
 }
 
-// Expect is what a Finish function checks the flow against.
+// Expect is what a Finish function checks the flow against. A Subject that no
+// store can hold is a programming error: a plain error, and the flow stays.
 type Expect struct{ FlowID, Purpose, Subject string }
 
 // Verified is the set of facts a verified assertion establishes.

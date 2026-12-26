@@ -94,6 +94,9 @@ func (rp *RP) FinishPasskey(ctx context.Context, flows store.FlowStore, creds Cr
 	if err := rp.usable(); err != nil {
 		return Verified{}, err
 	}
+	if err := checkExpected(e); err != nil {
+		return Verified{}, err
+	}
 	c := ceremony{purpose: e.Purpose} // the subject is not known until a handle resolves
 	v, regressed, err := rp.finishPasskey(ctx, flows, creds, handles, e, response, &c)
 	if err != nil {
@@ -144,7 +147,7 @@ func (rp *RP) finishPasskey(ctx context.Context, flows store.FlowStore, creds Cr
 	// go-webauthn calls the handler before verifying the assertion and wraps
 	// its error in its own; the handler's outcome is carried out unchanged in
 	// lookupErr instead, so an unknown credential, a store fault, a store outage
-	// and an oversized key each keep their own classification.
+	// and a refused key each keep their own classification.
 	var (
 		stored    Credential
 		lookupErr error
@@ -153,7 +156,7 @@ func (rp *RP) finishPasskey(ctx context.Context, flows store.FlowStore, creds Cr
 		if stored, lookupErr = rp.discover(ctx, creds, handles, rawID, handle, c); lookupErr != nil {
 			return nil, lookupErr
 		}
-		lookupErr = refuseOversizedKey(stored.PublicKey)
+		lookupErr = refuseStoredKey(stored.PublicKey)
 		if lookupErr != nil {
 			return nil, lookupErr
 		}
@@ -202,17 +205,21 @@ func (rp *RP) verifyUnkeyed(s *gowebauthn.SessionData, parsed *protocol.ParsedCr
 // discover resolves a discoverable assertion to the stored credential: the user
 // handle must resolve to a subject, and the credential ID must be among that
 // subject's credentials for this RP ID. Either miss is ErrUnknownCredential. A
-// store error is returned wrapped; an empty subject or a listed credential that
-// breaks the store contract is a store fault, refused as ErrInvalidCredentials. It names the subject in c once the handle resolves.
+// store error is returned wrapped; a subject no store can hold, an empty one
+// included, or a listed credential that breaks the store contract is a store
+// fault, refused as ErrInvalidCredentials. It names the subject in c once the
+// handle resolves.
 func (rp *RP) discover(ctx context.Context, creds CredentialStore, handles HandleStore, rawID, handle []byte, c *ceremony) (Credential, error) {
 	subject, err := handles.Subject(ctx, handle)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return Credential{}, fail(ErrUnknownCredential, audit.ReasonUnknown, "user handle held by no subject", nil)
 	case err != nil:
-		return Credential{}, fmt.Errorf("webauthn: resolve user handle: %w", err)
+		return Credential{}, infra("resolve user handle", err)
 	case subject == "":
 		return Credential{}, fail(ErrInvalidCredentials, audit.ReasonMalformed, "store fault: user handle resolves to an empty subject", nil)
+	case checkSubject(subject) != nil:
+		return Credential{}, fail(ErrInvalidCredentials, audit.ReasonMalformed, "store fault: user handle resolves to a subject no store can hold", nil)
 	}
 	c.subject = subject
 	list, err := rp.credentials(ctx, creds, subject)
