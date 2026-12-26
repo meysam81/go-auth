@@ -14,7 +14,9 @@
 //
 //   - methods, in methods_test.go: one row for each exported method that takes a
 //     context, with its outcomes and the statements each one runs. The tests of
-//     refusals, of a failure at every event and of traces run over it.
+//     refusals, of a failure at every event and of traces run over it. A unit that
+//     begins with a lock of its own names it in lock, and a method whose call
+//     needs a row of its own to succeed stores it in ready.
 //   - checkedTables, in conflicts_test.go: one row for each database table, with
 //     the values its columns refuse and allow.
 //

@@ -151,18 +151,18 @@ func decodeAll(rows *sql.Rows) ([]webauthn.Credential, error) {
 	return creds, rows.Err()
 }
 
-// decode reads one row of listPasskeys. Scan refuses a version and a counter that
-// their Go types cannot hold.
+// decode reads one row of listPasskeys. A number that is stored as anything but an
+// integer, or that its field cannot hold, is a fault.
 func decode(rows *sql.Rows) (webauthn.Credential, error) {
 	var (
-		c                                   webauthn.Credential
-		aaguid                              []byte
-		transports                          string
-		eligible, backedUp, uv, confirmed   int64
-		discoverable, lastUsedAt, suspected sql.NullInt64
-		createdAt                           int64
+		c                                            webauthn.Credential
+		aaguid                                       []byte
+		transports                                   string
+		version, algorithm, signCount                sqlkit.Integer
+		eligible, backedUp, uv, confirmed, createdAt sqlkit.Integer
+		discoverable, lastUsedAt, suspected          sql.Null[sqlkit.Integer]
 	)
-	if err := rows.Scan(&c.ID, &c.Subject, &c.RPID, &c.Version, &c.PublicKey, &c.Algorithm, &aaguid, &transports, &c.SignCount,
+	if err := rows.Scan(&c.ID, &c.Subject, &c.RPID, &version, &c.PublicKey, &algorithm, &aaguid, &transports, &signCount,
 		&eligible, &backedUp, &uv, &confirmed, &discoverable, &createdAt, &lastUsedAt, &suspected); err != nil {
 		return webauthn.Credential{}, err
 	}
@@ -170,13 +170,20 @@ func decode(rows *sql.Rows) (webauthn.Credential, error) {
 		return webauthn.Credential{}, fmt.Errorf("an AAGUID of %d bytes", len(aaguid))
 	}
 	copy(c.AAGUID[:], aaguid)
-	var err error
+	var errs [3]error
+	c.Version, errs[0] = sqlkit.ReadAs[uint16](version)
+	c.Algorithm, errs[1] = sqlkit.ReadAs[int](algorithm)
+	c.SignCount, errs[2] = sqlkit.ReadAs[uint32](signCount)
+	err := errors.Join(errs[:]...)
+	if err != nil {
+		return webauthn.Credential{}, err
+	}
 	if c.Transports, err = sqlkit.ReadStrings[string](transports); err != nil {
 		return webauthn.Credential{}, fmt.Errorf("transports: %w", err)
 	}
 	for _, flag := range []struct {
 		column string
-		stored int64
+		stored sqlkit.Integer
 		into   *bool
 	}{
 		{"backup_eligible", eligible, &c.BackupEligible},
@@ -188,21 +195,21 @@ func decode(rows *sql.Rows) (webauthn.Credential, error) {
 		}
 	}
 	if discoverable.Valid {
-		known, readErr := sqlkit.ReadBool(discoverable.Int64)
+		known, readErr := sqlkit.ReadBool(discoverable.V)
 		if readErr != nil {
 			return webauthn.Credential{}, fmt.Errorf("discoverable: %w", readErr)
 		}
 		c.Discoverable = &known
 	}
 	switch confirmed {
-	case int64(webauthn.Confirmed):
+	case sqlkit.Integer(webauthn.Confirmed):
 		c.Confirmation = webauthn.Confirmed
-	case int64(webauthn.Unconfirmed):
+	case sqlkit.Integer(webauthn.Unconfirmed):
 		c.Confirmation = webauthn.Unconfirmed
 	default:
 		return webauthn.Credential{}, fmt.Errorf("unknown confirmation %d", confirmed)
 	}
-	c.CreatedAt = sqlkit.Time(createdAt)
+	c.CreatedAt = sqlkit.Time(int64(createdAt))
 	c.LastUsedAt = sqlkit.OptionalTime(lastUsedAt)
 	c.CloneSuspectedAt = sqlkit.OptionalTime(suspected)
 	return c, nil

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -47,11 +49,11 @@ func OptionalInstant(t time.Time) (sql.NullInt64, error) {
 func Time(v int64) time.Time { return time.UnixMicro(v).UTC() }
 
 // OptionalTime decodes what [OptionalInstant] encoded, in UTC.
-func OptionalTime(v sql.NullInt64) time.Time {
+func OptionalTime(v sql.Null[Integer]) time.Time {
 	if !v.Valid {
 		return time.Time{}
 	}
-	return Time(v.Int64)
+	return Time(int64(v.V))
 }
 
 // Bool encodes b as 0 or 1.
@@ -64,7 +66,7 @@ func Bool(b bool) int64 {
 
 // ReadBool decodes what [Bool] encoded. Any other number is a store fault, and
 // never true.
-func ReadBool(v int64) (bool, error) {
+func ReadBool(v Integer) (bool, error) {
 	if v != 0 && v != 1 {
 		return false, fmt.Errorf("%d where 0 or 1 is stored", v)
 	}
@@ -72,8 +74,8 @@ func ReadBool(v int64) (bool, error) {
 }
 
 // Number encodes v, and refuses one above 2^63-1, the most a BIGINT holds: wrapped
-// around, it would be negative. Scan it back into a uint64, which refuses a negative
-// number.
+// around, it would be negative. Scan it back into an [Integer] and decode that with
+// [ReadNumber].
 func Number(v uint64) (int64, error) {
 	if v > math.MaxInt64 {
 		return 0, errors.New("number above 2^63-1")
@@ -103,14 +105,21 @@ func Strings[S ~string](name string, list []S) (string, error) {
 
 // ReadStrings decodes what [Strings] encoded, an empty list as nil. It accepts one
 // array of strings and nothing else. encoding/json takes a null for an empty string,
-// hence the pointers.
+// hence the pointers, and puts U+FFFD in the place of what is not UTF-8 or is half of a
+// surrogate pair: both are refused, or two stored texts would read as one.
 func ReadStrings[S ~string](text string) ([]S, error) {
+	if !utf8.ValidString(text) {
+		return nil, errors.New("a stored list is not valid UTF-8")
+	}
 	var stored []*S
 	if err := json.Unmarshal([]byte(text), &stored); err != nil {
 		return nil, err
 	}
 	if stored == nil {
 		return nil, errors.New("null where a list is stored")
+	}
+	if halfPair(text) {
+		return nil, errors.New("half of a surrogate pair in a stored list")
 	}
 	var list []S
 	for _, s := range stored {
@@ -120,6 +129,42 @@ func ReadStrings[S ~string](text string) ([]S, error) {
 		list = append(list, *s)
 	}
 	return list, nil
+}
+
+// halfPair reports whether text, which is JSON, escapes one half of a surrogate pair
+// without the other half right behind it.
+func halfPair(text string) bool {
+	for {
+		i := strings.IndexByte(text, '\\')
+		if i < 0 {
+			return false
+		}
+		text = text[i:]
+		r, ok := escaped(text)
+		if !ok {
+			text = text[2:] // also over an escaped backslash
+			continue
+		}
+		text = text[6:]
+		if !utf16.IsSurrogate(r) {
+			continue
+		}
+		second, _ := escaped(text)
+		if utf16.DecodeRune(r, second) == utf8.RuneError {
+			return true
+		}
+		text = text[6:]
+	}
+}
+
+// escaped returns the UTF-16 unit that text, which is a rest of JSON, begins with an
+// escape for.
+func escaped(text string) (rune, bool) {
+	if !strings.HasPrefix(text, `\u`) {
+		return 0, false
+	}
+	unit, err := strconv.ParseUint(text[2:6], 16, 16)
+	return rune(unit), err == nil
 }
 
 // CheckText refuses, under name, a text that PostgreSQL cannot hold: one that is
