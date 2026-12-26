@@ -4628,9 +4628,9 @@ rotations, bounded by the rotation cap (at most 1,000,000), so the cap is set fr
 token lifetimes; the rows a `Rekey` took stay in it, unusable, until the family goes (with 1,000,000 rotated
 rows its script takes under 0.3 ms on Redis 7.4.12 and 8.12.2, where deleting them took 10.2 and 11.6 s); a
 `Rekey` whose cut lies below those of more than 10,000 earlier ones, after the clock went back, is an
-infrastructure failure before any write (the time grows with the number of cuts: 10,000 take about 0.04 s on
-an idle machine and about 0.2 s under heavy load, on Redis 7.4.12 and 8.12.2); index keys outlive a purge
-until they expire; `List`, `RevokeSubject` and `Purge` each walk every session of the subject in one script while the
+infrastructure failure before any write (the time grows with the number of cuts: for 10,000 it was measured
+from about 0.04 s to about 0.2 s on a shared 12-core test machine, the higher figure under heavy load, on
+Redis 7.4.12 and 8.12.2); index keys outlive a purge until they expire; `List`, `RevokeSubject` and `Purge` each walk every session of the subject in one script while the
 server runs nothing else (at 10,000 sessions 0.14, 0.12 and 0.02 s at most, at 100,000 1.4, 1.0 and 0.2 s, on
 Redis 7.4.12 and 8.12.2; past five seconds the server answers everyone else `BUSY`). The set holds the
 sign-ins of the last session lifetime and minute, and those of a clock that is wrong for as much longer

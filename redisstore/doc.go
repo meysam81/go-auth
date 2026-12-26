@@ -154,9 +154,9 @@
 //
 // When the clock went back, Rekey also lowers the cuts of the earlier re-keys that
 // now lie after its own, 10,000 at most. Beyond that it fails before it writes anything,
-// and succeeds when the clock has caught up. The time grows with the number of cuts:
-// 10,000 take about 0.04 seconds on an idle machine and about 0.2 seconds under heavy
-// load, on Redis 7.4.12 and 8.12.2.
+// and succeeds when the clock has caught up. The time grows with the number of cuts: for
+// 10,000 it was measured from about 0.04 to about 0.2 seconds on a shared 12-core test
+// machine, the higher figure under heavy load, on Redis 7.4.12 and 8.12.2.
 //
 // # The sessions of a subject
 //
