@@ -31,6 +31,9 @@ func admin(t *testing.T, status int, header http.Header, body string) (*hydra.Cl
 		if err != nil {
 			t.Errorf("read body: %v", err)
 		}
+		if r.URL.ForceQuery {
+			t.Errorf("%s: a bare ? for a request without a query", r.URL)
+		}
 		*got = seen{r.Method, r.URL.EscapedPath(), r.URL.RawQuery, r.Header.Get("Content-Type"), string(b)}
 		for k, v := range header {
 			w.Header()[k] = v
@@ -297,6 +300,18 @@ func TestNew_Refuses(t *testing.T) {
 	} {
 		if _, err := hydra.New(cfg); err == nil {
 			t.Errorf("%s: New accepted it", name)
+		}
+	}
+}
+
+// CWE-20: a bare "?" is an empty query (RFC 3986 section 3.4). Behind it every
+// path of the admin API would travel in the query of a request for "/".
+func TestNew_EmptyQueryInAdminURLRefused(t *testing.T) {
+	t.Parallel()
+	for _, end := range []string{"?", "/?", "/base?", "#", "/#", "?#"} {
+		cfg := hydra.Config{AdminURL: "http://hydra-admin:4445" + end, HTTPClient: &http.Client{Timeout: time.Second}}
+		if c, err := hydra.New(cfg); err == nil || c != nil {
+			t.Errorf("New accepted %q", cfg.AdminURL)
 		}
 	}
 }

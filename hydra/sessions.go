@@ -13,7 +13,8 @@ import (
 
 // RevokeConsent selects consent sessions to revoke: ConsentRequestID alone
 // (one grant), or Subject with exactly one of Client and All. Revoking a
-// consent session invalidates its access and refresh tokens.
+// consent session invalidates its access and refresh tokens. Subject with All
+// or Client also ends the grants [Client.ListConsentSessions] does not name.
 type RevokeConsent struct {
 	ConsentRequestID string
 	Subject          string
@@ -77,25 +78,18 @@ type ClientPage struct {
 // errRepeatedPage never quotes the token.
 var errRepeatedPage = errors.New("hydra: the next-page link names a page already read")
 
-// ListClients returns the page pageToken names; pass "" for the first. A page
-// that names itself as the next one is an error; a longer cycle is not seen
-// here, so a caller that follows NextPageToken bounds its own loop.
+// ListClients returns the page pageToken names, of at most 50 clients; pass ""
+// for the first. A client whose record alone is too large to read is an
+// [*OversizedRecordError], whose NextPageToken goes on past it. A page that
+// names itself as the next one is an error; a longer cycle is not seen here, so
+// a caller that follows NextPageToken bounds its own loop.
 func (c *Client) ListClients(ctx context.Context, pageToken string) (ClientPage, error) {
-	var q url.Values
-	if pageToken != "" {
-		q = url.Values{"page_token": {pageToken}}
-	}
 	var page ClientPage
-	h, err := c.do(ctx, http.MethodGet, "/admin/clients", q, nil, &page.Clients)
+	next, err := c.page(ctx, "/admin/clients", url.Values{}, pageToken, "client_id", &page.Clients)
 	if err != nil {
 		return ClientPage{}, err
 	}
-	if page.NextPageToken, err = nextLinkToken(h); err != nil {
-		return ClientPage{}, err
-	}
-	if page.NextPageToken != "" && page.NextPageToken == pageToken {
-		return ClientPage{}, errRepeatedPage
-	}
+	page.NextPageToken = next
 	return page, nil
 }
 
@@ -144,9 +138,9 @@ func hasRel(params, want string) bool {
 
 // maxConsentSessionPages bounds ListConsentSessions: a server that never
 // stops paging is an error, not an endless loop.
-const maxConsentSessionPages = 50
+const maxConsentSessionPages = 100
 
-// GrantedConsent is one consent a subject granted. ClientID is empty when
+// GrantedConsent is one consent Hydra lists for a subject. ClientID is empty when
 // Hydra does not say which client.
 type GrantedConsent struct {
 	ConsentRequestID string
@@ -172,11 +166,23 @@ type grantedConsentClient struct {
 	ClientID string `json:"client_id"`
 }
 
-// ListConsentSessions returns every consent subject granted, following the
-// admin API's next-page links. A list it cannot read to the end (a link
-// without a page token or to a page already read, or more than 50 pages) is an
-// error, never a truncated answer: a sweep that revokes from it must not miss
-// a grant. A consent is listed once the browser has followed its redirect.
+// ListConsentSessions returns the consents of subject that Hydra lists,
+// following the admin API's next-page links. A consent is not listed before the
+// browser has followed its redirect.
+//
+// Hydra does not list every grant: it leaves out one whose consent request had
+// Skip true, and one accepted with a remember_for once that has run out, also
+// when the tokens are live (measured on Ory Hydra v26.2.0). So this is a list to
+// show, never one to revoke from. To end everything a subject granted, call
+// [Client.RevokeConsentSessions] with Subject and All, or with Subject and
+// Client for one client: neither needs the list.
+//
+// A list it cannot read to the end is an error, never a truncated answer: a
+// link without a page token or to a page already read, more than 100 pages (of
+// 50 consents, or of fewer when they are large), or an entry that alone is too
+// large to read. That one is an [*OversizedRecordError], which names the grant
+// that made the page too large and carries the next-page token for diagnosis:
+// this call takes no page token, so revoke the named grant and list again.
 func (c *Client) ListConsentSessions(ctx context.Context, subject string) ([]GrantedConsent, error) {
 	if subject == "" {
 		return nil, errors.New("hydra: ListConsentSessions needs a subject")
@@ -185,12 +191,8 @@ func (c *Client) ListConsentSessions(ctx context.Context, subject string) ([]Gra
 	pageToken := ""
 	asked := map[string]bool{}
 	for range maxConsentSessionPages {
-		q := url.Values{"subject": {subject}}
-		if pageToken != "" {
-			q.Set("page_token", pageToken)
-		}
 		var page []grantedConsentWire
-		h, err := c.do(ctx, http.MethodGet, "/admin/oauth2/auth/sessions/consent", q, nil, &page)
+		next, err := c.page(ctx, "/admin/oauth2/auth/sessions/consent", url.Values{"subject": {subject}}, pageToken, "consent_request_id", &page)
 		if err != nil {
 			return nil, err
 		}
@@ -201,16 +203,13 @@ func (c *Client) ListConsentSessions(ctx context.Context, subject string) ([]Gra
 			}
 			all = append(all, g)
 		}
-		if pageToken, err = nextLinkToken(h); err != nil {
-			return nil, err
-		}
-		if pageToken == "" {
+		if next == "" {
 			return all, nil
 		}
-		if asked[pageToken] {
+		if asked[next] {
 			return nil, errRepeatedPage
 		}
-		asked[pageToken] = true
+		pageToken, asked[next] = next, true
 	}
 	return nil, fmt.Errorf("hydra: consent sessions run past %d pages", maxConsentSessionPages)
 }

@@ -3,6 +3,7 @@ package outbound_test
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -59,9 +60,10 @@ func TestDo_NeverFollowsARedirect(t *testing.T) {
 	}
 }
 
-func TestDo_RefusesABodyOverTheCap(t *testing.T) {
+func TestDo_OverLimitKeepsStatusHeadersAndPrefix(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Link", "next")
 		if _, err := w.Write([]byte(strings.Repeat("a", 11))); err != nil {
 			t.Errorf("write: %v", err)
 		}
@@ -76,8 +78,13 @@ func TestDo_RefusesABodyOverTheCap(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewRequest: %v", err)
 		}
-		if _, err := outbound.Do(c, req, limit); (err != nil) != wantErr {
-			t.Errorf("Do with limit %d: err = %v, want error %v", limit, err, wantErr)
+		got, err := outbound.Do(c, req, limit)
+		if errors.Is(err, outbound.ErrOverLimit) != wantErr || (err != nil) != wantErr {
+			t.Errorf("Do with limit %d: err = %v, want ErrOverLimit %v", limit, err, wantErr)
+		}
+		// What was read is there either way: the headers name the next page.
+		if got.Status != http.StatusOK || got.Header.Get("Link") != "next" || int64(len(got.Body)) != limit {
+			t.Errorf("Do with limit %d: status %d, Link %q, %d bytes", limit, got.Status, got.Header.Get("Link"), len(got.Body))
 		}
 	}
 }
@@ -93,6 +100,11 @@ func TestParseURL(t *testing.T) {
 		"https://u:p@auth.example.test":  false,
 		"https://auth.example.test?x=1":  false,
 		"https://auth.example.test#x":    false,
+		"https://auth.example.test?":     false,
+		"https://auth.example.test#":     false,
+		"https://auth.example.test/x?":   false,
+		"https://auth.example.test/x#":   false,
+		"https://auth.example.test/%3F":  true,
 		"https://":                       false,
 	} {
 		if _, err := outbound.ParseURL(raw); (err == nil) != ok {
@@ -119,5 +131,47 @@ func TestDo_TransportErrorDropsTheQuery(t *testing.T) {
 	}
 	if _, err := outbound.Do(c, req, 1024); !errors.Is(err, errDial) || strings.Contains(err.Error(), "secret-ch") {
 		t.Fatalf("Do err = %v; want the dial failure without the query", err)
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type failingClose struct {
+	io.Reader
+	err error
+}
+
+func (b failingClose) Close() error { return b.err }
+
+// CWE-252: only a body over the limit comes beside an error. After any other
+// failure, that of Close included, a caller finds no status and no body to take
+// for an answer.
+func TestDo_FailingClose(t *testing.T) {
+	t.Parallel()
+	errClose := errors.New("close failed")
+	c := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK, Header: http.Header{"X-Answer": {"1"}},
+			Body: failingClose{strings.NewReader("abc"), errClose}, Request: r,
+		}, nil
+	})}
+	for limit, want := range map[int64]struct {
+		err    error
+		status int
+		body   string
+	}{
+		3: {errClose, 0, ""},
+		2: {outbound.ErrOverLimit, http.StatusOK, "ab"},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://auth.example.test/x", http.NoBody)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		got, err := outbound.Do(c, req, limit)
+		if !errors.Is(err, want.err) || got.Status != want.status || string(got.Body) != want.body || (got.Header != nil) != (want.status != 0) {
+			t.Errorf("limit %d: %d %v %q, %v; want %d %q, %v", limit, got.Status, got.Header, got.Body, err, want.status, want.body, want.err)
+		}
 	}
 }

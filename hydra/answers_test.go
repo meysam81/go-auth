@@ -298,9 +298,6 @@ func linked(t *testing.T, next map[string]string) (*hydra.Client, *int) {
 	requests := 0
 	return over(t, func(r *http.Request) (*http.Response, error) {
 		requests++
-		if r.URL.ForceQuery {
-			t.Errorf("%s: a bare ? for a request without a query", r.URL)
-		}
 		h := http.Header{}
 		if to := next[r.URL.Query().Get("page_token")]; to != "" {
 			h.Set("Link", nextLink(to))
@@ -351,23 +348,23 @@ func TestListConsentSessions_CycleRefused(t *testing.T) {
 	}
 }
 
-// CWE-835: the 50-page stop, from both sides.
-func TestListConsentSessions_FiftyPagesBoundary(t *testing.T) {
+// CWE-835: the 100-page stop, from both sides.
+func TestListConsentSessions_HundredPagesBoundary(t *testing.T) {
 	t.Parallel()
 	next := map[string]string{"": "2"}
-	for i := 2; i < 50; i++ {
+	for i := 2; i < 100; i++ {
 		next[strconv.Itoa(i)] = strconv.Itoa(i + 1)
 	}
 	c, requests := linked(t, next)
-	if got, err := c.ListConsentSessions(t.Context(), "u1"); err != nil || len(got) != 50 || *requests != 50 {
-		t.Errorf("50 pages: %d sessions after %d requests, err %v", len(got), *requests, err)
+	if got, err := c.ListConsentSessions(t.Context(), "u1"); err != nil || len(got) != 100 || *requests != 100 {
+		t.Errorf("100 pages: %d sessions after %d requests, err %v", len(got), *requests, err)
 	}
-	next["50"] = "51"
+	next["100"] = "101"
 	c, requests = linked(t, next)
 	got, err := c.ListConsentSessions(t.Context(), "u1")
-	plainFailure(t, "a link on the 50th page", err)
-	if got != nil || *requests != 50 {
-		t.Errorf("a link on the 50th page: %d sessions after %d requests", len(got), *requests)
+	plainFailure(t, "a link on the 100th page", err)
+	if got != nil || *requests != 100 {
+		t.Errorf("a link on the 100th page: %d sessions after %d requests", len(got), *requests)
 	}
 }
 
