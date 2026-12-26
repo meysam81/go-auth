@@ -63,7 +63,7 @@ func (rp *RP) putFlow(ctx context.Context, flows store.FlowStore, kind string, p
 	}
 	now := rp.now()
 	if err = flows.Put(ctx, id, store.Flow{Kind: kind, Payload: payload, ExpiresAt: now.Add(rp.timeout)}, now); err != nil {
-		return "", fmt.Errorf("webauthn: store flow: %w", err)
+		return "", infra("store flow", err)
 	}
 	return id, nil
 }
@@ -85,7 +85,7 @@ func (rp *RP) takeFlow(ctx context.Context, flows store.FlowStore, e Expect, kin
 	case errors.Is(err, store.ErrNotFound):
 		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "flow missing, expired, already used or of another ceremony", nil)
 	case err != nil:
-		return flowPayload{}, fmt.Errorf("webauthn: take flow: %w", err)
+		return flowPayload{}, infra("take flow", err)
 	case f.Kind != kind:
 		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "store fault: flow of another ceremony", nil)
 	}

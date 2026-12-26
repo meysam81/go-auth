@@ -51,8 +51,17 @@
 // passes through unchanged and whose statement is dropped unverified. So no parser
 // of certificates or TPM structures ever runs on client input. An RSA key has 2048
 // to 8192 bits: below, it is weak; above, each verification costs the server more
-// than whoever registered the key pays for it. The upper bound also holds for a
-// key that is already stored.
+// than whoever registered the key pays for it. An Ed25519 key is not a point of
+// small order, zeroed bytes among them: under one, a signature made of public
+// values verifies, so whoever knows the credential id could answer for its owner.
+//
+// The upper bound and the order also hold for a key that is already stored, from
+// an earlier release or an import. Its assertions are ErrInvalidCredentials, with
+// the reason input in the event and "stored ... key" in the error's text, and
+// record nothing. The other credentials of the subject still sign in. The
+// credential stays held, in [FingerprintInputs] too, so the floor does not fall:
+// the application deletes it as it removes any other, and the owner registers a
+// new one.
 //
 // # What an assertion is worth
 //
@@ -127,6 +136,8 @@
 // # Errors
 //
 // Every verification failure matches exactly one of ErrInvalidCredentials,
-// ErrUnknownCredential and ErrCloneSuspected; branch on those with errors.Is.
-// An error's text carries the reason for logs only; never send it to a client.
+// ErrUnknownCredential and ErrCloneSuspected; branch on those with errors.Is. A
+// store that fails matches none of them, whatever its error carries: one that
+// carries a sentinel, audit.ErrNotRecorded or, except from Insert,
+// store.ErrDuplicate is kept as text only. An error's text carries the reason for logs only; never send it to a client.
 package webauthn

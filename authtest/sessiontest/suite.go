@@ -640,7 +640,12 @@ func zeroInstantRefused(t *testing.T, p *probe) {
 				sub.activate(t, "a pending family", &f, f.rows[0].Digest, exact, true)
 			}
 			call := tc.call(t, &sub, &f)
-			refused(t, tc.method+" at a zero instant", call(zero))
+			err := call(zero)
+			// A plain no is an answer about the session, which the caller acts on.
+			if errors.Is(err, errAnsweredFalse) {
+				t.Fatalf("%s at a zero instant answered no and no error, want an error", tc.method)
+			}
+			refused(t, tc.method+" at a zero instant", err)
 			sub.unchanged(t, "after "+tc.method+" at a zero instant", f)
 			if err := call(exact); err != nil {
 				t.Fatalf("%s at a real instant: %v", tc.method, err)

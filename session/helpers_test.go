@@ -740,7 +740,7 @@ func requireReason(t testing.TB, why string, err error, reason audit.Reason) {
 // allSentinels are the errors a caller tells answers apart by.
 var allSentinels = []error{
 	session.ErrInvalidSession, session.ErrRefused, session.ErrRetry, session.ErrConflict, session.ErrPurged,
-	store.ErrDuplicate, audit.ErrNotRecorded,
+	store.ErrDuplicate, audit.ErrNotRecorded, keyring.ErrOpen,
 }
 
 // requireOnly requires that err matches each of want and no other sentinel.

@@ -30,9 +30,11 @@
 //
 // [Manager.Mint] reads the credential state and asks the account check, writes
 // the family as pending, reads and asks again, activates it, records it, ends the
-// session it replaces, and only then returns the token. A change or a revoke that
-// commits meanwhile is seen by the second reading or finds the family. Each
-// reading is judged in one order: the stamp, that every proof is still held and
+// session it replaces, and only then returns the token. A credential change or a
+// block that commits before the second reading is seen by it. A revoke of the
+// subject ends a family that is written, and a revoke that lands before Create
+// finds none: without a change or a block beside it, that Mint goes on, as a
+// sign-in that starts after the revoke does. Each reading is judged in one order: the stamp, that every proof is still held and
 // backs its method, the account check, and the strength the held credentials and
 // the application require. A refresh, a re-authentication and a restamp make the
 // same two readings.
@@ -75,8 +77,12 @@
 // refused mint, re-authentication, restamp or ticket is a [*RefusedError], which
 // matches [ErrRefused]. ErrRetry and [ErrConflict] ask for another try. Any other
 // error is an infrastructure failure: answer it as a fault, never as a sign-out,
-// whatever it wraps. An event that cannot be recorded also matches
-// audit.ErrNotRecorded; a grant is then not handed out, and a removal stands.
+// whatever it wraps. A stored state or proof kind, and an outcome of Rotate, that
+// this release does not define is one. An error of a store that carries a sentinel
+// of this package, audit.ErrNotRecorded, store.ErrDuplicate or keyring.ErrOpen is
+// kept as text only, so an outage matches none of them. An event that cannot be
+// recorded also matches audit.ErrNotRecorded; a grant is then not handed out, and a
+// removal stands.
 //
 // When the answer of a store write is lost, nobody holds the token it made. The
 // token the client presented is then judged as before, or, if a rotation was

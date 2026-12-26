@@ -82,14 +82,15 @@ func (m *Manager) ask(ctx context.Context, op string, find lookup, least int, su
 }
 
 // fault says why a store must not have answered with s for a code it found, or
-// "" when it may.
+// "" when it may. The code itself is one of the sheet, so what remains beside it
+// is at most the rest. The sheet may be older than Config.Count and larger.
 func (s Status) fault(least int) string {
 	switch {
 	case s.SheetID == "":
 		return "without an id"
 	case s.CreatedAt.IsZero():
 		return "without the time of its generation"
-	case s.Remaining < least:
+	case s.Remaining < least || s.Remaining > maxCount-1+least:
 		return fmt.Sprintf("of which %d codes remain", s.Remaining)
 	}
 	return ""

@@ -49,7 +49,9 @@
 // transaction that lasts only if the caller commits.
 //
 // An infrastructure failure wraps the error of the store and never matches
-// ErrInvalidToken.
+// ErrInvalidToken, nor audit.ErrNotRecorded or keyring.ErrOpen, nor, except from
+// Import, store.ErrDuplicate: an error that carries one is kept as text only. A
+// failed Invalidate does not read as one that stands.
 //
 // # Events
 //

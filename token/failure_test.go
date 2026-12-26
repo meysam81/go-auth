@@ -3,6 +3,7 @@ package token_test
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/meysam81/go-auth/v2/audit"
@@ -50,7 +51,9 @@ func TestStoreFailure_GrantsNothing(t *testing.T) {
 }
 
 // store.ErrNotFound is an answer about a token only from the methods that look
-// one up; store.ErrDuplicate never is.
+// one up, and store.ErrDuplicate only from Import. Out of place each is an outage,
+// and so is any other sentinel a store carries: an outage that matched one would be
+// acted on as an answer (CWE-755).
 func TestStoreFailure_NotFoundOutOfPlace(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -58,8 +61,10 @@ func TestStoreFailure_NotFoundOutOfPlace(t *testing.T) {
 		names    []string
 	}{
 		{store.ErrNotFound, []string{"Issue", "Invalidate", "Import"}},
-		{store.ErrDuplicate, []string{"Issue", "Consume", "Check", "Import"}},
+		{store.ErrDuplicate, []string{"Issue", "Consume", "Check", "Invalidate"}},
 		{token.ErrInvalidToken, []string{"Issue", "Consume", "Check", "Invalidate", "Import"}},
+		{audit.ErrNotRecorded, []string{"Issue", "Consume", "Check", "Invalidate", "Import"}},
+		{keyring.ErrOpen, []string{"Issue", "Consume", "Check", "Invalidate", "Import"}},
 	} {
 		for _, older := range []token.Older{token.RevokeOlder, token.KeepOlder} {
 			log := &spyLog{}
@@ -73,13 +78,20 @@ func TestStoreFailure_NotFoundOutOfPlace(t *testing.T) {
 				if name == "Issue" && older == token.KeepOlder {
 					method = "Insert"
 				}
-				st.answers[method] = answer{err: fmt.Errorf("wrapped: %w", tc.sentinel)}
-				err := methods(tok)[name](t, m, st, now)
-				if err == nil || errors.Is(err, token.ErrInvalidToken) || errors.Is(err, audit.ErrNotRecorded) {
-					t.Errorf("%s over %v: error = %v, want an infrastructure failure", name, tc.sentinel, err)
-				}
-				if tc.sentinel != token.ErrInvalidToken && !errors.Is(err, tc.sentinel) { //nolint:errorlint // identity of a sentinel
-					t.Errorf("%s: error = %v does not wrap the store's", name, err)
+				for _, carried := range []error{tc.sentinel, fmt.Errorf("wrapped: %w", tc.sentinel)} {
+					st.answers[method] = answer{err: carried}
+					err := methods(tok)[name](t, m, st, now)
+					if err == nil || !strings.Contains(err.Error(), carried.Error()) {
+						t.Fatalf("%s over %q: error = %v, want one that says what the store said", name, carried, err)
+					}
+					for _, sentinel := range []error{token.ErrInvalidToken, audit.ErrNotRecorded, store.ErrDuplicate, keyring.ErrOpen} {
+						if errors.Is(err, sentinel) {
+							t.Errorf("%s over %q: error = %v matches %q", name, carried, err, sentinel)
+						}
+					}
+					if errors.Is(carried, store.ErrNotFound) != errors.Is(err, store.ErrNotFound) {
+						t.Errorf("%s over %q: error = %v, which matches store.ErrNotFound: %v", name, carried, err, errors.Is(err, store.ErrNotFound))
+					}
 				}
 			}
 			if got := log.logged(); len(got) != 0 {

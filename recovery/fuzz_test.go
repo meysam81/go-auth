@@ -60,6 +60,9 @@ func FuzzSpend_StoreAnswersNeverGrant(f *testing.F) {
 	f.Add("sheet", 0, false, uint8(0))
 	f.Add("", 7, false, uint8(0))
 	f.Add("sheet", -1, false, uint8(0))
+	f.Add("sheet", 19, false, uint8(0))
+	f.Add("sheet", 20, false, uint8(0))
+	f.Add("sheet", 21, false, uint8(0))
 	f.Add("sheet", 7, true, uint8(0))
 	f.Add("sheet", 7, false, uint8(1))
 	f.Add("sheet", 7, false, uint8(2))
@@ -77,7 +80,7 @@ func FuzzSpend_StoreAnswersNeverGrant(f *testing.F) {
 		code := wrongCode(t)
 
 		fact, err := m.Spend(t.Context(), st, subject, code, now)
-		if want := sound && remaining >= 0; (err == nil) != want {
+		if want := sound && remaining >= 0 && remaining <= 19; (err == nil) != want {
 			t.Fatalf("Spend = (%+v, %v) for the answer %+v, %v", fact, err, answer, down)
 		}
 		if err != nil {
@@ -88,7 +91,7 @@ func FuzzSpend_StoreAnswersNeverGrant(f *testing.F) {
 		if refused := errors.Is(err, recovery.ErrInvalidCode); refused != errors.Is(down, store.ErrNotFound) {
 			t.Fatalf("Spend: error = %v for %v", err, down)
 		}
-		if err := m.Check(t.Context(), st, subject, code, now); (err == nil) != (sound && remaining > 0) {
+		if err := m.Check(t.Context(), st, subject, code, now); (err == nil) != (sound && remaining > 0 && remaining <= 20) {
 			t.Fatalf("Check: error = %v for the answer %+v, %v", err, answer, down)
 		}
 	})

@@ -181,8 +181,10 @@ func (f *refresh) presentedAgain(ctx context.Context, res RotateResult) (Issued,
 		return Issued{}, errors.Join(f.invalid(ctx, f.family.Family, audit.ReasonUsed), recorded)
 	case RotateRefused:
 		return Issued{}, f.invalid(ctx, f.family.Family, audit.ReasonNotActive)
-	default:
+	case RotateUnknown, RotateRotated, RotateRetry:
 		return Issued{}, f.invalid(ctx, f.family.Family, audit.ReasonUnknown)
+	default:
+		return Issued{}, malformed("rotation", "Outcome") // it says nothing about the token
 	}
 }
 

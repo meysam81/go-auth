@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
@@ -18,16 +20,31 @@ const (
 	maxSubjectSize = 255 // bytes
 )
 
-// checkSubject refuses a subject no store has to hold. The key is opaque, so
-// nothing but its length is judged.
+// checkSubject refuses a subject no store has to hold. The key is opaque: what
+// is judged is whether every database keeps it as it is, and the JSON of a flow
+// too, which writes U+FFFD for a byte that is not UTF-8.
 func checkSubject(id string) error {
 	switch n := len(id); {
 	case n == 0:
 		return errors.New("webauthn: subject ID is required")
 	case n > maxSubjectSize:
 		return fmt.Errorf("webauthn: subject ID of %d bytes, longer than %d", n, maxSubjectSize)
+	case !utf8.ValidString(id):
+		return errors.New("webauthn: subject ID is not valid UTF-8")
+	case strings.IndexByte(id, 0) >= 0:
+		return errors.New("webauthn: subject ID holds a NUL byte")
 	}
 	return nil
+}
+
+// checkExpected refuses an Expect no flow can have been begun for, before the
+// flow is touched. An empty subject is left to the flow: a passkey sign-in has
+// none, and for another ceremony it is one more flow of somebody else.
+func checkExpected(e Expect) error {
+	if e.Subject == "" {
+		return nil
+	}
+	return checkSubject(e.Subject)
 }
 
 // user adapts a subject and its stored credentials to go-webauthn's User.
@@ -100,9 +117,10 @@ type storeFaultError struct{ reason string }
 func (e *storeFaultError) Error() string { return "webauthn: store fault: " + e.reason }
 
 // refuseStoreFault returns err as ErrInvalidCredentials when it is a store
-// fault, and unchanged otherwise.
+// fault, and unchanged otherwise. One inside an error of the store is the
+// store's own words and no fault found here.
 func refuseStoreFault(err error) error {
-	if fault, ok := errors.AsType[*storeFaultError](err); ok {
+	if fault, ok := err.(*storeFaultError); ok { //nolint:errorlint // what credentials returns, and nothing it wraps
 		return fail(ErrInvalidCredentials, audit.ReasonMalformed, "store fault: "+fault.reason, nil)
 	}
 	return err
@@ -116,7 +134,7 @@ func refuseStoreFault(err error) error {
 func (rp *RP) credentials(ctx context.Context, creds CredentialStore, subject string) ([]Credential, error) {
 	list, err := creds.List(ctx, subject, rp.id)
 	if err != nil {
-		return nil, fmt.Errorf("webauthn: list credentials: %w", err)
+		return nil, infra("list credentials", err)
 	}
 	for i := range list {
 		if reason := storeFault(&list[i], subject, rp.id); reason != "" {
@@ -170,7 +188,7 @@ func ensureHandle(ctx context.Context, handles HandleStore, subject string) ([]b
 	}
 	handle, err := handles.Ensure(ctx, subject, fresh)
 	if err != nil {
-		return nil, fmt.Errorf("webauthn: ensure user handle: %w", err)
+		return nil, infra("ensure user handle", err)
 	}
 	if len(handle) == 0 || len(handle) > userHandleSize {
 		return nil, &storeFaultError{fmt.Sprintf("user handle of %d bytes", len(handle))}

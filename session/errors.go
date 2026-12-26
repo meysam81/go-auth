@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/keyring"
+	"github.com/meysam81/go-auth/v2/store"
 )
 
 var (
@@ -53,12 +55,14 @@ func (e *invalid) Is(target error) bool { return target == ErrInvalidSession } /
 // presented. It never leaves the package.
 var errNoMatch = errors.New("session: no match")
 
-// infra builds an infrastructure failure, which matches no sentinel of this
-// package. A cause that carries one is kept as text only: a store or a callback
-// that returns ErrInvalidSession signs nobody out. Any other cause stays
-// reachable.
+// infra builds an infrastructure failure, which matches no sentinel a caller acts
+// on. A cause that carries one is kept as text only: a store or a callback that
+// returns ErrInvalidSession signs nobody out. Any other cause stays reachable.
 func infra(op string, cause error) error {
-	for _, sentinel := range []error{ErrInvalidSession, ErrRefused, ErrRetry, ErrConflict, ErrPurged, audit.ErrNotRecorded} {
+	for _, sentinel := range []error{
+		ErrInvalidSession, ErrRefused, ErrRetry, ErrConflict, ErrPurged,
+		audit.ErrNotRecorded, store.ErrDuplicate, keyring.ErrOpen,
+	} {
 		if errors.Is(cause, sentinel) {
 			return fmt.Errorf("session: %s: %s", op, fmt.Sprint(cause))
 		}

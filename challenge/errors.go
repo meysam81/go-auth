@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/keyring"
+	"github.com/meysam81/go-auth/v2/store"
 )
 
 var (
@@ -56,11 +58,14 @@ func (f *failure) Unwrap() []error {
 	return []error{f.sentinel}
 }
 
-// infra builds an infrastructure failure, which matches no sentinel of this
-// package. A cause that carries one is kept as text only: a store that returns
+// infra builds an infrastructure failure, which matches no sentinel a caller acts
+// on. A cause that carries one is kept as text only: a store that returns
 // ErrInvalidChallenge has refused nobody. Any other cause stays reachable.
 func infra(op string, cause error) error {
-	for _, sentinel := range []error{ErrInvalidChallenge, ErrLocked, ErrProofRequired, audit.ErrNotRecorded} {
+	for _, sentinel := range []error{
+		ErrInvalidChallenge, ErrLocked, ErrProofRequired,
+		audit.ErrNotRecorded, store.ErrDuplicate, keyring.ErrOpen,
+	} {
 		if errors.Is(cause, sentinel) {
 			return fmt.Errorf("challenge: %s: %s", op, fmt.Sprint(cause))
 		}

@@ -78,7 +78,7 @@ func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credenti
 		case errors.Is(err, store.ErrNotFound):
 			return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonUnknown, "credential removed during the ceremony", nil)
 		case err != nil:
-			return Verified{}, false, fmt.Errorf("webauthn: mark clone suspected: %w", err)
+			return Verified{}, false, infra("mark clone suspected", err)
 		}
 		return Verified{}, false, rp.cloneSuspected(ctx, &CloneSuspectedError{
 			Subject: stored.Subject, CredentialID: stored.ID, New: true,
@@ -112,7 +112,7 @@ func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credenti
 	case errors.Is(err, store.ErrNotFound):
 		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonUnknown, "credential removed during the ceremony", nil)
 	case err != nil:
-		return Verified{}, false, fmt.Errorf("webauthn: record assertion: %w", err)
+		return Verified{}, false, infra("record assertion", err)
 	case !applied:
 		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonReplayed, "assertion not recorded: no row matched the stored counter", nil)
 	}

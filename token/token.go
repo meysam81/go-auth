@@ -78,7 +78,7 @@ func (m *Manager) Issue(ctx context.Context, st Store, req IssueRequest, now tim
 		return Issued{}, broken(op, err)
 	}
 	if err := audit.Record(ctx, m.audit, audit.TokenIssued{Purpose: string(m.purpose), Subject: req.Subject}); err != nil {
-		return Issued{}, broken(op, err)
+		return Issued{}, unlogged(op, err)
 	}
 	return Issued{Token: keyring.NewSecret(plain), ExpiresAt: r.ExpiresAt}, nil
 }
@@ -100,7 +100,7 @@ func (m *Manager) Consume(ctx context.Context, st Store, t keyring.Secret, now t
 		return Grant{}, err
 	}
 	if err := audit.Record(ctx, m.audit, audit.TokenConsumed{Purpose: string(m.purpose), Subject: g.Subject}); err != nil {
-		return Grant{}, broken(op, err)
+		return Grant{}, unlogged(op, err)
 	}
 	return g, nil
 }

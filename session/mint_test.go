@@ -541,3 +541,55 @@ func urlSafe(s string) bool {
 		return (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_'
 	})
 }
+
+// Where a revoke of the subject lands decides whether it ends a sign-in under
+// way. Once the family is written it does. Before that it finds none, and alone it
+// stops this sign-in no more than one that starts after it (a residual, CWE-613):
+// what stops both is the credential change or the block it goes with, which the
+// second reading sees.
+func TestMint_RevokeOfTheSubjectMeanwhile(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		at    string
+		also  func(w *world)
+		ended int
+		goes  bool // the sign-in goes on
+	}{
+		"before Create": {at: "Create", goes: true},
+		"after Create":  {at: "Activate", ended: 1},
+		"before Create, with a credential change": {at: "Create", also: func(w *world) {
+			w.creds.change(w.subject, func(s *amr.CredentialState) { s.Epoch++ })
+		}},
+		"before Create, with a block": {at: "Create", also: func(w *world) { w.admit.answer = admitWith(session.Admission{}) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			ran := false
+			w.tape.on(tc.at, 1, func() {
+				ran = true
+				if tc.also != nil {
+					tc.also(w)
+				}
+				if n, err := w.st.mem.RevokeSubject(w.ctx, w.subject, "", exact); n != tc.ended || err != nil {
+					t.Errorf("RevokeSubject = %d, %v, want %d", n, err, tc.ended)
+				}
+			})
+			got, err := w.tryMint(w.signIn(), base)
+			if !ran {
+				t.Fatalf("%s was not called", tc.at)
+			}
+			if !tc.goes {
+				requireOnly(t, name, err, session.ErrRefused)
+				requireZero(t, name, got)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.verify(got.Token, base); err != nil {
+				t.Errorf("the session of a sign-in that a lone revoke did not stop: %v", err)
+			}
+		})
+	}
+}

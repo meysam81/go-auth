@@ -2,10 +2,12 @@ package token
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/meysam81/go-auth/v2/keyring"
+	"github.com/meysam81/go-auth/v2/store"
 )
 
 // ImportRequest describes a secret the application issued itself and still
@@ -70,7 +72,9 @@ func (m *Manager) Import(ctx context.Context, st Importer, req ImportRequest, no
 		IssuedAt:  req.IssuedAt,
 		ExpiresAt: req.ExpiresAt,
 	}
-	if err := st.Import(ctx, r, digests, now); err != nil {
+	if err := st.Import(ctx, r, digests, now); errors.Is(err, store.ErrDuplicate) {
+		return fmt.Errorf("token: %s: %w (store: %s)", op, store.ErrDuplicate, fmt.Sprint(err))
+	} else if err != nil {
 		return broken(op, err)
 	}
 	return nil

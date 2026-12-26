@@ -21,12 +21,14 @@ type operation struct {
 }
 
 // injected are the errors a dependency may answer: every sentinel of the
-// package, which must not turn a fault into an answer.
+// package and the mark of a lost event, which must not turn a fault into an
+// answer.
 var injected = []error{
 	errInjected,
 	fmt.Errorf("wrapped: %w", session.ErrInvalidSession), fmt.Errorf("wrapped: %w", session.ErrRefused),
 	fmt.Errorf("wrapped: %w", session.ErrRetry), fmt.Errorf("wrapped: %w", session.ErrConflict),
 	fmt.Errorf("wrapped: %w", session.ErrPurged), &session.RefusedError{Reason: audit.ReasonNotAdmitted},
+	fmt.Errorf("wrapped: %w", audit.ErrNotRecorded),
 }
 
 // everyCallFails runs op once to learn its calls. Then, for each of them, it

@@ -50,7 +50,7 @@ func (m *Manager) Enrol(ctx context.Context, st Store, subject, account string, 
 		return Enrolment{}, broken(op, "store the pending secret", err)
 	}
 	if err := m.record(ctx, audit.TOTPEnrolled{Subject: subject}); err != nil {
-		return Enrolment{}, broken(op, "log the event", err)
+		return Enrolment{}, unlogged(op, err)
 	}
 	shown := encoding.EncodeToString(secret)
 	return Enrolment{
@@ -103,7 +103,7 @@ func (m *Manager) Confirm(ctx context.Context, st Store, subject, code string, n
 		return Verified{}, m.refuseCounted(ctx, st, a, ErrInvalidCode, audit.ReasonUnknown)
 	}
 	if err := m.record(ctx, audit.TOTPConfirmed{Subject: subject}); err != nil {
-		return Verified{}, broken(op, "log the event", err)
+		return Verified{}, unlogged(op, err)
 	}
 	return a.fact(now), nil
 }

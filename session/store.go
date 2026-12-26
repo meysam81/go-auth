@@ -44,8 +44,10 @@ type Rekey struct {
 // rows only after that, in the same transaction, so a statement after the lock
 // sees what the previous holder committed. The lock order is the subject row,
 // then family rows, in every method, so none can deadlock another. A store on
-// SQLite begins the transaction immediate. A store without transactions does
-// each method as one atomic script under the same conditions.
+// SQLite begins the transaction immediate. A store without transactions does each
+// method as one atomic script under the same conditions; its Purge may take two,
+// when no session of the subject is usable after the first and a repeat completes
+// it.
 type Store interface {
 	// Create inserts r and t as given (the manager passes both pending). It returns
 	// ErrPurged for a purged subject and store.ErrDuplicate for a held family id or digest.
@@ -153,6 +155,8 @@ type Rotator interface {
 	//     generation is the head minus one, Successor present     RotateReplayed
 	//   the same, Successor absent                                RotateRefused
 	//   token rotated                                             RotateReuseDetected
+	//
+	// A number that is no RotateOutcome is a fault of the store and no answer.
 	//
 	// RotateRotated deletes any pending row, inserts Next and sets Successor on
 	// the presented row, which stays current. RotateReuseDetected revokes the

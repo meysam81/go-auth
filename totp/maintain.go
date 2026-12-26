@@ -26,7 +26,7 @@ func (m *Manager) Remove(ctx context.Context, st Store, subject string, now time
 		return broken(op, "delete the records", err)
 	}
 	if err := m.record(ctx, audit.TOTPRemoved{Subject: subject}); err != nil {
-		return broken(op, "log the event", err)
+		return unlogged(op, err)
 	}
 	return nil
 }
@@ -114,7 +114,9 @@ func (m *Manager) Import(ctx context.Context, st Importer, subject string, secre
 		CreatedAt:   now,
 		ConfirmedAt: now,
 	}
-	if err := st.Insert(ctx, r, now); err != nil {
+	if err := st.Insert(ctx, r, now); errors.Is(err, store.ErrDuplicate) {
+		return Record{}, fmt.Errorf("totp: %s: %w (store: %s)", op, store.ErrDuplicate, fmt.Sprint(err))
+	} else if err != nil {
 		return Record{}, broken(op, "store the secret", err)
 	}
 	return r, nil
