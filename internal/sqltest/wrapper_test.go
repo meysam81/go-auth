@@ -170,7 +170,13 @@ type replacement func(ctx context.Context, c *wrappedConn, args []driver.NamedVa
 func newRule(tb testing.TB, pattern string, run replacement) *rule {
 	r := &rule{pattern: regexp.MustCompile(pattern), run: run}
 	tb.Cleanup(func() {
-		if r.used.Load() == 0 {
+		switch {
+		case r.used.Load() != 0, tb.Skipped():
+		case isChild:
+			// The subtest of a variant is meant to fail, so a failure here would pass for
+			// the catch. A panic does not: mutant.Run refuses a child that died of one.
+			panic("no statement ever matched the rule " + pattern)
+		default:
 			tb.Errorf("no statement ever matched the rule %s", pattern)
 		}
 	})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -102,6 +103,58 @@ var checkedTables = []checked{
 			"last_used_at": {nil, 1}, "clone_suspected_at": {nil, 1},
 		},
 	},
+	{
+		table:   "goauth_tokens",
+		columns: strings.Split(linkColumns, ", "),
+		row: map[string]any{
+			"digest": []byte{1}, "purpose": "p", "subject": "s", "binding": nil, "issued_at": 1, "expires_at": 1, "used_at": nil,
+		},
+		refused: map[string][]any{
+			"digest": {nil}, "purpose": {nil}, "subject": {nil}, "issued_at": {nil}, "expires_at": {nil},
+		},
+		allowed: map[string][]any{"binding": {nil, []byte{1}}, "used_at": {nil, 1}},
+	},
+	{
+		table:   "goauth_attempts",
+		columns: []string{"k", "n", "reset_at"},
+		row:     map[string]any{"k": "a", "n": 1, "reset_at": 1},
+		refused: map[string][]any{"k": {nil}, "n": {nil}, "reset_at": {nil}},
+		allowed: map[string][]any{"n": {1, int64(math.MaxInt64)}},
+	},
+	{
+		table:   "goauth_attempt_marks",
+		columns: []string{"k", "marked_at"},
+		row:     map[string]any{"k": "a", "marked_at": 1},
+		refused: map[string][]any{"k": {nil}, "marked_at": {nil}},
+	},
+	{
+		table:   "goauth_totp",
+		columns: strings.Split(totpColumns, ", "),
+		row: map[string]any{
+			"subject": "s", "slot": 1, "id": "a", "secret": oneByte, "state": 1, "last_step": 0, "failures": 0,
+			"created_at": 1, "confirmed_at": nil, "expires_at": nil,
+		},
+		refused: map[string][]any{
+			"subject": {nil}, "slot": {nil, 0, 3}, "id": {nil}, "secret": {nil}, "state": {nil, 0, 4}, "last_step": {nil},
+			"failures": {nil}, "created_at": {nil},
+		},
+		allowed: map[string][]any{
+			"slot": {1, 2}, "state": {1, 2, 3}, "last_step": {int64(math.MaxInt64)}, "confirmed_at": {nil, 1}, "expires_at": {nil, 1},
+		},
+	},
+	{
+		table:   "goauth_recovery_sheets",
+		columns: []string{"subject", "id", "created_at"},
+		row:     map[string]any{"subject": "s", "id": "a", "created_at": 1},
+		refused: map[string][]any{"subject": {nil}, "id": {nil}, "created_at": {nil}},
+	},
+	{
+		table:   "goauth_recovery_codes",
+		columns: []string{"subject", "digest", "used_at"},
+		row:     map[string]any{"subject": "s", "digest": []byte{1}, "used_at": nil},
+		refused: map[string][]any{"subject": {nil}, "digest": {nil}},
+		allowed: map[string][]any{"used_at": {nil, 1}},
+	},
 }
 
 func checkedTable(t *testing.T, name string) checked {
@@ -191,6 +244,13 @@ func TestWrite_OfTwoRowsIsAFault(t *testing.T) {
 			{"CredentialStore.RecordAssertion", onRecord, w.held},
 			{"CredentialStore.Confirm", `SET confirmation = 1`, w.held},
 			{"CredentialStore.Delete", `^DELETE FROM goauth_webauthn_credentials`, w.held},
+			{"TokenStore.Insert", `^INSERT INTO goauth_tokens`, w.fresh},
+			{"TokenStore.Replace", `^INSERT INTO goauth_tokens`, w.fresh},
+			{"TokenStore.Import", `^INSERT INTO goauth_tokens`, w.fresh},
+			{"TOTPStore.Insert", `^INSERT INTO goauth_totp`, w.fresh},
+			{"TOTPStore.AdvanceStep", `^UPDATE goauth_totp SET last_step`, w.held},
+			{"TOTPStore.Reseal", `^UPDATE goauth_totp SET secret`, w.held},
+			{"RecoveryStore.Spend", `^UPDATE goauth_recovery_codes`, w.held},
 		} {
 			p.w.rules = []*rule{newRule(t, tc.statement, two)}
 			result, err := methodNamed(t, tc.method).call(t.Context(), s, tc.arg)

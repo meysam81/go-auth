@@ -17,6 +17,11 @@ type stores struct {
 	flows   *sqlstore.FlowStore
 	creds   *webauthnstore.CredentialStore
 	handles *webauthnstore.HandleStore
+
+	tokens   *sqlstore.TokenStore
+	attempts *sqlstore.Counter
+	totps    *sqlstore.TOTPStore
+	sheets   *sqlstore.RecoveryStore
 }
 
 func newStores(tb testing.TB, h sqlstore.Handle) stores {
@@ -33,7 +38,9 @@ func newStores(tb testing.TB, h sqlstore.Handle) stores {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	return stores{flows: flows, creds: creds, handles: handles}
+	s := stores{flows: flows, creds: creds, handles: handles}
+	addCredentialStores(tb, h, &s)
+	return s
 }
 
 // opener makes the stores of one subtest of a suite. Their 32 callers find their

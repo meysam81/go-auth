@@ -30,10 +30,12 @@ type recorder struct {
 	mu       sync.Mutex
 	failures []string
 	cleanups []func()
+	skipped  bool
 }
 
-func (r *recorder) Name() string { return r.name }
-func (r *recorder) Helper()      {}
+func (r *recorder) Name() string  { return r.name }
+func (r *recorder) Helper()       {}
+func (r *recorder) Skipped() bool { return r.skipped }
 func (r *recorder) Cleanup(f func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -288,6 +290,41 @@ func TestWrapper_RuleThatNeverMatchesFails(t *testing.T) {
 	}
 	if n := p.count(t, "notes WHERE id = 1"); n != 1 {
 		t.Error("the replaced statement ran")
+	}
+	// Without a server the tests of PostgreSQL skip, those with a rule too.
+	got = failuresOf(t, "skipped", func(tb testing.TB) {
+		newRule(tb, `^DELETE FROM notes`, nothing)
+		tb.(*recorder).skipped = true //nolint:errcheck // failuresOf made it
+	})
+	if got != "" {
+		t.Errorf("a rule of a test that was skipped failed with %q", got)
+	}
+}
+
+// ruleHelperEnv asks TestHelperUnmatchedRule to make a rule.
+const ruleHelperEnv = "GOAUTH_TEST_HELPER_RULE"
+
+// TestHelperUnmatchedRule is a broken variant whose broken statement never runs, and
+// whose subtest fails, as that of a variant must.
+func TestHelperUnmatchedRule(t *testing.T) {
+	t.Parallel()
+	if os.Getenv(ruleHelperEnv) != "" {
+		newRule(t, `^DELETE FROM notes`, nil)
+		t.Error("the subtest fails")
+	}
+}
+
+// A variant that broke nothing must not count as caught because its subtest fails.
+func TestWrapper_UnmatchedRuleEndsAVariant(t *testing.T) {
+	t.Parallel()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), bin, "-test.run=^TestHelperUnmatchedRule$") //nolint:gosec // G204: this test binary
+	cmd.Env = append(os.Environ(), ruleHelperEnv+"=1", "GOAUTH_MUTANT=Unmatched")
+	if out, runErr := cmd.CombinedOutput(); runErr == nil || !strings.Contains(string(out), "\npanic: no statement ever matched the rule ^DELETE FROM notes") {
+		t.Errorf("a variant whose rule never matched ended with %v, want a panic, which mutant.Run refuses:\n%s", runErr, out)
 	}
 }
 

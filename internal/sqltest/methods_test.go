@@ -1,6 +1,7 @@
 package sqltest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/meysam81/go-auth/v2/store"
+	"github.com/meysam81/go-auth/v2/totp"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
 
@@ -75,6 +77,7 @@ func seed(t *testing.T, s stores, n byte) world {
 	if _, err := s.flows.Take(ctx, w.taken.flow, "k", t0); err != nil {
 		t.Fatal(err)
 	}
+	seedCredentials(t, s, w)
 	return w
 }
 
@@ -123,6 +126,17 @@ type method struct {
 	unit             bool // several statements
 	writes           bool
 	outcomes         []outcome // the first one succeeds
+
+	lock  string                                  // the first statement of a unit, when it is not lockSubject
+	ready func(t *testing.T, s stores, a arg) arg // stores what a call with a needs to succeed
+}
+
+func (m method) prepared(t *testing.T, s stores, a arg) arg {
+	t.Helper()
+	if m.ready == nil {
+		return a
+	}
+	return m.ready(t, s, a)
 }
 
 func theHeld(w world) arg  { return w.held }
@@ -249,6 +263,308 @@ var methods = []method{
 			{name: "unknown", arg: theFresh, err: store.ErrNotFound, runs: []string{subjectOfHandle}},
 		},
 	},
+	{
+		name: "TokenStore.Insert", subject: true, instant: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return nil, s.tokens.Insert(ctx, a.token(), a.at)
+		},
+		outcomes: []outcome{
+			{name: "stored", arg: theFresh, runs: []string{"Begin", lockSubject, putLinkRow, "Commit"}},
+			{name: "held", arg: strangers, err: store.ErrDuplicate, runs: []string{"Begin", lockSubject, putLinkRow, "Rollback"}},
+			{name: "held after use", arg: theTaken, err: store.ErrDuplicate, runs: []string{"Begin", lockSubject, putLinkRow, "Rollback"}},
+		},
+	},
+	{
+		name: "TokenStore.Replace", subject: true, instant: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return nil, s.tokens.Replace(ctx, a.token(), a.at)
+		},
+		outcomes: []outcome{
+			{
+				name: "stored", arg: func(w world) arg { w.held.id = w.fresh.id; return w.held },
+				runs: []string{"Begin", lockSubject, endUnused, putLinkRow, "Commit"},
+			},
+			{name: "held", arg: theHeld, err: store.ErrDuplicate, runs: []string{"Begin", lockSubject, endUnused, putLinkRow, "Rollback"}},
+		},
+	},
+	{
+		name: "TokenStore.Import", subject: true, instant: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return nil, s.tokens.Import(ctx, a.token(), a.digests(), a.at)
+		},
+		outcomes: []outcome{
+			{name: "stored", arg: theFresh, runs: []string{"Begin", lockSubject, heldLinks, putLinkRow, "Commit"}},
+			{name: "held", arg: strangers, err: store.ErrDuplicate, runs: []string{"Begin", lockSubject, heldLinks, "Rollback"}},
+			{name: "held after use", arg: theTaken, err: store.ErrDuplicate, runs: []string{"Begin", lockSubject, heldLinks, "Rollback"}},
+		},
+	},
+	{
+		name: "TokenStore.Consume", instant: true, unit: true, writes: true, lock: lockOwners,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return s.tokens.Consume(ctx, resetPurpose, a.digests(), a.at)
+		},
+		ready: func(t *testing.T, s stores, a arg) arg {
+			t.Helper()
+			if err := s.tokens.Insert(t.Context(), a.token(), t0); err != nil {
+				t.Fatal(err)
+			}
+			return a
+		},
+		outcomes: []outcome{
+			{name: "consumed", arg: theHeld, runs: []string{"Begin", lockOwners, consumeLinks, "Commit"}},
+			{name: "used", arg: theTaken, err: store.ErrNotFound, runs: []string{"Begin", lockOwners, consumeLinks, "Rollback"}},
+			{name: "expired", arg: later(theHeld), err: store.ErrNotFound, runs: []string{"Begin", lockOwners, consumeLinks, "Rollback"}},
+			{name: "unknown", arg: theFresh, err: store.ErrNotFound, runs: []string{"Begin", lockOwners, consumeLinks, "Rollback"}},
+		},
+	},
+	{
+		name: "TokenStore.Find", instant: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return s.tokens.Find(ctx, resetPurpose, a.digests(), a.at)
+		},
+		outcomes: []outcome{
+			{name: "found", arg: theHeld, runs: []string{findLinks}},
+			{name: "used", arg: theTaken, err: store.ErrNotFound, runs: []string{findLinks}},
+			{name: "unknown", arg: theFresh, err: store.ErrNotFound, runs: []string{findLinks}},
+		},
+	},
+	{
+		name: "TokenStore.Invalidate", subject: true, instant: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return numeral(s.tokens.Invalidate(ctx, resetPurpose, a.subject, a.at))
+		},
+		outcomes: []outcome{
+			{name: "one", arg: theHeld, runs: []string{"Begin", lockSubject, endUnused + ` RETURNING expires_at`, "Commit"}},
+			{name: "none", arg: theFresh, runs: []string{"Begin", lockSubject, endUnused + ` RETURNING expires_at`, "Commit"}},
+		},
+	},
+	{
+		name: "Counter.Hit", instant: true, durable: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return s.attempts.Hit(ctx, a.key(), time.Hour, a.at)
+		},
+		outcomes: []outcome{
+			{name: "counted", arg: theHeld, runs: []string{hitAttempt}},
+			{name: "opened again", arg: theTaken, runs: []string{hitAttempt}},
+			{name: "opened", arg: theFresh, runs: []string{hitAttempt}},
+		},
+	},
+	{
+		name: "Counter.Reset", writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) { return nil, s.attempts.Reset(ctx, a.key()) },
+		outcomes: []outcome{
+			{name: "forgotten", arg: theHeld, runs: []string{resetAttempt}},
+			{name: "unknown", arg: theFresh, zero: true, runs: []string{resetAttempt}},
+		},
+	},
+	{
+		name: "Counter.Peek", instant: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) { return s.attempts.Peek(ctx, a.key(), a.at) },
+		outcomes: []outcome{
+			{name: "open", arg: theHeld, runs: []string{peekAttempt}},
+			{name: "closed", arg: theTaken, zero: true, runs: []string{peekAttempt}},
+			{name: "none", arg: theFresh, zero: true, runs: []string{peekAttempt}},
+		},
+	},
+	{
+		name: "Counter.Sweep", instant: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return numeral(s.attempts.Sweep(ctx, a.at, 10))
+		},
+		outcomes: []outcome{{name: "one", arg: theTaken, runs: []string{sweepAttempts}}},
+	},
+	{
+		name: "Counter.Mark", instant: true, durable: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			err := s.attempts.Mark(ctx, a.key(), a.at)
+			return err == nil, err //nolint:nilnil // what stands beside an error is checked
+		},
+		outcomes: []outcome{
+			{name: "marked", arg: theFresh, runs: []string{putMark}},
+			{name: "marked already", arg: theHeld, runs: []string{putMark}},
+		},
+	},
+	{
+		name: "Counter.Marked",
+		call: func(ctx context.Context, s stores, a arg) (any, error) { return s.attempts.Marked(ctx, a.keys()) },
+		outcomes: []outcome{
+			{name: "marked", arg: theHeld, runs: []string{anyMark}},
+			{name: "not marked", arg: theFresh, zero: true, runs: []string{anyMark}},
+		},
+	},
+	{
+		name: "Counter.Unmark", writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) { return nil, s.attempts.Unmark(ctx, a.keys()) },
+		outcomes: []outcome{
+			{name: "removed", arg: theHeld, runs: []string{removeMarks}},
+			{name: "not marked", arg: theFresh, zero: true, runs: []string{removeMarks}},
+		},
+	},
+	{
+		name: "TOTPStore.PutPending", subject: true, instant: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return nil, s.totps.PutPending(ctx, a.pending(), a.at)
+		},
+		outcomes: []outcome{
+			{name: "stored", arg: theFresh, runs: []string{"Begin", lockSubject, fillSlot, "Commit"}},
+			{name: "replaced", arg: theHeld, runs: []string{"Begin", lockSubject, fillSlot, "Commit"}},
+		},
+	},
+	{
+		name: "TOTPStore.Insert", subject: true, instant: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return nil, s.totps.Insert(ctx, a.current(totp.Enabled), a.at)
+		},
+		ready: func(_ *testing.T, _ stores, a arg) arg { return ownSubject(a) },
+		outcomes: []outcome{
+			{name: "stored", arg: theFresh, runs: []string{"Begin", lockSubject, fillEmptySlot, "Commit"}},
+			{name: "held", arg: theHeld, err: store.ErrDuplicate, runs: []string{"Begin", lockSubject, fillEmptySlot, "Rollback"}},
+			{name: "held and disabled", arg: theTaken, err: store.ErrDuplicate, runs: []string{"Begin", lockSubject, fillEmptySlot, "Rollback"}},
+		},
+	},
+	{
+		name: "TOTPStore.Pending", subject: true, instant: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) { return s.totps.Pending(ctx, a.subject, a.at) },
+		outcomes: []outcome{
+			{name: "found", arg: theHeld, runs: []string{pendingTOTP}},
+			{name: "expired", arg: later(theHeld), err: store.ErrNotFound, runs: []string{pendingTOTP}},
+			{name: "none", arg: theTaken, err: store.ErrNotFound, runs: []string{pendingTOTP}},
+		},
+	},
+	{
+		name: "TOTPStore.Current", subject: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) { return s.totps.Current(ctx, a.subject) },
+		outcomes: []outcome{
+			{name: "enabled", arg: theHeld, runs: []string{currentTOTP}},
+			{name: "disabled", arg: theTaken, runs: []string{currentTOTP}},
+			{name: "none", arg: theFresh, err: store.ErrNotFound, runs: []string{currentTOTP}},
+		},
+	},
+	{
+		// A pending record comes first, since one test runs the first outcome in a transaction.
+		name: "TOTPStore.CountAttempt", subject: true, instant: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			n, ok, err := s.totps.CountAttempt(ctx, a.subject, a.totpID(), 3, a.at)
+			return counted{n, ok}, err //nolint:nilnil // what stands beside an error is checked
+		},
+		outcomes: []outcome{
+			{name: "pending", arg: theHeld, runs: []string{countTOTP + ` RETURNING failures`}},
+			{name: "enabled", arg: ofCurrent(theHeld), runs: []string{countTOTP + ` RETURNING failures`}},
+			{name: "disabled", arg: ofCurrent(theTaken), zero: true, runs: []string{countTOTP + ` RETURNING failures`}},
+			{name: "expired", arg: later(theHeld), zero: true, runs: []string{countTOTP + ` RETURNING failures`}},
+			{name: "unknown", arg: theFresh, zero: true, runs: []string{countTOTP + ` RETURNING failures`}},
+		},
+	},
+	{
+		name: "TOTPStore.AdvanceStep", subject: true, instant: true, durable: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return s.totps.AdvanceStep(ctx, a.subject, "c-"+a.subject, 6, a.at)
+		},
+		outcomes: []outcome{
+			{name: "accepted", arg: theHeld, runs: []string{advanceTOTP}},
+			{name: "accepted and enabled", arg: theTaken, runs: []string{advanceTOTP}},
+			{name: "unknown", arg: theFresh, zero: true, runs: []string{advanceTOTP}},
+		},
+	},
+	{
+		name: "TOTPStore.Enable", subject: true, instant: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return s.totps.Enable(ctx, a.subject, a.totpID(), a.sealed(), 7, a.at)
+		},
+		ready: func(t *testing.T, s stores, a arg) arg {
+			t.Helper()
+			a = ownSubject(a)
+			if err := s.totps.PutPending(t.Context(), a.pending(), t0); err != nil {
+				t.Fatal(err)
+			}
+			return a
+		},
+		outcomes: []outcome{
+			{name: "enabled", arg: theHeld, runs: []string{"Begin", lockSubject, takePending, fillSlot, "Commit"}},
+			{name: "expired", arg: later(theHeld), zero: true, runs: []string{"Begin", lockSubject, takePending, "Rollback"}},
+			{name: "not pending", arg: theTaken, zero: true, runs: []string{"Begin", lockSubject, takePending, "Rollback"}},
+		},
+	},
+	{
+		name: "TOTPStore.Reseal", subject: true, instant: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return s.totps.Reseal(ctx, a.subject, a.totpID(), a.sealed(), []byte{1, 2, 3}, a.at)
+		},
+		outcomes: []outcome{
+			{name: "the pending one", arg: theHeld, runs: []string{resealTOTP}},
+			{name: "the current one", arg: ofCurrent(theTaken), runs: []string{resealTOTP}},
+			{name: "of other bytes", arg: func(w world) arg { w.held.id = w.taken.id; return w.held }, zero: true, runs: []string{resealTOTP}},
+		},
+	},
+	{
+		name: "TOTPStore.Delete", subject: true, instant: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return nil, s.totps.Delete(ctx, a.subject, a.at)
+		},
+		outcomes: []outcome{
+			{name: "both", arg: theHeld, runs: []string{"Begin", lockSubject, deletePending, deleteTOTP, "Commit"}},
+			{name: "none", arg: theFresh, runs: []string{"Begin", lockSubject, deletePending, deleteTOTP, "Commit"}},
+		},
+	},
+	{
+		name: "RecoveryStore.Replace", subject: true, instant: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return nil, s.sheets.Replace(ctx, a.sheet(), a.at)
+		},
+		outcomes: []outcome{
+			{name: "stored", arg: theFresh, runs: []string{"Begin", lockSubject, putSheet, deleteCodes, putCode, putCode, "Commit"}},
+			{name: "replaced", arg: theTaken, runs: []string{"Begin", lockSubject, putSheet, deleteCodes, putCode, putCode, "Commit"}},
+		},
+	},
+	{
+		name: "RecoveryStore.Status", subject: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) { return s.sheets.Status(ctx, a.subject) },
+		outcomes: []outcome{
+			{name: "found", arg: theHeld, runs: []string{sheetStatus}},
+			{name: "none", arg: theFresh, err: store.ErrNotFound, runs: []string{sheetStatus}},
+		},
+	},
+	{
+		name: "RecoveryStore.Find", subject: true, instant: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return s.sheets.Find(ctx, a.subject, a.digests(), a.at)
+		},
+		outcomes: []outcome{
+			{name: "found", arg: theHeld, runs: []string{sheetByCode}},
+			{name: "spent", arg: theTaken, err: store.ErrNotFound, runs: []string{sheetByCode}},
+			{name: "another subject's", arg: strangers, err: store.ErrNotFound, runs: []string{sheetByCode}},
+		},
+	},
+	{
+		name: "RecoveryStore.Spend", subject: true, instant: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return s.sheets.Spend(ctx, a.subject, a.digests(), a.at)
+		},
+		ready: func(t *testing.T, s stores, a arg) arg {
+			t.Helper()
+			a = ownSubject(a)
+			if err := s.sheets.Replace(t.Context(), a.sheet(), t0); err != nil {
+				t.Fatal(err)
+			}
+			return a
+		},
+		outcomes: []outcome{
+			{name: "spent", arg: theHeld, runs: []string{"Begin", lockSubject, lockSheet, useCode, unusedCodes, "Commit"}},
+			{name: "spent before", arg: theTaken, err: store.ErrNotFound, runs: []string{"Begin", lockSubject, lockSheet, useCode, "Rollback"}},
+			{name: "another subject's", arg: strangers, err: store.ErrNotFound, runs: []string{"Begin", lockSubject, lockSheet, useCode, "Rollback"}},
+			{name: "no sheet", arg: theFresh, err: store.ErrNotFound, runs: []string{"Begin", lockSubject, lockSheet, "Rollback"}},
+		},
+	},
+	{
+		name: "RecoveryStore.Delete", subject: true, instant: true, unit: true, writes: true,
+		call: func(ctx context.Context, s stores, a arg) (any, error) {
+			return nil, s.sheets.Delete(ctx, a.subject, a.at)
+		},
+		outcomes: []outcome{
+			{name: "deleted", arg: theHeld, runs: []string{"Begin", lockSubject, lockSheet, deleteCodes, deleteSheet, "Commit"}},
+			{name: "none", arg: theFresh, runs: []string{"Begin", lockSubject, lockSheet, deleteCodes, deleteSheet, "Commit"}},
+		},
+	},
 }
 
 // eachMethod runs a test for every method that takes, on both databases. Each gets a
@@ -293,6 +609,12 @@ var storeTables = []string{
 	"goauth_subjects",
 	"goauth_webauthn_handles",
 	"goauth_webauthn_credentials",
+	"goauth_tokens",
+	"goauth_attempts",
+	"goauth_attempt_marks",
+	"goauth_totp",
+	"goauth_recovery_sheets",
+	"goauth_recovery_codes",
 }
 
 // snapshot is every row of storeTables.
@@ -300,7 +622,7 @@ func (p *pool) snapshot(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder
 	for _, table := range storeTables {
-		rows, err := p.QueryContext(t.Context(), `SELECT * FROM `+table+` ORDER BY 1`) //nolint:gosec // G202: a name from the list above
+		rows, err := p.QueryContext(t.Context(), `SELECT * FROM `+table+` ORDER BY 1, 2`) //nolint:gosec // G202: a name from the list above
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -355,12 +677,12 @@ func TestStatements_AreTheStatedOnes(t *testing.T) {
 			}
 			want := make([]string, len(o.runs))
 			for j := range want {
-				want[j] = p.d.marks(o.runs[j])
+				want[j] = p.d.marks(statedOn(p.d, o.runs[j]))
 			}
 			if !slices.Equal(got, want) {
 				t.Errorf("%s ran\n%s\nwant\n%s", o.name, strings.Join(got, "\n"), strings.Join(want, "\n"))
 			}
-			if m.unit && (len(got) < 2 || got[1] != p.d.marks(lockSubject)) {
+			if m.unit && (len(got) < 2 || got[1] != p.d.marks(cmp.Or(m.lock, lockSubject))) {
 				t.Errorf("%s: the first statement of the unit is not the subject's lock", o.name)
 			}
 			if o.err != nil || o.zero || !m.writes {
@@ -597,7 +919,8 @@ func TestRefusals_EveryMethodIsListed(t *testing.T) {
 						instant = instant || in.Field(f).Type == instantType
 					}
 				}
-				subject = subject || in.Kind() == reflect.String && storeType.Elem().Name() != "FlowStore"
+				// A flow id and the key of a counter are no subjects, and a named string type is none.
+				subject = subject || in == reflect.TypeFor[string]() && !slices.Contains([]string{"FlowStore", "Counter"}, storeType.Elem().Name())
 			}
 			if m.instant != instant || m.subject != subject {
 				t.Errorf("%s is listed with instant %v and subject %v, and takes %v and %v", name, m.instant, m.subject, instant, subject)
