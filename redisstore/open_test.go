@@ -324,14 +324,16 @@ func newSealed(t testing.TB) keyring.Sealed {
 func record(t testing.TB, subject string, now time.Time) (session.Record, session.TokenRow) {
 	t.Helper()
 	id := name(t, "fam-")
-	return session.Record{
+	rec := session.Record{
 		Family: id, Subject: subject, State: session.StatePending, Generation: 1,
 		Methods: []amr.Method{amr.PWD}, Proofs: []amr.Proof{{Kind: amr.PasswordInput, ID: random(t, 8)}},
 		Fingerprint: amr.Fingerprint(name(t, "fp-")), AuthTime: now, CreatedAt: now, ActivateBy: now.Add(5 * time.Second),
 		LastSeenAt: now, ExpiresAt: now.Add(12 * time.Hour), Attrs: newSealed(t), AttrsVersion: 7, AttrsRev: 1,
-	}, session.TokenRow{
+	}
+	row := session.TokenRow{
 		Digest: newDigest(t), Family: id, Generation: 1, State: session.TokenPending, CreatedAt: now,
 	}
+	return rec, row
 }
 
 func (s *stores) pending(t testing.TB, subject string, now time.Time) *family {
