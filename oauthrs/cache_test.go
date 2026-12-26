@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -347,29 +348,43 @@ func TestVerify_CacheSizeDefault(t *testing.T) {
 	}
 }
 
-// CWE-770: the server decides how long ext, scope and aud are, so a token that
-// holds over 8 KiB of them is returned whole and never kept.
+// CWE-770: the server decides how long an answer is, so a token that weighs over
+// 8 KiB is returned whole and never kept. Everything the cache would hold
+// counts, and 16 bytes for each scope and each audience element.
 func TestVerify_LargeEntryNotCached(t *testing.T) {
 	t.Parallel()
 	const limit = 8 << 10
 	ext := func(n int) json.RawMessage { return json.RawMessage(`"` + strings.Repeat("e", n-2) + `"`) }
-	aud := func(n int) json.RawMessage {
-		return json.RawMessage(`["` + strings.Repeat("a", n-5) + `","other"]`)
+	aud := func(elements ...string) json.RawMessage {
+		b, err := json.Marshal(elements)
+		if err != nil {
+			t.Error(err)
+		}
+		return b
 	}
+	// Each fill makes a token of n bytes beside the two of sub and client_id.
 	for name, fill := range map[string]func(a *answerJSON, n int){
-		"ext":   func(a *answerJSON, n int) { a.Ext = ext(n) },
-		"scope": func(a *answerJSON, n int) { a.Scope = strings.Repeat("s", n) },
-		"aud":   func(a *answerJSON, n int) { a.Aud = aud(n) },
-		"all three": func(a *answerJSON, n int) {
-			a.Ext, a.Scope, a.Aud = ext(4000), strings.Repeat("s", 4000), aud(n-8000)
+		"ext":       func(a *answerJSON, n int) { a.Ext = ext(n) },
+		"sub":       func(a *answerJSON, n int) { a.Subject = strings.Repeat("s", n+1) },
+		"client_id": func(a *answerJSON, n int) { a.ClientID = strings.Repeat("c", n+1) },
+		"scope":     func(a *answerJSON, n int) { a.Scope = strings.Repeat("s", n-16) },
+		"many scopes": func(a *answerJSON, n int) { // 17 bytes each, 18 with the space
+			a.Scope = strings.TrimSuffix(strings.Repeat("s ", 400), " ") + strings.Repeat("s", n-400*18+1)
 		},
-		"padded scope": func(a *answerJSON, n int) { a.Scope = "s" + strings.Repeat(" ", n-1) },
-		"null ext":     func(a *answerJSON, n int) { a.Ext, a.Scope = json.RawMessage(`null`), strings.Repeat("s", n) },
+		"aud":                func(a *answerJSON, n int) { a.Aud = aud(strings.Repeat("a", n-37), "other") },
+		"empty aud elements": func(a *answerJSON, n int) { a.Aud = aud(append(make([]string, 400), strings.Repeat("a", n-401*16))...) },
+		"one aud string":     func(a *answerJSON, n int) { a.Aud = json.RawMessage(`"` + strings.Repeat("a", n-16) + `"`) },
+		"all of them": func(a *answerJSON, n int) {
+			a.Subject, a.ClientID = strings.Repeat("s", 1001), strings.Repeat("c", 1001)
+			a.Ext, a.Scope, a.Aud = ext(1000), strings.Repeat("s", 1000-16), aud(strings.Repeat("a", n-4016))
+		},
+		"padded scope": func(a *answerJSON, n int) { a.Scope = "s" + strings.Repeat(" ", n-17) },
+		"null ext":     func(a *answerJSON, n int) { a.Ext, a.Scope = json.RawMessage(`null`), strings.Repeat("s", n-16) },
 	} {
-		for n, want := range map[int]int32{limit: 1, limit + 1: 2} {
+		for n, want := range map[int]int32{limit - 2: 1, limit - 1: 2} {
 			var sent answerJSON
 			body := answer(func(a *answerJSON) {
-				a.Ext, a.Scope, a.Aud = nil, "", nil
+				a.Subject, a.ClientID, a.Ext, a.Scope, a.Aud = "s", "c", nil, "", nil
 				fill(a, n)
 				sent = *a
 			})
@@ -382,15 +397,53 @@ func TestVerify_LargeEntryNotCached(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s at %d: %v", name, n, err)
 				}
-				if string(tok.Ext) != strings.TrimPrefix(string(sent.Ext), "null") || !slices.Equal(tok.Scopes, strings.Fields(sent.Scope)) ||
-					(sent.Aud != nil && len(tok.Audience) != 2) {
+				if tok.Subject != sent.Subject || tok.ClientID != sent.ClientID || string(tok.Ext) != strings.TrimPrefix(string(sent.Ext), "null") ||
+					!slices.Equal(tok.Scopes, strings.Fields(sent.Scope)) || (sent.Aud != nil) != (len(tok.Audience) != 0) {
 					t.Fatalf("%s at %d: the token is not whole", name, n)
 				}
 			}
 			if hits.Load() != want {
-				t.Errorf("%s at %d bytes: %d requests, want %d", name, n, hits.Load(), want)
+				t.Errorf("%s, a token of %d bytes: %d requests, want %d", name, n+2, hits.Load(), want)
 			}
 		}
+	}
+}
+
+// CWE-770: what a cached token really keeps stays near the 8 KiB, whichever
+// member is long: a string header for every element is memory too.
+//
+//nolint:paralleltest // it reads the heap of the process, so nothing may run beside it
+func TestVerify_CachedEntryHeapIsBounded(t *testing.T) {
+	const entries = 25
+	for name, fill := range map[string]func(*answerJSON){
+		"empty audience elements": func(a *answerJSON) { a.Aud = json.RawMessage(`[` + strings.Repeat(`"",`, 19_999) + `""]`) },
+		"one-letter scopes":       func(a *answerJSON) { a.Scope = strings.Repeat("s ", 4000) },
+		"a long sub":              func(a *answerJSON) { a.Subject = strings.Repeat("s", 60_000) },
+		"a long client_id":        func(a *answerJSON) { a.ClientID = strings.Repeat("c", 60_000) },
+		"at the limit":            func(a *answerJSON) { a.Scope = strings.TrimSpace(strings.Repeat("s ", 440)) },
+	} {
+		var hits atomic.Int32
+		body := answer(fill)
+		in := introspector(t, plainEndpoint, func(c *oauthrs.IntrospectorConfig) {
+			c.CacheTTL, c.HTTPClient = time.Minute, scripted(&hits, constant(body))
+		})
+		heap := func() int64 {
+			runtime.GC()
+			runtime.GC()
+			var m runtime.MemStats
+			runtime.ReadMemStats(&m)
+			return int64(m.HeapAlloc)
+		}
+		before := heap()
+		for i := range entries {
+			if _, err := in.Verify(t.Context(), strconv.Itoa(i)); err != nil {
+				t.Fatalf("%s: Verify: %v", name, err)
+			}
+		}
+		if each := (heap() - before) / entries; each > 16<<10 {
+			t.Errorf("%s: %d bytes of heap for each token verified, want about 8 KiB at most", name, each)
+		}
+		runtime.KeepAlive(in)
 	}
 }
 
@@ -444,7 +497,9 @@ func TestVerify_JoinedCallersGetTheirOwnCopies(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		entered, release := make(chan struct{}, 2), make(chan struct{})
 		body := answer(func(a *answerJSON) { a.Aud = json.RawMessage(`["one"]`) })
-		in := introspector(t, plainEndpoint, func(c *oauthrs.IntrospectorConfig) { c.HTTPClient = stalled(entered, release, body) })
+		in := introspector(t, plainEndpoint, func(c *oauthrs.IntrospectorConfig) {
+			c.HTTPClient, c.CacheTTL = stalled(entered, release, body), time.Second
+		})
 		got := make(chan oauthrs.Token, 2)
 		for range 2 {
 			go func() {

@@ -33,13 +33,16 @@ func BearerToken(r *http.Request) (string, error) {
 }
 
 // HasBearer reports whether r presented a bearer token at all: an
-// Authorization header whose scheme is Bearer, well-formed or not. A request
+// Authorization header whose scheme is Bearer, well-formed or not. Blanks
+// before the scheme and a tab after it count as one that is not well-formed:
+// the header is reported as present here and refused by BearerToken. A request
 // without one lacks authentication information (RFC 6750 section 3.1), so
 // its challenge carries no error code ([Resource.WriteAuthRequired]); a
 // bearer token that fails gets invalid_token. A token in the URI query is not
 // presented: BearerToken refuses it whatever the header says.
 func HasBearer(r *http.Request) bool {
 	for _, v := range r.Header.Values("Authorization") {
+		v = strings.TrimLeft(strings.ReplaceAll(v, "\t", " "), " ")
 		if scheme, _, _ := strings.Cut(v, " "); strings.EqualFold(scheme, "Bearer") {
 			return true
 		}

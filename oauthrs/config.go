@@ -184,7 +184,7 @@ type IntrospectorConfig struct {
 	TokenUse        TokenUseRule      // required
 	ClientTokens    ClientTokenRule   // required
 	MaxConcurrent   int               // required, 1 to 1024 requests in flight
-	CacheTTL        time.Duration     // how long a revocation may lag; 0 = no cache; at most 60 s
+	CacheTTL        time.Duration     // a revocation lags by at most this plus the time of one request; 0 = no cache, no joining; at most 60 s
 	RefusalCacheTTL time.Duration     // required: NoRefusalCache, or up to 60 s
 	CacheSize       int               // entries in each cache; 0 = 10,000; at most 1,048,576
 	Leeway          time.Duration     // required: NoLeeway, or up to 60 s; for nbf only, never exp
@@ -209,7 +209,7 @@ func NewIntrospector(cfg IntrospectorConfig) (*Introspector, error) {
 		endpoint: cfg.Endpoint, issuer: cfg.Issuer, client: client, audience: cfg.Audience, auth: cfg.Auth,
 		tokenUse: cfg.TokenUse, clientTokens: cfg.ClientTokens, leeway: max(cfg.Leeway, 0), now: cfg.Now,
 		cacheTTL: cfg.CacheTTL, refusalCacheTTL: cfg.RefusalCacheTTL,
-		flight: flight{max: cfg.MaxConcurrent, calls: make(map[key]*call)},
+		flight: flight{max: cfg.MaxConcurrent, shared: cfg.CacheTTL > 0, calls: make(map[key]*call)},
 	}
 	if in.now == nil {
 		in.now = time.Now

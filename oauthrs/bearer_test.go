@@ -27,6 +27,8 @@ func TestBearerToken(t *testing.T) {
 		{"scheme only", "/mcp", []string{"Bearer"}, ""},
 		{"empty token", "/mcp", []string{"Bearer "}, ""},
 		{"tab separator", "/mcp", []string{"Bearer\ttok"}, ""},
+		{"space before the scheme", "/mcp", []string{" Bearer tok"}, ""},
+		{"tab before the scheme", "/mcp", []string{"\tBearer tok"}, ""},
 		{"token with a space", "/mcp", []string{"Bearer a b"}, ""},
 		{"token with a quote", "/mcp", []string{`Bearer a"b`}, ""},
 		{"padding inside the token", "/mcp", []string{"Bearer a=b"}, ""},
@@ -99,6 +101,14 @@ func TestHasBearer_RFC6750Section3_1(t *testing.T) {
 		{"scheme only", "/mcp", []string{"Bearer"}, true},
 		{"malformed token", "/mcp", []string{"Bearer a b"}, true},
 		{"second header is bearer", "/mcp", []string{"Basic x", "Bearer tok"}, true},
+		{"tab after the scheme", "/mcp", []string{"Bearer\ttok"}, true},
+		{"space before the scheme, as HTTP/2 hands it on", "/mcp", []string{" Bearer tok"}, true},
+		{"tab before the scheme", "/mcp", []string{"\tBearer tok"}, true},
+		{"blanks on both sides of the scheme", "/mcp", []string{" \t bearer\t tok"}, true},
+		{"blanks only", "/mcp", []string{" \t"}, false},
+		{"blanks before another scheme", "/mcp", []string{" Basic Bearer"}, false},
+		{"another scheme that starts so", "/mcp", []string{"Bearerx tok"}, false},
+		{"bearer in the credentials", "/mcp", []string{"Basic\tBearer tok"}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

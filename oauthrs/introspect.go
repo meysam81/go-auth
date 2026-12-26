@@ -72,7 +72,16 @@ func (t Token) HasScopes(required ...string) bool {
 // With a CacheTTL a verified token is answered from memory until the earlier
 // of CacheTTL and its exp, and with a RefusalCacheTTL a refusal is, unless the
 // token is only not valid yet; both count from the moment the request started.
-// A failure is never cached. Concurrent calls for one token share one request.
+// A failure is never cached. Concurrent calls for one token then share one
+// request, so a revoked token may still be accepted for as long as CacheTTL
+// plus the time of one request.
+//
+// With CacheTTL 0 a call never joins another call's request: every token is
+// accepted on an answer the server gave after the call began, and every call
+// takes one of the MaxConcurrent requests.
+//
+// The Token is the caller's own: its slices are shared with no other caller and
+// not with the cache.
 func (in *Introspector) Verify(ctx context.Context, token string) (Token, error) {
 	if in == nil || in.client == nil {
 		return Token{}, errors.New("oauthrs: the Introspector was not built by NewIntrospector")

@@ -159,9 +159,9 @@ func (r *Resource) writeChallenge(w http.ResponseWriter, status int, errorAttr s
 	return nil
 }
 
-// identifier parses an https URL with no user info, query or fragment, in
-// canonical form so the string clients compare is the one configured. With
-// loopback, http is allowed on localhost, 127.0.0.1 and [::1].
+// identifier parses an https URL with no user info, query or fragment, an empty
+// one included, in canonical form so the string clients compare is the one
+// configured. With loopback, http is allowed on localhost, 127.0.0.1 and [::1].
 func identifier(field, raw string, loopback bool) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -169,8 +169,8 @@ func identifier(field, raw string, loopback bool) (*url.URL, error) {
 	}
 	h := u.Hostname()
 	devHTTP := loopback && u.Scheme == "http" && loopbackHost(h)
-	if (u.Scheme != "https" && !devHTTP) || h == "" || u.User != nil || u.RawQuery != "" ||
-		u.Fragment != "" || u.String() != raw || u.Host != strings.ToLower(u.Host) || strings.ContainsAny(raw, `"\`) {
+	if (u.Scheme != "https" && !devHTTP) || h == "" || u.User != nil ||
+		u.String() != raw || u.Host != strings.ToLower(u.Host) || strings.ContainsAny(raw, `?#"\`) {
 		return nil, fmt.Errorf("oauthrs: %s %q must be a canonical https URL with no user info, query or fragment", field, raw)
 	}
 	return u, nil
