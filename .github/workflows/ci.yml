@@ -89,15 +89,17 @@ jobs:
             fi
           done
       # F-23: three packages shipped at 0.0 % coverage. The floors in
-      # .coverage-floor are a ratchet -- a package may climb, never slide back.
-      # The gate reads the file rather than hardcoding, so raising a floor after
-      # new tests land is a data change.
+      # .coverage-floor hold what was reached since. The gate reads the file
+      # rather than hardcoding, so raising a floor after new tests land is a data
+      # change. It is the file of the change under test, so whether a floor may
+      # fall is left to the review; `checks` prints a warning when one does.
       #
-      # It fails closed in three directions, because a gate that can only report
+      # It fails closed in four directions, because a gate that can only report
       # "ok" is not a gate: a package BELOW its floor fails, a package with NO
       # floor recorded fails (an ungated package is indistinguishable from one at
-      # 0 %), and a floor whose package produced no coverage rows at all fails --
-      # that is what a suite silently dropping out of the build looks like.
+      # 0 %), a floor whose package produced no coverage rows at all fails --
+      # that is what a suite silently dropping out of the build looks like -- and
+      # a line that is not one package and one number, once per package, fails.
       # The floor is measured once, on the go.mod leg; the two legs run the same
       # tests, so a second measurement adds nothing but a second upload.
       - name: Enforce per-package coverage floor
@@ -128,7 +130,12 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 2 # the merge commit and its parents: the base's floors are read below
           persist-credentials: false
+      # The first parent of the merge commit is the base, as in api-diff.
+      - name: Warn when a floor falls
+        if: github.event_name == 'pull_request'
+        run: .github/floor-changes.sh HEAD^1
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
@@ -167,6 +174,13 @@ jobs:
         with:
           version: v2.15
           args: --timeout=5m
+      # The step above obeys a nolint comment. The boundaries between the packages are
+      # checked once more so that none lifts one, with the golangci-lint that the
+      # action left on PATH.
+      - name: No nolint comment lifts a package boundary
+        run: |
+          .github/boundaries.sh
+          .github/boundaries-test.sh
 
   build:
     permissions:
@@ -184,6 +198,18 @@ jobs:
           go-version-file: go.mod
       - name: Build library
         run: go build -v ./...
+      # An int holds 32 bits there, so a constant or a conversion that fits it here may
+      # not compile. vet compiles the tests as well; nothing runs.
+      - name: Vet on 32-bit platforms
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          for arch in 386 arm; do
+            echo "::group::$arch"
+            GOARCH=$arch go vet ./...
+            GOARCH=$arch go vet -tags interop ./...
+            echo "::endgroup::"
+          done
 
   # F-23: govulncheck was absent from CI, so a known-vulnerable transitive
   # dependency could ship in a release of a security library.
@@ -228,6 +254,7 @@ jobs:
     outputs:
       fuzz: ${{ steps.fuzz.outputs.packages }}
       mutation: ${{ steps.mutation.outputs.packages }}
+      sql-mutation: ${{ steps.sql-mutation.outputs.packages }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -262,12 +289,27 @@ jobs:
           printf 'packages=%s\n' "$(jq -cn '$ARGS.positional' --args "${packages[@]}")" | tee -a "$GITHUB_OUTPUT"
       - name: Test the mutation gate's own refusals
         run: .github/mutation-floor-test.sh
+      - name: Test the coverage gate's own refusals
+        run: .github/coverage-floor-test.sh
+      - name: Test which changes of a floor are reported
+        run: .github/floor-changes-test.sh
+      - name: Test that the dependency footprint sees both settings of cgo
+        run: .github/dependency-footprint-test.sh
+      - name: Test which issue a failed scheduled run reports to
+        run: .github/scheduled-report-test.sh
       # Also fails when a package has no line in .mutation-floor.
       - name: List the packages with a mutation floor
         id: mutation
         run: |
           set -euo pipefail
           packages=$(.github/mutation-floor.sh list)
+          printf 'packages=%s\n' "$(jq -cnR '[inputs]' <<<"$packages")" | tee -a "$GITHUB_OUTPUT"
+      # Also fails when a package of sqlstore has no line in internal/sqltest/.mutation-floor.
+      - name: List the packages with a mutation floor on SQLite
+        id: sql-mutation
+        run: |
+          set -euo pipefail
+          packages=$(.github/mutation-floor.sh sql-list)
           printf 'packages=%s\n' "$(jq -cnR '[inputs]' <<<"$packages")" | tee -a "$GITHUB_OUTPUT"
 
   # Every parser reachable with attacker-controlled bytes has a fuzz target.
@@ -313,7 +355,8 @@ jobs:
   # were wrong. gremlins changes one condition or operator at a time and reruns
   # the package's tests; the share they catch may not fall below the package's
   # line in .mutation-floor. Every package runs on every pull request, because
-  # its result also depends on the packages it imports.
+  # its result also depends on the packages it imports. A mutant no test reaches
+  # is listed and not counted; sql-mutation has a database for those of sqlstore.
   mutation:
     needs: packages
     permissions:
@@ -347,6 +390,44 @@ jobs:
         env:
           PACKAGE: ${{ matrix.package }}
         run: .github/mutation-floor.sh check "$PACKAGE"
+
+  # The mutation job has no database, so there no mutant of what a statement of
+  # sqlstore answers is tested. This job adds the tests of internal/sqltest, on
+  # SQLite; .github/mutation-floor.sh says why not on PostgreSQL. Its floors are in
+  # internal/sqltest/.mutation-floor.
+  sql-mutation:
+    needs: packages
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.packages.outputs.sql-mutation) }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            internal/sqltest/go.sum
+      # GOTOOLCHAIN for the reason given in the mutation job, which has the same pin.
+      - name: Install gremlins
+        env:
+          # renovate: go=github.com/go-gremlins/gremlins
+          GREMLINS_VERSION: v0.8.0
+          GOTOOLCHAIN: auto
+        run: go install "github.com/go-gremlins/gremlins/cmd/gremlins@${GREMLINS_VERSION}"
+      - name: Hold the package to its mutation floor on SQLite
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: .github/mutation-floor.sh sql-check "$PACKAGE"
 
   # F-23: the runnable examples are `main` packages with no tests, so the root
   # build covers them only if they live in this module.
@@ -738,6 +819,7 @@ jobs:
       - browser
       - hydra-interop
       - sql-store
+      - sql-mutation
     permissions:
       contents: read
     runs-on: ubuntu-latest

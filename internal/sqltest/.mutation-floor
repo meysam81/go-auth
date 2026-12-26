@@ -1,0 +1,21 @@
+# Mutation-efficacy floors of sqlstore, in percent, when the tests of this module run
+# beside its own, on SQLite. The sql-mutation job checks them with
+#
+#   .github/mutation-floor.sh sql-check <package>
+#
+# The floors of the same packages in the file at the root hold for what runs without a
+# database, so they say little about the statements. Measured at the time of writing:
+# sqlstore 98.91, sqlstore/internal/sqlkit 100.00, sqlstore/webauthnstore 100.00.
+#
+# What only PostgreSQL reaches is not measured here. That is 5 mutants of sqlstore: the
+# one that lives (which placeholders the statements of the migration use; SQLite takes
+# both kinds) and four that no test reaches (three in the lock and the search for the
+# tables that begin a migration, one in how a commit names the end of its context).
+#
+# As at the root, a floor is two points below what was measured, and one that falls is
+# left to the review; CI warns of it. Every package of sqlstore must have a line.
+#
+# Format: <package path relative to the root module> <floor percent | none>
+sqlstore 96.9
+sqlstore/internal/sqlkit 98
+sqlstore/webauthnstore 98
