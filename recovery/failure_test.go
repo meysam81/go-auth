@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/recovery"
 	"github.com/meysam81/go-auth/v2/store"
 )
@@ -89,7 +92,7 @@ func TestStoreFailure_GrantsNothing(t *testing.T) {
 // sheet" can drop a factor from the account.
 func TestStoreFailure_IsNeverARefusal(t *testing.T) {
 	t.Parallel()
-	for _, down := range []error{errStore, context.Canceled, context.DeadlineExceeded, store.ErrDuplicate} {
+	for _, down := range []error{errStore, context.Canceled, context.DeadlineExceeded} {
 		for _, c := range ceremonies()[1:3] {
 			s, code := readyScene(t)
 			s.st.fails = down
@@ -121,12 +124,19 @@ func TestStoreFailure_NotFoundOutOfPlace(t *testing.T) {
 		wantZero(t, what, got)
 		s.wantEvents(t, what)
 	})
-	eachStoreCall(t, fmt.Errorf("a store built on another one: %w", recovery.ErrInvalidCode), func(_, what string, s *scene, got any, err error) {
-		t.Helper()
-		wantPlain(t, what, err)
-		wantZero(t, what, got)
-		s.wantEvents(t, what)
-	})
+	for _, sentinel := range []error{recovery.ErrInvalidCode, store.ErrDuplicate, keyring.ErrOpen} {
+		for _, fault := range []error{sentinel, fmt.Errorf("a store built on another one: %w", sentinel)} {
+			eachStoreCall(t, fault, func(_, what string, s *scene, got any, err error) {
+				t.Helper()
+				wantPlain(t, what, err)
+				if errors.Is(err, sentinel) || !strings.Contains(err.Error(), fault.Error()) {
+					t.Errorf("%s: error = %v, want one that says %q and does not match it", what, err, fault)
+				}
+				wantZero(t, what, got)
+				s.wantEvents(t, what)
+			})
+		}
+	}
 }
 
 // The attack: commit on audit.ErrNotRecorded, because a removal that matches it
@@ -183,6 +193,38 @@ func TestStoreFault_MalformedStatus(t *testing.T) {
 		s.st.status = func(recovery.Status) recovery.Status { return good }
 		if _, err := c.run(t.Context(), s, code); err != nil {
 			t.Errorf("%s with one code left: %v", c.name, err)
+		}
+	}
+}
+
+// The attack: a broken store answers a count that no sheet can have, and it
+// becomes a fact and an entry of the audit log (CWE-754). A sheet holds 20 codes
+// at most, whatever this Manager generates, so 19 remain at most after a spend.
+func TestStoreFault_ImpossibleCount_CWE754(t *testing.T) {
+	t.Parallel()
+	for name, most := range map[string]int{"Check": 20, "Spend": 19} {
+		i := slices.IndexFunc(ceremonies(), func(c ceremony) bool { return c.name == name })
+		c := ceremonies()[i]
+		for _, remaining := range []int{math.MinInt, -1, most, most + 1, most + 2, 1 << 30, math.MaxInt} {
+			s, code := readyScene(t)
+			s.st.status = func(st recovery.Status) recovery.Status { st.Remaining = remaining; return st }
+			got, err := c.run(t.Context(), s, code)
+			what := fmt.Sprintf("%s of a sheet with %d codes left", name, remaining)
+			if remaining != most {
+				wantPlain(t, what, err)
+				wantZero(t, what, got)
+				s.wantEvents(t, what)
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s: %v", what, err)
+			}
+			if fact, ok := got.(recovery.Verified); ok {
+				if fact.Remaining != most {
+					t.Errorf("%s: the fact says %d", what, fact.Remaining)
+				}
+				s.wantEvents(t, what, audit.RecoveryUsed{Subject: subject, Remaining: most})
+			}
 		}
 	}
 }

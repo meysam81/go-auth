@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -49,6 +50,19 @@ func wantAlreadyMoved(tb testing.TB, what string, err error) {
 	tb.Helper()
 	if !errors.Is(err, store.ErrDuplicate) || errors.Is(err, token.ErrInvalidToken) || errors.Is(err, store.ErrNotFound) {
 		tb.Fatalf("%s: error = %v, want store.ErrDuplicate", what, err)
+	}
+}
+
+// The answer that a secret was moved before is one answer, whatever else the error
+// of the store carries (CWE-755).
+func TestImport_AlreadyMovedMatchesNothingElse(t *testing.T) {
+	t.Parallel()
+	m, st := newManager(t, config(t)), newSpy()
+	st.answers = map[string]answer{"Import": {err: fmt.Errorf("unique index: %w", errors.Join(store.ErrDuplicate, token.ErrInvalidToken, audit.ErrNotRecorded))}}
+	err := methods(keyring.NewSecret("rst_" + printable(t, 43)))["Import"](t, m, st, now)
+	wantAlreadyMoved(t, "Import", err)
+	if errors.Is(err, audit.ErrNotRecorded) || !strings.Contains(err.Error(), "unique index") {
+		t.Errorf("error = %v, want one that says what the store said and matches store.ErrDuplicate alone", err)
 	}
 }
 

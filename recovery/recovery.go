@@ -24,8 +24,8 @@ type Sheet struct {
 type Status struct {
 	// SheetID is the Sheet.ID, never empty in an answer without an error.
 	SheetID string
-	// Remaining is how many codes are unused. A sheet with none left is still
-	// the subject's sheet.
+	// Remaining is how many codes are unused, 20 at most. A sheet with none left
+	// is still the subject's sheet.
 	Remaining int
 	// CreatedAt is the Sheet.CreatedAt.
 	CreatedAt time.Time

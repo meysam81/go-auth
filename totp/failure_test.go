@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/totp"
@@ -149,14 +150,39 @@ func TestStoreFailure_NotFoundOutOfPlace(t *testing.T) {
 		wantZero(t, what, got)
 		s.wantEvents(t, what)
 	})
-	for _, sentinel := range []error{totp.ErrInvalidCode, totp.ErrLocked} {
-		eachStoreCall(t, fmt.Errorf("a store built on another store: %w", sentinel), func(_, what string, s *scene, got any, err error) {
-			t.Helper()
-			wantPlain(t, what, err)
-			wantZero(t, what, got)
-			s.wantEvents(t, what)
-		})
+	for _, sentinel := range []error{totp.ErrInvalidCode, totp.ErrLocked, store.ErrDuplicate, keyring.ErrOpen} {
+		for _, fault := range []error{sentinel, fmt.Errorf("a store built on another store: %w", sentinel)} {
+			eachStoreCall(t, fault, func(method, what string, s *scene, got any, err error) {
+				t.Helper()
+				if method == "Insert" && errors.Is(sentinel, store.ErrDuplicate) {
+					return // there it means that the subject has a current record
+				}
+				wantPlain(t, what, err)
+				if errors.Is(err, sentinel) || !strings.Contains(err.Error(), fault.Error()) {
+					t.Errorf("%s: error = %v, want one that says %q and does not match it", what, err, fault)
+				}
+				wantZero(t, what, got)
+				s.wantEvents(t, what)
+			})
+		}
 	}
+}
+
+// The attack: commit on audit.ErrNotRecorded, because a removal that matches it
+// stands, while the store removed nothing and the secret still signs in
+// (CWE-755). A store that keeps a journal of its own may answer with that very
+// error, from any of its methods.
+func TestStoreFailure_IsNeverAnUnrecordedEvent(t *testing.T) {
+	t.Parallel()
+	eachStoreCall(t, fmt.Errorf("the journal: %w", audit.ErrNotRecorded), func(_, what string, s *scene, got any, err error) {
+		t.Helper()
+		wantPlain(t, what, err)
+		if !strings.Contains(err.Error(), "the journal") {
+			t.Errorf("%s: error = %v, want one that says what the store said", what, err)
+		}
+		wantZero(t, what, got)
+		s.wantEvents(t, what)
+	})
 }
 
 // Each rule for a stored record, broken alone. A store that answers with such a

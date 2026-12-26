@@ -35,7 +35,7 @@ func (m *Manager) Verify(ctx context.Context, st Store, subject, code string, no
 		return Verified{}, m.refuseCounted(ctx, st, a, ErrInvalidCode, audit.ReasonReplayed)
 	}
 	if err := m.record(ctx, audit.TOTPVerified{Subject: subject}); err != nil {
-		return Verified{}, broken(op, "log the event", err)
+		return Verified{}, unlogged(op, err)
 	}
 	return a.fact(now), nil
 }

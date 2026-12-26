@@ -143,6 +143,12 @@ var damages = []damage{
 	{"no methods", false, func(r *session.Record, _ *session.TokenRow) { r.Methods = nil }},
 	{"no proofs", false, func(r *session.Record, _ *session.TokenRow) { r.Proofs = nil }},
 	{"a proof without a kind", false, func(r *session.Record, _ *session.TokenRow) { r.Proofs = []amr.Proof{{ID: []byte("a")}} }},
+	{"a proof of the kind 7", false, func(r *session.Record, _ *session.TokenRow) {
+		r.Proofs = []amr.Proof{{Kind: amr.OtherInput + 1, ID: []byte("a")}}
+	}},
+	{"a second proof of the kind 255", false, func(r *session.Record, _ *session.TokenRow) {
+		r.Proofs = append(r.Proofs, amr.Proof{Kind: 255, ID: []byte("a")})
+	}},
 	{"a proof without an id", false, func(r *session.Record, _ *session.TokenRow) { r.Proofs = []amr.Proof{{Kind: amr.PasswordInput}} }},
 	{"a second proof without an id", false, func(r *session.Record, _ *session.TokenRow) {
 		r.Proofs = append(r.Proofs, amr.Proof{Kind: amr.PasswordInput})

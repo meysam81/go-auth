@@ -283,6 +283,8 @@ func (g *PasswordGuard) identify(ctx context.Context, c Counter, m Marks, keys [
 	if err := m.Mark(ctx, keys[0], now); err != nil {
 		return Gate{}, g.ident.fault("mark", err)
 	}
+	// Mark does not say whether the mark was new, so calls that all read none each
+	// record one.
 	if !marked {
 		if err := audit.Record(ctx, g.log, audit.StepUpMarked{}); err != nil {
 			return Gate{}, err

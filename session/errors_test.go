@@ -49,6 +49,7 @@ func TestInfra_CauseNeverMatchesASentinel(t *testing.T) {
 	}
 	for _, cause := range []error{
 		session.ErrInvalidSession, session.ErrRefused, session.ErrRetry, session.ErrConflict, session.ErrPurged, audit.ErrNotRecorded,
+		store.ErrDuplicate, keyring.ErrOpen,
 		&session.RefusedError{Reason: audit.ReasonNotAdmitted},
 	} {
 		err := fail(fmt.Errorf("reader: %w", cause))
@@ -63,5 +64,60 @@ func TestInfra_CauseNeverMatchesASentinel(t *testing.T) {
 	}
 	if n := len(w.log.take()); n != 0 {
 		t.Errorf("%d events recorded for failures of the reader", n)
+	}
+}
+
+// The same for each method of a store, from every method of the Manager that is
+// no ceremony; those are failed call by call in the tests of a fault.
+func TestStoreError_CarryingASentinelIsNoVerdict_CWE755(t *testing.T) {
+	t.Parallel()
+	for method, run := range map[string]func(w *world, i session.Issued) error{
+		"List": func(w *world, _ session.Issued) error {
+			got, err := w.m.List(w.ctx, w.st, w.subject, base)
+			if err != nil && got != nil {
+				w.Errorf("%d sessions beside the error", len(got))
+			}
+			return err
+		},
+		"EraseSuccessors": func(w *world, _ session.Issued) error { _, err := w.m.Sweep(w.ctx, w.st, base); return err },
+		"SetAttrs": func(w *world, i session.Issued) error {
+			return w.m.SetAttrs(w.ctx, w.st, i.Session, session.Attrs{Data: []byte("x"), Rev: i.Session.Attrs.Rev}, base)
+		},
+		"Touch":  func(w *world, i session.Issued) error { _, err := w.verify(i.Token, exact.Add(visit)); return err },
+		"Lookup": func(w *world, i session.Issued) error { return w.end(i.Token, base) },
+		"Get":    func(w *world, i session.Issued) error { _, err := w.verifyFamily(i.Session.Family, base); return err },
+		"Revoke": func(w *world, i session.Issued) error {
+			return w.m.Revoke(w.ctx, w.st, w.subject, i.Session.Family, base)
+		},
+		"RevokeSubject": func(w *world, _ session.Issued) error {
+			_, err := w.m.RevokeSubject(w.ctx, w.st, w.subject, "", base)
+			return err
+		},
+		"Purge": func(w *world, _ session.Issued) error { return w.m.Purge(w.ctx, w.st, w.subject, base) },
+	} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			for _, cause := range []error{
+				session.ErrInvalidSession, session.ErrRefused, session.ErrRetry, session.ErrConflict, session.ErrPurged, audit.ErrNotRecorded,
+				store.ErrDuplicate, keyring.ErrOpen,
+				&session.RefusedError{Reason: audit.ReasonNotAdmitted},
+			} {
+				for _, carried := range []error{cause, fmt.Errorf("store: %w", cause)} {
+					w := newWorld(t)
+					i := w.mint()
+					w.forget()
+					w.tape.err = carried
+					f := w.tape.fail(method, 1, before)
+					err := run(w, i)
+					if !f.fired {
+						t.Fatalf("%s was not called", method)
+					}
+					requireInfra(t, carried.Error(), err)
+					if n := len(w.log.take()); n != 0 {
+						t.Errorf("%q: %d events", carried, n)
+					}
+				}
+			}
+		})
 	}
 }

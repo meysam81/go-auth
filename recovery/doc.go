@@ -31,9 +31,12 @@
 // [ErrInvalidCode] answers a wrong, spent and malformed code, one of another
 // subject or of a sheet that was replaced, and a subject without a sheet, all
 // alike. A store that fails is never one of these: its error comes back wrapped
-// and does not match ErrInvalidCode, and a stored sheet without an id or a time,
-// or with an impossible count, is a fault of the same kind. A Spend that ends in
-// such a fault has spent the code.
+// and matches neither ErrInvalidCode nor audit.ErrNotRecorded, store.ErrDuplicate
+// or keyring.ErrOpen, whatever it carries. A stored sheet without an id or a time,
+// or with an impossible count, is a fault of the same kind. A sheet has 20 codes
+// at most, so more than 20 left, or more than 19 after a spend, is impossible. A
+// Spend that ends in such a fault has spent the code; it returns no fact and logs
+// no event.
 //
 // # The sheet, not the codes left
 //

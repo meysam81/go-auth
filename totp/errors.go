@@ -3,6 +3,10 @@ package totp
 import (
 	"errors"
 	"fmt"
+
+	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/keyring"
+	"github.com/meysam81/go-auth/v2/store"
 )
 
 var (
@@ -33,11 +37,20 @@ func (f *failure) Is(target error) bool { return target == f.sentinel }
 func (f *failure) Unwrap() error { return f.unrecorded }
 
 // broken reports a dependency that failed inside op. It is no answer about a
-// code, so an error that carries a sentinel of this package is kept as text
-// only.
+// code, and what it was asked to do may not have happened, so an error that
+// carries a sentinel a caller acts on is kept as text only: a removal that
+// failed must not read as one that stands.
 func broken(op, what string, err error) error {
-	if errors.Is(err, ErrInvalidCode) || errors.Is(err, ErrLocked) {
-		return fmt.Errorf("totp: %s: %s: %s", op, what, fmt.Sprint(err))
+	for _, sentinel := range []error{ErrInvalidCode, ErrLocked, audit.ErrNotRecorded, store.ErrDuplicate, keyring.ErrOpen} {
+		if errors.Is(err, sentinel) {
+			return fmt.Errorf("totp: %s: %s: %s", op, what, fmt.Sprint(err))
+		}
 	}
 	return fmt.Errorf("totp: %s: %s: %w", op, what, err)
+}
+
+// unlogged reports that op did its work and its event was lost. It matches
+// audit.ErrNotRecorded.
+func unlogged(op string, err error) error {
+	return fmt.Errorf("totp: %s: log the event: %w", op, err)
 }
