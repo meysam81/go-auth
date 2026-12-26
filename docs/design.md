@@ -923,7 +923,9 @@ states only.
    four; a state other than `Active` or `VerifyOnly`; not exactly one `Active` key; an id
    outside its grammar or used twice; a secret under 32 bytes, used by two keys, or with
    fewer than 8 distinct byte values. The error names the key id and the rule, never the
-   secret. Two ids with one secret would rotate nothing. The distinct-values rule is a
+   secret. Of an id of 32 bytes or more, the length a secret has at least, it states the
+   length only: that may be a secret in the wrong field, and an error goes to a log. Two ids
+   with one secret would rotate nothing. The distinct-values rule is a
    tripwire for a placeholder, not a measure of entropy: a secret comes from a
    cryptographic random source, because HKDF is not a password KDF and a typed phrase makes
    every digest and sealed value guessable from a leaked database.
@@ -1413,7 +1415,10 @@ both instants: issued before expiry, expiry after now and at most 30 days after 
    transaction rolls back with it: nothing was granted and nothing changed. A refusal stays
    a refusal, matching `ErrInvalidToken` and also `audit.ErrNotRecorded`, so a broken sink
    changes no answer. A transaction can still roll back after `token_consumed`: the event
-   says the token was accepted, not that the action committed.
+   says the token was accepted, not that the action committed. An error of the store that
+   carries `ErrInvalidToken`, `audit.ErrNotRecorded`, `keyring.ErrOpen` or, except from
+   `Import`, `store.ErrDuplicate` is kept as text only, so a revocation that failed never
+   reads as one that stands.
 8. **`Import`** applies the presented-string rule, digests under every ring key and hands all
    the digests to the store, which refuses if any is held, spent or not. A digest names its
    key, so a second run after a rotation would otherwise revive a spent secret. It logs
@@ -1618,7 +1623,9 @@ A nil or zero `Limiter` or guard, a zero or foreign key, an empty identifier, an
 invalid client resets no pair. The guard takes the address and buckets it itself, so a caller cannot
 leave out the /48 and give an attacker a budget per /64. A `Hit` answered with fewer than one hit or
 a close at or before `now`, a `Peek` with a non-zero count breaking either, and any store error are
-infrastructure failures: password sign-in is then unavailable, never unthrottled. The upper bounds
+infrastructure failures: password sign-in is then unavailable, never unthrottled. A store error that
+carries `ErrExceeded`, `audit.ErrNotRecorded` or `keyring.ErrOpen` is kept as text only, so a `Lift` that
+failed never reads as one that stands. The upper bounds
 keep a typing error from turning a budget off. `ChargeSources` refuses `DecisionUnset`, `Blocked`,
 a match at `Proceed`, `Friction` or `Closed`; it records `PasswordRefused` and never returns
 `ErrExceeded`. `Succeeded` records `PasswordSucceeded` and resets the pair and identifier counts, not
@@ -1638,8 +1645,9 @@ the gate is zero.
 5. `Hit` the identifier; `n` is the count.
 6. `Closed` if `Stop` is set and `n > Stop`; else `Ceiling` if marked or `n > Ceiling`; else
    `Friction` if `n > Friction`; else `Proceed`.
-7. If marked or `n > Ceiling`, `Mark` under the active key (recording `StepUpMarked` when new). A
-   failure is an error: no decision without the mark.
+7. If marked or `n > Ceiling`, `Mark` under the active key, recording `StepUpMarked` when step 4 found no
+   mark. `Mark` does not say whether the mark was new, so calls that run at the same time each record one.
+   A failure is an error: no decision without the mark.
 
 Sources are peeked so a successful sign-in does not charge a shared network; pair and identifier are
 hit so parallel requests cannot pass them. The store holds the same rows for an identifier that names
@@ -1866,6 +1874,9 @@ ones `Verify` reads. A panic while decoding `T` is a refusal.
    `nbf <= now + Leeway`.
 6. Decode into `Claims[T]`; `T`'s own fields follow `encoding/json`, which
    ignores case, and only this package's issuer signs them.
+
+No header parameter name and no claim name appears twice. What is inside a claim's
+value, a name given twice in an object included, belongs to `T`.
 
 `Leeway` covers clock difference between hosts: set it at least that large; it
 extends every token's life by the same amount. A session token's claims do not
@@ -2336,7 +2347,8 @@ the family rests on, so the answer can differ by provider, and `Session` and `In
 5. Read and `Admit` again, whole check against `Since`, the waiver judged from this second answer; on
    failure revoke the new family. A change committed before this read is seen by it.
 6. `Activate`; false revokes the new family. A subject-wide revoke after step 4
-   sweeps the pending family, so this fails.
+   sweeps the pending family, so this fails. One before step 4 finds no family: only
+   the credential change or the block it goes with, read in step 5, stops this mint.
 7. Record `session_minted`; if it cannot be, revoke the new family and leave the
    replaced one live.
 8. Revoke the replaced family, subject-scoped; on failure revoke the new one.
@@ -2422,7 +2434,8 @@ The window must exceed the client's timeout plus one retry; a client retries
 after a short, growing pause with the credential it holds then. A thief holding only a rotated token gets the successor inside the window and is detected when one side
 rotates and the other presents the older token. A replay runs the same checks as a refresh: a credential
 failure refuses and writes nothing, an admission or floor failure revokes the family, and only a replay
-that passes writes nothing and returns the successor.
+that passes writes nothing and returns the successor. An outcome that has no name is a store fault: it
+says nothing about the token, so it neither refuses nor ends anything.
 
 #### Re-authentication and restamp
 
@@ -2525,6 +2538,9 @@ the lock order is subject, then family.
 - `Purge`: one unit, families locked before tokens are deleted, so a rotation
   cannot leave a row behind.
 
+A store without transactions does each method as one atomic script under the same conditions; its Purge
+may take two, when no session of the subject is usable after the first and a repeat completes it.
+
 The Redis layout is `redisstore`'s. Whatever the layout, what a revoke must
 write does not grow with rotations, so a rotating holder cannot starve it.
 
@@ -2585,7 +2601,9 @@ restamp), `session_revoked`, `subject_sessions_revoked`,
 credential material. A replay rate per family and every reuse detection are
 worth an alert. A refusal that cannot be recorded keeps its sentinel and
 also matches `audit.ErrNotRecorded`; a grant that cannot be recorded is not
-handed out and a removal stands, both returning only `ErrNotRecorded`.
+handed out and a removal stands, both returning only `ErrNotRecorded`. An error of a store or a callback
+that carries a sentinel of this package, `audit.ErrNotRecorded`, `store.ErrDuplicate` or
+`keyring.ErrOpen` is kept as text only, so an outage matches none of them.
 
 Dependencies: standard library, `keyring`, `audit`, `store`, `amr`.
 
@@ -2604,8 +2622,8 @@ Dependencies: standard library, `keyring`, `audit`, `store`, `amr`.
 - An application that does not raise the epoch can revive a refused session if
   a revoke is lost. `Restamp` cannot tell which session added a credential, nor
   `Reauthenticate` when a proof was made.
-- A subject-wide revoke does not stop a sign-in that starts after it; blocking
-  is `Admit`'s answer. Redis replication can lose a revoke on failover, which the
+- A subject-wide revoke does not stop a sign-in whose family is written after it,
+  one that was already under way included; blocking is `Admit`'s answer. Redis replication can lose a revoke on failover, which the
   fingerprint does not cover for a logout.
 
 #### How it is proven
@@ -3074,8 +3092,15 @@ nothing; an incomplete credential state.
 stage the `Expect` does not accept, and an exhausted challenge, all with `ErrInvalidChallenge`. A full
 counter is `*LockedError`. A lost compare-and-set is `ErrInvalidChallenge`; a method already recorded
 (other than `mfa`) is `ErrProofRequired`, since a second code from one sheet is not a second proof. A store
-failure matches no sentinel; a logger failure matches `audit.ErrNotRecorded`, beside the refusal's own
-sentinel when the call would have refused.
+failure matches no sentinel, and one that carries a sentinel of this package, `audit.ErrNotRecorded`,
+`store.ErrDuplicate` or `keyring.ErrOpen` is kept as text only; a logger failure matches
+`audit.ErrNotRecorded`, beside the refusal's own sentinel when the call would have refused.
+
+A store that answers against its contract is a failure of the same kind and grants nothing. After a spend
+the record must be the one found, in everything that decides what an attempt is good for; it must count
+this attempt, above the count that was found; and it must be within the limit of the budget the call
+spends. Otherwise an answer that shows nothing counted would leave a one-time code open to guessing. A
+record with a proof of a kind this release does not know is such an answer wherever it is read.
 
 #### Atomic store methods
 
@@ -3396,6 +3421,10 @@ fails the call: `Enrol` returns no secret and `Verify` no fact. `Confirm` return
 enrolment stands (undoing it would leave no factor or restore a replaced secret) unless the caller's
 transaction rolls back. A removal stands; in a caller's transaction the caller commits it.
 
+A store that fails is never an answer about a code: its error comes back wrapped. One that carries
+`ErrInvalidCode`, `ErrLocked`, `audit.ErrNotRecorded`, `keyring.ErrOpen` or, except from `Import`,
+`store.ErrDuplicate` is kept as text only, so a removal that failed never reads as one that stands.
+
 Dependencies: the standard library; `keyring`, `audit`, `store`, `amr`.
 
 Out: QR rendering; SHA-256, eight digits or other periods (uneven authenticator support); recovery.
@@ -3527,8 +3556,11 @@ Events: `recovery_generated`, `recovery_used`, `recovery_refused` (`malformed`, 
 transaction rolls it back.
 
 A store that fails is never an answer about a code: its error comes back wrapped. One that happens to match
-`ErrInvalidCode` or `audit.ErrNotRecorded` is kept as text only and matches neither, nor anything else it
-wraps, so a store cannot forge a verification answer or pass its failure off as a lost event.
+`ErrInvalidCode`, `audit.ErrNotRecorded`, `store.ErrDuplicate` or `keyring.ErrOpen` is kept as text only and
+matches none of them, nor anything else it wraps, so a store cannot forge a verification answer or pass its failure off as a lost event.
+
+A sheet has 20 codes at most, so an answer with fewer than none left, more than 20, or more than 19 after
+a spend is a store fault. It becomes no fact and no event.
 
 Dependencies: the standard library; `keyring`, `audit`, `store`, `amr`.
 
@@ -3664,7 +3696,7 @@ type Verified struct {
 }
 
 type Subject struct {
-	ID          string // the application's opaque key; 1 to 255 bytes
+	ID          string // the application's opaque key; 1 to 255 bytes of UTF-8 without NUL
 	Name        string // required: shown by credential managers
 	DisplayName string
 }
@@ -3832,6 +3864,21 @@ addition:
     white space or line break, no non-zero trailing bits. Measured: Chrome 158.0.8127.88 sends every
     member that way through `PublicKeyCredential.toJSON()`. Client code that encodes by itself sends
     unpadded base64url.
+18. **An Ed25519 key of small order is refused**, zeroed bytes among them, at registration and, for a
+    credential that is already stored, before its signature is checked. Under such a key a signature made
+    of public values verifies, so whoever knows the credential id could answer for its owner. The
+    application sees `ErrInvalidCredentials` and a `webauthn_refused` event with the reason `input`; nothing
+    is recorded, and the subject's other credentials still sign in. The credential stays held, so the floor
+    does not fall: the application removes it, and the owner registers a new one.
+19. **A subject is what every store can hold**: 1 to 255 bytes of UTF-8 without a NUL byte. A `Begin`, and
+    a `Finish` whose `Expect` names a subject, refuse another with a plain error before any store is called.
+    The JSON of a flow writes U+FFFD for a byte that is not UTF-8, so two subjects could become one there.
+    An `Expect` without a subject is judged against the flow. A handle store that answers with a subject no
+    store can hold is a store fault, which a `Finish` refuses with `ErrInvalidCredentials`.
+20. **A store that fails gives no verdict.** Its error comes back wrapped and matches no sentinel of the
+    package. One that carries a sentinel, `audit.ErrNotRecorded` or, except from `Insert`,
+    `store.ErrDuplicate` is kept as text only: read as
+    `ErrUnknownCredential`, an outage would have a browser delete a live passkey.
 
 #### Store methods
 
@@ -3899,7 +3946,8 @@ come with the complete example (`examples/complete`), which is not yet built
 
 The package's own attack tests cover every attestation shape, the counter and user-verification rules (conditional create
 included), an imported credential's clone that claims backup eligibility, a request canceled before and during
-the mark, weak and oversized keys, every spelling of an origin and of a base64url member that is not the
+the mark, weak, oversized and small-order keys, subjects that not every store holds, store errors that
+carry a sentinel, every spelling of an origin and of a base64url member that is not the
 canonical one, the negative table of WebAuthn Level 3 sections 7.1 and 7.2 for all three
 ceremonies, the W3C section 16 vectors, the flow rules, the proof id and each audit row with a failing
 logger. Fuzz targets cover the three `Finish` paths, the key-material guard, the strict base64url check and the

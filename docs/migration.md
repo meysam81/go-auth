@@ -6,6 +6,24 @@ What an application that uses this library changes when it moves to a newer vers
 
 Newest first.
 
+### Stricter about what a store, a key or a caller hands over
+
+No call changes its signature, and a store that keeps its contract needs no change.
+
+- `webauthn`: a subject is valid UTF-8 without a NUL byte, in both `Begin`s and in the `Expect` of a
+  `Finish`; another is a plain error.
+- `webauthn`: an Ed25519 key of small order is refused at registration, and a credential already stored
+  with one fails every assertion with `ErrInvalidCredentials`. Remove the credential and have its owner
+  register a new one.
+- `authtest/sessiontest` fails a `session.Store` that answers a zero instant with a plain no: `Activate`,
+  `Rekey`, `Rotate`, `List`, `SetAttrs`, `Revoke` and `RevokeSubject` return an error there. The contract
+  asked for it before; the suite now checks it.
+- `challenge` refuses a `Proven` whose proof is of a kind `amr` does not define, as a programming error.
+  Only a `Policy` that names such a number could pass one before. Use `amr.OtherInput` for a credential
+  the library has no kind for.
+- `keyring.New` states the length of a key id of 32 bytes in its errors and no longer the id. Give a key
+  a shorter id if an error should name it.
+
 ### `webauthn`: a logger, a confirmation state, and stricter ceremonies
 
 `webauthn.Config.Audit` is required: `New` fails without it. Pass `audit.NewSlog(logger)`, your own
