@@ -1542,8 +1542,11 @@ and others). PostgreSQL tests cover deadlock, strict isolation and two moves of 
 once, package tests the refusals and audit failures, examples the application's
 order, and a fuzz target the presented string.
 
-Built today: the package and `tokentest`. The PostgreSQL tests and `DeleteSubject` arrive with
-`sqlstore`, the tests of the application's order with the complete example.
+Built today: the package and `tokentest`. The tests on SQLite and PostgreSQL are in the SQL test module,
+`internal/sqltest`: `TestTokenStore_PassesSuite`, `TestTokenStore_ResetAgainstReplace_NoDeadlock`,
+`TestTokenStore_StrictIsolationNeverLeavesTwoLive` and `TestTokenStore_OneSecretForTwoSubjects_GrantsNeither`.
+`DeleteSubject` follows in `sqlstore`, and the tests of the application's order arrive with the complete
+example.
 
 ### 6.7 `attempt`: budgets for failed attempts
 
@@ -1718,9 +1721,12 @@ authenticator, so it is a brake and nothing more.
 - `Hit`: one upsert (one script on Redis); N concurrent hits count N.
 - `Reset`, `Unmark`: one statement. `Mark`: idempotent insert.
 - `Peek`, `Marked`: read committed values only.
-- `Sweep`: never deletes an open window; the delete repeats the close condition, or under PostgreSQL
-  read committed a window reopened by a concurrent `Hit` is deleted and a budget refilled. Redis
-  needs no `Sweep`: a TTL collects.
+- `Sweep`: never deletes an open window. SQLite runs the plain delete by a limited subquery, which
+  repeats the close condition. PostgreSQL takes its rows with `FOR UPDATE SKIP LOCKED` in a materialized
+  common table expression and leaves one that somebody holds for the next run: the plain form waits for
+  each row while it holds others, holds up every `Hit` on those, and can deadlock with a transaction that
+  takes two keys or with a second sweep in another order (measured on 15.20, 17.12 and 19.0). Redis needs
+  no `Sweep`: a TTL collects.
 
 Tables are `goauth_attempts(k, n, reset_at)` and `goauth_attempt_marks(k, marked_at)`, keys compared
 as bytes, at most 256. A replica is not a store of this package. A Redis holding counters must not
@@ -1735,8 +1741,10 @@ key, so a limiter cannot reach the guard's rows. A promoted ring key resets ever
 doubles each budget while it rolls out; a mark is read under every key and rewritten under the active
 one at the next attempt. Rows name no identifier or address while the ring stays secret. An
 application sweeps with `before` at `now` less its clock skew, since `Hit` makes a row per key before
-anything is validated. A mark costs an attacker more than `Ceiling` attempts and stays until `Lift`;
-deleting old marks lifts those step-ups.
+anything is validated. A `before` that is ahead takes exactly what is due at that instant, so failures in
+the windows that close in between are forgotten early: the sweep runs where the clock is disciplined. A
+mark costs an attacker more than `Ceiling` attempts and stays until `Lift`; deleting old marks lifts those
+step-ups.
 
 #### Invariants
 
@@ -3445,6 +3453,9 @@ declaration matches the store, and fails mutant stores (read then write, an equa
 that never disables, among others). Fuzz: `FuzzCode`, `FuzzImportSecret`, the URI, the store's answers, and
 a Manager beside a plain model of this contract.
 
+The tests on SQLite and PostgreSQL are in the SQL test module, `internal/sqltest`:
+`TestTOTPStore_PassesSuite`, `TestRemoveDuringEnable` and `TestCredentialRemoval_RacesEnrolment`.
+
 ### 6.15 `recovery`: single-use codes
 
 `recovery` generates a sheet of single-use codes, keeps only keyed digests bound to their subject and
@@ -3578,8 +3589,9 @@ With a seam the suite also runs a new sheet inside the three methods that are no
 `RemovalWithReplaceInside` and `RemovalWithFirstReplaceInside` for `Delete`, `StatusWithReplaceInside` and
 `FindWithReplaceInside`. Without a seam these four do not run, and such a method in two accesses can pass.
 
-Built today: the package and `recoverytest`. The tests on real databases arrive with `sqlstore`, those of
-the application's order with the complete example.
+Built today: the package and `recoverytest`. The tests on SQLite and PostgreSQL are in the SQL test module,
+`internal/sqltest`: `TestRecoveryStore_PassesSuite`, `TestRecoverySpend_WithAdvanceNeverDeadlocks` and
+`TestCredentialRemoval_RacesEnrolment`. Those of the application's order arrive with the complete example.
 
 ### 6.16 `webauthn`: ceremonies
 
@@ -4231,7 +4243,10 @@ erased with `session.Manager.Purge`, which leaves the tombstone, and the subject
 `Sweep` never removes a mark, a tombstone or a credential, deletes a session family only as a whole (its
 rotated rows are what reuse detection reads) one unit per family, keeps a row renewed meanwhile, and
 refuses a limit below 1 (SQLite reads a negative limit as none), a zero instant and a bound handle; on an
-error its counts say what was removed.
+error its counts say what was removed. On PostgreSQL it locks the rows it chose with `FOR UPDATE SKIP LOCKED`
+and leaves those that somebody holds for the next run, as `Counter.Sweep` does: a sweep that waits for each
+row can deadlock with another sweep or with a request that takes two counters (measured for `Counter.Sweep`
+on 15.20, 17.12 and 19.0). Only for a family does it wait, and it holds no other lock then.
 
 Constructors refuse a zero `Handle`, a nil database or transaction and `DialectUnset`. Every method that
 takes a subject refuses, before any statement, one that is empty, over 255 bytes, not UTF-8 or holding
@@ -4253,7 +4268,8 @@ hold NUL are refused; flow `Take` answers `store.ErrNotFound` for such an id or 
    every `ROLLBACK` ignores cancellation, and any other ending discards the connection. A pooled
    connection left inside a transaction blocks every writer and shows uncommitted rows.
 5. Every outcome but success rolls the unit back: a `false`, a duplicate or a not-found after a write
-   commits nothing, and on a bound handle stays an answer.
+   commits nothing, and on a bound handle stays an answer. A token `Consume` that finds one secret live
+   twice is the exception: it answers not-found and keeps its marks on both.
 6. A duplicate is `ON CONFLICT ... DO NOTHING` judged by the row count, never a driver error: there is no
    driver to ask, and on PostgreSQL a failed statement aborts the transaction.
 7. **The subject row is the per-subject lock.** Every method that adds a row under a subject, removes a
@@ -4535,14 +4551,15 @@ written and not yet committed are raced by holding a unit just before `COMMIT`: 
 revoke-all and purge against mint and rotation, `Advance` against `Create`. Broken SQL variants must fail
 their named test: a statement without one of its rules, or split into a select and a write (`Take` as
 select then update), on both databases; a method without its subject lock, `Purge` taking tokens first, a
-cap summed over rows and a sweep without its outer predicate on PostgreSQL, because SQLite serialises
-writers and cannot show them. The migrator is tested with concurrent starts and from every released
-schema; the connection rule with a cancelled context, a busy `COMMIT` and a panic. Fuzz targets cover the
+cap summed over rows, a sweep without its lock and outer predicate and a sweep that waits for rows on
+PostgreSQL, because SQLite serialises writers and cannot show them. The migrator is tested with
+concurrent starts and from every released schema; the connection rule with a cancelled context, a busy
+`COMMIT` and a panic. Fuzz targets cover the
 rule for keys, the instants, the stored list of transports, and that both databases store, refuse and
 return the same.
 
-Built today: the handle, the schema, the migrator, the flow store and `webauthnstore`; the other stores,
-`DeleteSubject` and `Sweep` follow.
+Built today: the handle, the schema, the migrator, the flow, token, attempt, TOTP and recovery stores and
+`webauthnstore`; the session and challenge stores, `DeleteSubject` and `Sweep` follow.
 
 ### 6.20 `redisstore`: flow, session and attempt stores on Redis
 

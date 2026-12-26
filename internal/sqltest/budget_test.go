@@ -160,6 +160,7 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	focus()
 	code := m.Run()
 	if most := opened.highest(); most > connections.size {
 		fmt.Printf("FAIL: %d connections to PostgreSQL were open at once, and the budget is %d\n", most, connections.size)

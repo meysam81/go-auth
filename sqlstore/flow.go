@@ -111,7 +111,7 @@ func (s *FlowStore) Take(ctx context.Context, id, kind string, now time.Time) (s
 		return store.Flow{}, fmt.Errorf("sqlstore: FlowStore.Take: %w", store.ErrNotFound)
 	}
 	var f store.Flow
-	var expiresAt int64
+	var expiresAt sqlkit.Integer
 	err = q.QueryRowContext(ctx, takeFlow.Text(s.h.d == Postgres), at, id, kind, at).Scan(&f.Kind, &f.Payload, &expiresAt)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -120,6 +120,6 @@ func (s *FlowStore) Take(ctx context.Context, id, kind string, now time.Time) (s
 		// Scan may have filled f: the row was read, and the commit then failed.
 		return store.Flow{}, fmt.Errorf("sqlstore: FlowStore.Take: %w", err)
 	}
-	f.ExpiresAt = sqlkit.Time(expiresAt)
+	f.ExpiresAt = sqlkit.Time(int64(expiresAt))
 	return f, nil
 }

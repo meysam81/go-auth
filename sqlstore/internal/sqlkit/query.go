@@ -13,7 +13,8 @@ import (
 type Query struct{ marks, numbered string }
 
 // Q returns the statement text, which marks each argument with a question mark.
-// Call it once per statement, at package level. It panics on a text that holds
+// Call it once per statement, at package level; [In] calls it for each length of a
+// list. It panics on a text that holds
 // a quote or a comment: a question mark in there is no argument, and Q does not
 // parse SQL to tell.
 func Q(text string) Query {

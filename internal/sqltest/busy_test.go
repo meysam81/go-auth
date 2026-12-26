@@ -34,6 +34,9 @@ func TestUnit_LocksBeforeReadingOnSQLite(t *testing.T) {
 					}
 				}
 			}
+			for i := range args {
+				args[i] = m.prepared(t, s, args[i])
+			}
 			if err := together(len(args), func(i int) error { _, err := m.call(t.Context(), s, args[i]); return err }); err != nil {
 				t.Errorf("32 units at once: %v", err)
 			}
@@ -212,6 +215,21 @@ func (r *round) run(ctx context.Context, s stores, a arg) error {
 		}},
 		{"MarkCloneSuspected", func() error { return s.creds.MarkCloneSuspected(ctx, a.subject, a.id, a.at) }},
 		{"Delete", func() error { return s.creds.Delete(ctx, a.subject, a.id) }},
+		{"Token Insert", func() error { return s.tokens.Insert(ctx, a.token(), a.at) }},
+		{"Token Consume", func() error { _, err := s.tokens.Consume(ctx, resetPurpose, a.digests(), a.at); return err }},
+		{"Hit", func() error { _, err := s.attempts.Hit(ctx, a.key(), time.Hour, a.at); return err }},
+		{"Mark", func() error { return s.attempts.Mark(ctx, a.key(), a.at) }},
+		{"PutPending", func() error { return s.totps.PutPending(ctx, a.pending(), a.at) }},
+		// Another caller of the same subject may have enabled the record or replaced the sheet.
+		{"Enable", func() error { _, err := s.totps.Enable(ctx, a.subject, a.totpID(), a.sealed(), 1, a.at); return err }},
+		{"Sheet Replace", func() error { return s.sheets.Replace(ctx, a.sheet(), a.at) }},
+		{"Spend", func() error {
+			_, err := s.sheets.Spend(ctx, a.subject, a.digests(), a.at)
+			if errors.Is(err, store.ErrNotFound) {
+				err = nil
+			}
+			return err
+		}},
 	} {
 		for {
 			begun := time.Now()

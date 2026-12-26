@@ -50,6 +50,7 @@ func TestTimes_PrecisionAndZone(t *testing.T) {
 		got = one(t, s, "s")
 		check(t, "LastUsedAt after an assertion", got.LastUsedAt, at(4))
 		check(t, "CloneSuspectedAt after a mark", got.CloneSuspectedAt, at(5))
+		credentialTimes(t, s, at, check)
 	})
 }
 
@@ -75,6 +76,7 @@ func TestExpiry_AtStoredPrecision(t *testing.T) {
 			if usable := err == nil; usable != tc.usable || !usable && !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("%s: Take = %v, want usable %v", name, err, tc.usable)
 			}
+			credentialExpiry(t, s, name, expires, tc.now, tc.usable)
 		}
 	})
 }

@@ -3,6 +3,7 @@ package sqlkit_test
 import (
 	"encoding/json"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -78,16 +79,35 @@ func FuzzStringsRoundTrip(f *testing.F) {
 	})
 }
 
-// A column somebody else wrote decodes to strings or fails the read.
+// A column somebody else wrote decodes to exactly the strings it holds, or fails the read.
+// JSON that is not UTF-8, or that escapes half of a surrogate pair, holds no exact string.
 func FuzzReadStrings(f *testing.F) {
-	for _, s := range []string{``, `[]`, `null`, `[null]`, `["usb"]`, `["usb",1]`, `{}`, `[["a"]]`, `["a"] x`, "[\"\xff\"]", `["\ud800"]`} {
+	for _, s := range []string{
+		``, `[]`, `null`, `[null]`, `["usb"]`, `["usb",1]`, `{}`, `[["a"]]`, `["a"] x`, "[\"\xff\"]", `["\ud800"]`,
+		`["\udc00"]`, `["\ud83d\ude00"]`, `["\ud800\ud800"]`, `["\\ud800"]`, `["\\\ud800"]`, `["\ufffd"]`, "[\"\ufffd\"]", `["\"\u0000"]`,
+	} {
 		f.Add(s)
+	}
+	// Every U+FFFD of the result must stand in the text, as itself or as its escape: one
+	// more is a substitute. Escaped backslashes are taken out first, since what follows one
+	// is no escape.
+	escaped := regexp.MustCompile(`(?i)\\ufffd`)
+	exact := func(text string, list []any) bool {
+		text = strings.ReplaceAll(text, `\\`, ``)
+		stands, read := strings.Count(text, "\ufffd")+len(escaped.FindAllString(text, -1)), 0
+		for _, v := range list {
+			if s, ok := v.(string); ok {
+				read += strings.Count(s, "\ufffd")
+			}
+		}
+		return read == stands
 	}
 	f.Fuzz(func(t *testing.T, text string) {
 		var stored any
 		valid := json.Unmarshal([]byte(text), &stored) == nil
 		list, isList := stored.([]any)
 		valid = valid && isList && !slices.ContainsFunc(list, func(v any) bool { _, isText := v.(string); return !isText })
+		valid = valid && utf8.ValidString(text) && exact(text, list)
 		out, err := sqlkit.ReadStrings[string](text)
 		if (err == nil) != valid {
 			t.Fatalf("ReadStrings(%q) = %v, want accepted %v", text, err, valid)

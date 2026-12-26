@@ -172,6 +172,7 @@ func fillReleased(tb testing.TB, p *pool) {
 	} {
 		mustExec(tb, p, p.d.marks(s.text), s.args...)
 	}
+	fillReleasedCredentials(tb, p)
 }
 
 // readReleased reads what fillReleased wrote back through the stores.
@@ -205,6 +206,7 @@ func readReleased(t *testing.T, p *pool) {
 		Confirmation: webauthn.Unconfirmed, Discoverable: &known, CreatedAt: releasedAt,
 		LastUsedAt: releasedAt.Add(time.Microsecond), CloneSuspectedAt: releasedAt.Add(2 * time.Microsecond),
 	}}, err)
+	readReleasedCredentials(t, p)
 }
 
 // released reads the frozen text of one step, or of the version table for step 0.

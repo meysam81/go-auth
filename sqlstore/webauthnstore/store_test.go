@@ -6,11 +6,13 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"io"
 	"math"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/meysam81/go-auth/v2/internal/roundtrip"
 	"github.com/meysam81/go-auth/v2/sqlstore"
 	"github.com/meysam81/go-auth/v2/sqlstore/webauthnstore"
 	"github.com/meysam81/go-auth/v2/store"
@@ -29,6 +31,24 @@ type unreachable struct {
 	driver.Conn
 	ran  []string
 	args []driver.NamedValue // of the last statement
+	row  []driver.Value      // when set, the one row that a query answers in place of errReached
+}
+
+// oneRow is the answer of a query that finds one row.
+type oneRow struct {
+	columns []string
+	values  []driver.Value
+}
+
+func (r *oneRow) Columns() []string { return r.columns }
+func (*oneRow) Close() error        { return nil }
+func (r *oneRow) Next(into []driver.Value) error {
+	if r.values == nil {
+		return io.EOF
+	}
+	copy(into, r.values)
+	r.values = nil
+	return nil
 }
 
 func (u *unreachable) Connect(context.Context) (driver.Conn, error) { return u, nil }
@@ -42,6 +62,9 @@ func (u *unreachable) ExecContext(_ context.Context, query string, args []driver
 
 func (u *unreachable) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	u.ran, u.args = append(u.ran, query), args
+	if u.row != nil {
+		return &oneRow{columns: make([]string, len(u.row)), values: u.row}, nil
+	}
 	return nil, errReached
 }
 
@@ -260,6 +283,72 @@ func insertRefusals(t *testing.T, creds *webauthnstore.CredentialStore) {
 			requireRefusal(t, "Insert with "+tc.name, err, tc.want)
 		} else if !errors.Is(err, errReached) {
 			t.Errorf("Insert with %s: %v, want it to reach the database", tc.name, err)
+		}
+	}
+}
+
+// Every number of a stored passkey is read as an integer that its field can hold, or the
+// call fails: database/sql would take the bytes of a number for the number, and a counter
+// that is cut to its 32 bits is another counter (CWE-681, CWE-704).
+func TestCredentialStore_ReadsIntegersAlone(t *testing.T) {
+	t.Parallel()
+	stored := func() []driver.Value {
+		return []driver.Value{
+			[]byte{1}, "s", "example.test", int64(2), []byte{2}, int64(-7), make([]byte, 16), "[]", int64(3),
+			int64(1), int64(0), int64(1), int64(webauthn.Confirmed), int64(1), int64(5), int64(6), int64(7),
+		}
+	}
+	h, u := newUnreachable(t, sqlstore.SQLite)
+	creds, _ := newStores(t, h)
+	list := func(column int, value driver.Value) ([]webauthn.Credential, error) {
+		u.row = stored()
+		if column >= 0 {
+			u.row[column] = value
+		}
+		return creds.List(t.Context(), "s", "example.test")
+	}
+	known := true
+	want := webauthn.Credential{
+		ID: []byte{1}, Subject: "s", RPID: "example.test", Version: 2, PublicKey: []byte{2}, Algorithm: -7, SignCount: 3,
+		BackupEligible: true, UVInitialized: true, Confirmation: webauthn.Confirmed, Discoverable: &known,
+		CreatedAt: time.UnixMicro(5).UTC(), LastUsedAt: time.UnixMicro(6).UTC(), CloneSuspectedAt: time.UnixMicro(7).UTC(),
+	}
+	if got, err := list(-1, nil); err != nil || len(got) != 1 || roundtrip.Diff(got[0], want) != "" {
+		t.Fatalf("List = (%+v, %v), want %+v", got, err, want)
+	}
+	for name, c := range map[string]struct {
+		column    int
+		nullable  bool
+		low, high int64 // the least and the greatest that the field holds
+	}{
+		"version": {column: 3, high: math.MaxUint16}, "algorithm": {column: 5, low: math.MinInt, high: math.MaxInt}, "sign_count": {column: 8, high: math.MaxUint32},
+		"backup_eligible": {column: 9, high: 1}, "backup_state": {column: 10, high: 1}, "uv_initialized": {column: 11, high: 1},
+		"confirmation": {column: 12, low: 1, high: 2}, "discoverable": {column: 13, nullable: true, high: 1},
+		"created_at": {column: 14, low: math.MinInt64, high: math.MaxInt64}, "last_used_at": {column: 15, nullable: true, low: math.MinInt64, high: math.MaxInt64},
+		"clone_suspected_at": {column: 16, nullable: true, low: math.MinInt64, high: math.MaxInt64},
+	} {
+		for _, value := range []int64{c.low, c.high} {
+			if got, err := list(c.column, value); err != nil || len(got) != 1 {
+				t.Errorf("%s = %d: (%+v, %v), want it read", name, value, got, err)
+			}
+		}
+		refused := []driver.Value{[]byte("1"), "1", 1.0, true}
+		if !c.nullable {
+			refused = append(refused, nil)
+		}
+		if c.low != math.MinInt64 {
+			refused = append(refused, c.low-1)
+		}
+		if c.high != math.MaxInt64 {
+			refused = append(refused, c.high+1)
+		}
+		for _, value := range refused {
+			if got, err := list(c.column, value); err == nil || got != nil || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDuplicate) {
+				t.Errorf("%s = %T(%v): (%+v, %v), want a fault of the store alone", name, value, value, got, err)
+			}
+		}
+		if got, err := list(c.column, nil); c.nullable && (err != nil || len(got) != 1) {
+			t.Errorf("%s = NULL: (%+v, %v), want it read", name, got, err)
 		}
 	}
 }

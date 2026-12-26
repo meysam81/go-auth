@@ -281,6 +281,11 @@ linters:
             - $gostd
             - github.com/meysam81/go-auth/v2/store$
             - github.com/meysam81/go-auth/v2/sqlstore/internal/sqlkit$
+            - github.com/meysam81/go-auth/v2/attempt$
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/recovery$
+            - github.com/meysam81/go-auth/v2/token$
+            - github.com/meysam81/go-auth/v2/totp$
 
         sqlstore/webauthnstore:
           files:

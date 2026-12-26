@@ -26,9 +26,9 @@ RETURNING purged_at`)
 // the lock a credential survives its own removal while it is being stored. It
 // returns when the subject was purged, NULL when it was not.
 func LockSubject(ctx context.Context, q Conn, numbered bool, subject string) (sql.NullInt64, error) {
-	var purgedAt sql.NullInt64
+	var purgedAt sql.Null[Integer]
 	if err := q.QueryRowContext(ctx, lockSubject.Text(numbered), subject).Scan(&purgedAt); err != nil {
 		return sql.NullInt64{}, fmt.Errorf("lock subject: %w", err)
 	}
-	return purgedAt, nil
+	return sql.NullInt64{Int64: int64(purgedAt.V), Valid: purgedAt.Valid}, nil
 }
