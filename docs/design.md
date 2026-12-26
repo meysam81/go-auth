@@ -4607,9 +4607,11 @@ and every shard of a ring.
    are fields of the family's key, so a family method's keys follow from its arguments. `Create` first reads
    which old members of the subject's set it may forget. `Purge` alone writes in two.
 2. **A revoke-all cannot be starved.** `RevokeSubject` passes every family of the subject; if the
-   set grew since it was read, the script sets a 5-second hold that makes `Create` fail for that subject
-   and answers "changed". After three rounds the method is an infrastructure failure. Without the hold a
-   subject who keeps signing in could keep a revoke from ever running. `Purge` first writes the tombstone
+   set grew since it was read, the script sets a hold, a key that lasts 5 seconds and makes `Create` fail for
+   that subject, and answers "changed". The server counts those seconds. No instant of a caller is compared, so
+   the clock of the instance that signs in may differ by any amount from that of the one that revokes. After
+   three rounds the method is an infrastructure failure. Without the hold a subject who keeps signing in could
+   keep a revoke from ever running. `Purge` first writes the tombstone
    and marks the subject as being purged, then erases its families and the mark. While the mark stands no
    session of the subject is usable, so a purge that stops half-way leaves none, and a repeat completes it.
 3. **The session keyspace has one hash tag**, because a lookup by digest and a subject-wide revoke must be
@@ -4619,7 +4621,8 @@ and every shard of a ring.
 5. **A full server must still revoke.** Scripts that remove access or keep users signed in (`Revoke`,
    `RevokeSubject`, `Purge`, `Rotate`, `EraseSuccessors`, `Touch`, `Take`) are flagged to run when memory
    is full; scripts that grant or count are refused before they start, so they fail closed.
-6. Scripts compare the passed `now` and never ask the server for the time. A time-to-live is relative, so a
+6. Scripts compare the passed `now` and never ask the server for the time; the hold of rule 2 is the one wait
+   that no `now` decides. A time-to-live is relative, so a
    constant offset of the server's clock does not change it; for a step of that clock see the residuals.
    `Create` sets that of a family key once, from its `now`, with a margin of one minute. A creator whose
    clock is ahead of the others by more than the margin ends that session early, by the excess: it fails
@@ -4664,7 +4667,7 @@ of `sqlstore`, instants as decimal microseconds; an absent instant is an absent 
 | `p` + `{s}:fam:<family>`     | hash       | `subject`, `state`, `gen`, `methods`, `proofs`, `fp`, `stand_in`, `auth_time`, `created_at`, `activate_by`, `last_seen_at`, `expires_at`, `revoked_at`, `attrs`, `attrs_version`, `attrs_rev`; `cur`, `pend` and `prev` (the digests of the current, pending and last rotated rows); per token row `g:<d>` (generation), `c:<d>` (created), `r:<d>` (rotated) and `x:<d>` (sealed successor); `epoch` (how often the family was re-keyed after a rotation), `k:<n>` (the cut that ended epoch `n`), `e:<d>` (the epoch in which a row was rotated) | the family      |
 | `p` + `{s}:tok:<d>`          | string     | the family id of one token                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | the family      |
 | `p` + `{s}:sub:<subject>`    | sorted set | the subject's family ids, scored by expiry                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | its last family |
-| `p` + `{s}:hold:<subject>`   | string     | the instant until which `Create` is refused                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | the hold        |
+| `p` + `{s}:hold:<subject>`   | string     | the hold itself: `Create` is refused while the key exists                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | five seconds    |
 | `p` + `{s}:purged:<subject>` | string     | the tombstone                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | never           |
 | `p` + `{s}:purging`          | set        | the subjects whose purge has begun and not ended                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | never           |
 
@@ -4699,28 +4702,52 @@ sessions, in one run on each: back within 0.2 s, 398 and 463 were missed, after 
 more expired keys, 719 and 689 were in no subject set after 20 s, the longest tried. Another run gives other
 numbers. The window lasts until the server has reclaimed the expired keys: from under a second to more than
 20 s in these measurements. A constant offset of 400 days either way passed every suite, and steps in one
-direction only hid no session.
+direction only hid no session. A step back while a hold stands (rule 2) keeps the sign-ins of its subject
+refused for as much longer, which fails closed (measured on 7.4.12 and 8.12.2 with a step of an hour);
+removing the hold key ends it.
 
 The application runs `maxmemory-policy noeviction` (an evicted subject set hides live families from
 revoke-all, an evicted tombstone lets a purged subject back), keeps sessions on a server apart from what
 unauthenticated traffic fills, and, with credentials elsewhere, commits a credential change and then records
 the `RevokeSubject` as owed in that commit, retries it until it succeeds and runs it before any further change
 (`session`, application rule 4). Residuals: replication is asynchronous, so a failover can lose a revocation,
-a consumed flow or a counted attempt (`min-replicas-to-write` makes a revoke fail only once no replica has
-answered for `min-replicas-max-lag`), and an application that cannot accept that keeps sessions in SQL; the
+a consumed flow or a counted attempt, make a replaced token current again, undo a re-key and bring back a family
+that a reuse ended (measured on 7.4.12 and 8.12.2 with a replica that was cut off and promoted;
+`min-replicas-to-write` makes a revoke fail only once no replica has answered for `min-replicas-max-lag`), and an
+application that cannot accept that keeps sessions in SQL; the
 tombstone, the key names and the mark of an unfinished purge hold the subject id; a family key grows with its
 rotations, bounded by the rotation cap (at most 1,000,000), so the cap is set from the session and access
 token lifetimes; the rows a `Rekey` took stay in it, unusable, until the family goes (with 1,000,000 rotated
-rows its script takes under 0.3 ms on Redis 7.4.12 and 8.12.2, where deleting them took 10.2 and 11.6 s); a
+rows its script, and that of a `Purge`, took about 0.3 ms or less on the test machine, on Redis 7.4.12 and
+8.12.2, and up to 2.9 ms in single runs under heavy load (`Purge`, 7.4.12), where deleting the rows in the
+script took 10.2 and 11.6 s); a
 `Rekey` whose cut lies below those of more than 10,000 earlier ones, after the clock went back, is an
 infrastructure failure before any write (the time grows with the number of cuts: for 10,000 it was measured
 from about 0.04 s to about 0.2 s on a shared 12-core test machine, the higher figure under heavy load, on
-Redis 7.4.12 and 8.12.2); index keys outlive a purge until they expire; `List`, `RevokeSubject` and `Purge` each walk every session of the subject in one script while the
+Redis 7.4.12 and 8.12.2); index keys outlive a purge until they expire, and so does that of a pending token that a later rotation
+or a re-key replaced: one for each `PendingFor` that passes in the life of a family, and one more for each re-key, since
+the rotation after a re-key waits for no other (518,400 at 5 seconds and 30 days without a re-key; that many
+keys took 100 MB on 7.4.12 and 77 MB on 8.12.2). The rotation cap does not count them, so this is what the
+holder of a session, whose refreshes are refused on the way or abandoned, can make the server keep until the
+session ends. They have no shorter life because the contract of `session` ends no pending rotation with its
+window, so its token must stay known; `List`, `RevokeSubject` and `Purge` each walk every session of the subject in one script while the
 server runs nothing else (at 10,000 sessions 0.14, 0.12 and 0.02 s at most, at 100,000 1.4, 1.0 and 0.2 s, on
 Redis 7.4.12 and 8.12.2; past five seconds the server answers everyone else `BUSY`). The set holds the
 sign-ins of the last session lifetime and minute, and those of a clock that is wrong for as much longer
 (measured: 1,301 members at 1,300 sign-ins in that time), and nothing here limits them, so the application
-limits the sign-ins of one subject.
+limits the sign-ins of one subject. `List` takes two trips, so a sign-in that replaces the only session between
+them gives an empty list.
+
+From the moment the session slot of a cluster is marked as moving to another node until the move is over,
+`Create`, `Activate`, `Get`, `Lookup`, `Rotate`, `Rekey`, `RevokeSubject` and `Purge` fail with an
+infrastructure error for every subject, because each names a key that normally does not exist: nobody signs
+in, is looked up or refreshes meanwhile. `List` can fail once keys have moved. While a purge is unfinished its
+mark is there, and some of these calls can succeed: in three runs with the slot only marked as moving,
+`Activate`, `Get` and `Lookup` failed in one and worked in two, and so did a `RevokeSubject` of a subject that
+was held; the cause of the difference was not established. `Create`, `Rotate`, `Rekey` and `Purge` failed in
+all three. So a slot move is a maintenance window. The calls complete when they are repeated after the move,
+and a purge is repeated then; `EraseSuccessors` can pass over families that are on the other node, without an
+error, and a later sweep erases what is left (measured on two masters, 8.12.2, with go-redis 9.24.1).
 
 #### How it is proven
 
@@ -4728,14 +4755,16 @@ limits the sign-ins of one subject.
 Redis 8 cluster, which refuses a script whose keys span slots. Named tests cover what the suites cannot: only
 declared keys are touched; every refusal leaves the keyspace unchanged; a re-key does the same work for 10 and
 for 1,000,000 rotated rows; a full server still revokes; revoke-all gives up rather than loop and ends while
-sign-ins continue; `Revoke` sends one script and needs no retry while its token holder rotates (that it wins
+sign-ins continue, whatever the clock of the instance that signs in, from a minute behind to a minute ahead of
+the one that revokes; `Revoke` sends one script and needs no retry while its token holder rotates (that it wins
 against a rotation loop is a `sessiontest` test, run on every store); a subject set's expiry never shortens;
 a family that a clock within the margin opened ends no earlier than its record, and one that a clock further
 ahead opened ends early by the excess; no index key ends before its family key, whatever the clock that
 rotates or re-keys, no method after `Create` moves the end of a family key, and the reuse of a token that such
 a clock issued ends the family;
 no sign-in by an instance with a wrong clock hides a session from a revoke or a purge of its subject; what a
-step of the server's clock leaves is as stated, with the keys expired by hand; instants survive scripts;
+step of the server's clock and a failover leave is as stated, with the keys expired or put back by hand;
+instants survive scripts;
 a server that never answers, half a record and `min-replicas-to-write` without a replica are errors;
 `CheckServer` refuses. No fuzz target.
 

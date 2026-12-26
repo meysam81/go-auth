@@ -103,7 +103,8 @@ func (s *SessionStore) Rotate(ctx context.Context, r session.Rotation, now time.
 // EraseSuccessors drops the sealed successors of tokens rotated before the instant
 // and returns how many it dropped, also beside an error. It scans the family keys on
 // the one node that holds them and runs one script for each family, so a family that
-// rotates meanwhile is never held up.
+// rotates meanwhile is never held up. While a cluster moves the sessions to another node
+// it can pass over some, without an error; a later call erases those.
 func (s *SessionStore) EraseSuccessors(ctx context.Context, rotatedBefore time.Time) (erased int, err error) {
 	defer func() { err = annotate("SessionStore.EraseSuccessors", err) }()
 	e := encoder{err: s.ready()}

@@ -194,20 +194,19 @@ func TestPausedServer_IsAnInfrastructureError(t *testing.T) {
 	}
 }
 
-// elsewhere answers a script in place of a node that does not hold its key.
-type elsewhere struct {
+// refusing answers a script in place of a node that does not hold its keys.
+type refusing struct {
 	hook
-	addr string // of the node that does
+	answer error
 }
 
-func (e elsewhere) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+func (r refusing) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
 		if scriptOf(cmd) == nil {
 			return next(ctx, cmd)
 		}
-		err := errors.New("MOVED 0 " + e.addr)
-		cmd.SetErr(err)
-		return err
+		cmd.SetErr(r.answer)
+		return r.answer
 	}
 }
 
@@ -236,7 +235,7 @@ func TestCommand_FollowsARedirectWithOneEffect(t *testing.T) {
 	names := s.twoNames(t)
 	c := overOneNode(t, names[1], func(n *redis.Client) {
 		if n.Options().Addr == names[1] {
-			n.AddHook(elsewhere{addr: names[0]})
+			n.AddHook(refusing{answer: errors.New("MOVED 0 " + names[0])})
 		}
 	})
 	w := &watch{}
@@ -246,6 +245,39 @@ func TestCommand_FollowsARedirectWithOneEffect(t *testing.T) {
 	}
 	if got := s.hash(t, s.counts.attemptKey("k"))["n"]; got != "1" {
 		t.Errorf("the attempt counted %q, want 1", got)
+	}
+}
+
+// A node answers TRYAGAIN when the keys of a script are on two nodes, as while the slot
+// of the sessions moves. Nothing ran: every method fails, sends its script once and
+// grants nothing. The answer is given by the test, because the server of the run is one
+// node, which cannot move a slot.
+func TestSlotOnTheMove_IsAnInfrastructureError(t *testing.T) {
+	t.Parallel()
+	s := newStores(t)
+	s.load(t)
+	// The server words it, so that the client sees the error of a server.
+	answer := s.admin.Eval(t.Context(), `return redis.error_reply('TRYAGAIN Multiple keys request during rehashing of slot')`, nil).Err()
+	if !redis.HasErrorPrefix(answer, "TRYAGAIN") {
+		t.Fatal(answer)
+	}
+	c := overOneNode(t, s.addr, func(n *redis.Client) { n.AddHook(refusing{answer: answer}) })
+	for _, m := range calls(t, s, s.over(c), at) {
+		if m.name == "Counter.Reset" {
+			continue // one key and no script
+		}
+		m.prepare(t)
+		before := s.image(t)
+		w := &watch{}
+		got, err := m.run(w.in(t.Context()), at)
+		infrastructure(t, m.name, err)
+		if !errors.Is(err, answer) || !nothing(got) {
+			t.Errorf("%s = %v, %v, want the answer of the node and no value", m.name, got, err)
+		}
+		if sent := slices.DeleteFunc(w.names(), func(c string) bool { return c == "scan" }); len(sent) != 1 {
+			t.Errorf("%s sent %v, want one script once", m.name, sent)
+		}
+		s.unchanged(t, m.name, before)
 	}
 }
 
@@ -426,6 +458,27 @@ func TestFailover_LostWriteIsTheStatedResidual(t *testing.T) {
 	if !s.held(t, f.digests[0]) {
 		t.Error("after a lost Purge the token is gone; the documentation says it is back")
 	}
+
+	// A token that was replaced, and a session that a reuse ended.
+	replaced := s.active(t, name(t, "sub-"), at)
+	lose(func() { s.rotate(t, replaced, at) })
+	old := replaced.digests[0]
+	if _, row, err := s.sessions.Lookup(ctx, digests{old}); err != nil || row.State != session.TokenCurrent {
+		t.Errorf("after a lost rotation the old token is in state %d, %v; the documentation says it is current again", row.State, err)
+	}
+	reused := s.active(t, name(t, "sub-"), at)
+	s.rotate(t, reused, at)
+	late := at.Add(time.Hour)
+	lose(func() {
+		s.rotates(t, "a reuse", reused.rotation(t, reused.digests[0], 1, late), late, session.RotateReuseDetected)
+		if got := state(reused); got != session.StateRevoked {
+			t.Fatalf("a reuse leaves the session in state %d", got)
+		}
+	})
+	if _, row, err := s.sessions.Lookup(ctx, digests{reused.head()}); err != nil || row.State != session.TokenCurrent || state(reused) != session.StateActive {
+		t.Errorf("after a lost reuse the session is in state %d, %v; the documentation says it is active again", state(reused), err)
+	}
+
 	fl := flow(t, at.Add(time.Hour))
 	if err := s.flows.Put(ctx, "f", fl, at); err != nil {
 		t.Fatal(err)

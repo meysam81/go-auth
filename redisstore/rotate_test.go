@@ -2,10 +2,12 @@ package redisstore
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/meysam81/go-auth/v2/authtest/sessiontest"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/session"
 	"github.com/redis/go-redis/v9"
@@ -79,6 +81,104 @@ func TestRotate_ReuseOfATokenThatAClockAheadReplaced(t *testing.T) {
 		if got := s.get(t, f.rec.Family).State; got != want {
 			t.Errorf("%s: the session is in state %d, want %d", tc.why, got, want)
 		}
+	}
+}
+
+// A rotation that was begun and not finished within its window stays what it was, on
+// this store as on the memory store of the suite: the pending token is found, one who
+// presents it is refused and the session goes on, and it can still be activated. The
+// key that leads to it must therefore last as long as the session.
+func TestPending_PastItsWindowIsKnownLikeInTheMemoryStore(t *testing.T) {
+	t.Parallel()
+	s := newStores(t)
+	for why, st := range map[string]session.RotatingStore{"this store": s.sessions, "the memory store": sessiontest.NewMemoryStore()} {
+		f := s.lasting(t, st, name(t, "sub-"), at, 12*time.Hour)
+		r := f.rotation(t, f.head(), 1, at)
+		if got, err := st.Rotate(t.Context(), r, at); got.Outcome != session.RotateRotated || err != nil {
+			t.Fatalf("%s: Rotate = outcome %d, %v", why, got.Outcome, err)
+		}
+		s.pass(t, 2*time.Hour) // for the server
+		late := at.Add(2 * time.Hour)
+		state := func(want session.TokenState) {
+			t.Helper()
+			rec, row, err := st.Lookup(t.Context(), digests{r.Next.Digest})
+			if err != nil || row.State != want || rec.State != session.StateActive {
+				t.Errorf("%s: the token is in state %d, its session in state %d, %v; want %d and active", why, row.State, rec.State, err, want)
+			}
+		}
+		state(session.TokenPending)
+		if got, err := st.Rotate(t.Context(), f.rotation(t, r.Next.Digest, 2, late), late); got.Outcome != session.RotateRefused || err != nil {
+			t.Errorf("%s: Rotate of the pending token = outcome %d, %v, want it refused", why, got.Outcome, err)
+		}
+		state(session.TokenPending)
+		a := session.Activation{Family: f.rec.Family, Digest: r.Next.Digest, Fingerprint: "fp"}
+		if ok, err := st.Activate(t.Context(), a, late); !ok || err != nil {
+			t.Errorf("%s: Activate after the window = %v, %v, want true", why, ok, err)
+		}
+		state(session.TokenCurrent)
+	}
+}
+
+// The stated residual: a rotation that takes the place of one that was never activated
+// deletes its row and leaves its index key. The key leads to nothing and ends with the
+// session, so each refresh that does not finish costs one small key until then.
+func TestRotate_ReplacedPendingTokensLeaveTheirIndexKeys(t *testing.T) {
+	t.Parallel()
+	const begun = 50
+	s := newStores(t)
+	f := s.active(t, name(t, "sub-"), at)
+	fam, before := s.expiry(t, s.sessions.familyKey(f.rec.Family)), s.instant(t)
+	pending := make(digests, 0, begun)
+	for i := range begun {
+		pending = append(pending, s.begin(t, f, at.Add(time.Duration(i)*5*time.Second)))
+	}
+	took := s.instant(t) - before
+	rows := 0
+	for field := range s.hash(t, s.sessions.familyKey(f.rec.Family)) {
+		if strings.HasPrefix(field, "g:") {
+			rows++
+		}
+	}
+	keys := slices.DeleteFunc(s.keys(t), func(k string) bool { return !strings.HasPrefix(k, s.sessions.indexKey("")) })
+	if rows != 2 || len(keys) != begun+1 {
+		t.Errorf("%d rows and %d index keys, want 2 and %d", rows, len(keys), begun+1)
+	}
+	for i, d := range pending {
+		if last := i == begun-1; s.held(t, d) != last {
+			t.Errorf("the pending token %d is found: %v", i, !last)
+		}
+		if end := s.expiry(t, s.sessions.indexKey(digestText(d))); end < fam || end > fam+took {
+			t.Errorf("the index key of the pending token %d ends %v after the session", i, end-fam)
+		}
+	}
+	size, err := s.admin.MemoryUsage(t.Context(), keys[0]).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("Redis %s: an index key with a name of %d bytes takes %d bytes", s.version, len(keys[0]), size)
+}
+
+// A re-key drops the pending row and the current one, so the next refresh begins at once:
+// the deadline alone does not bound the keys that unfinished refreshes leave. No time
+// passes in the cycles below, and each leaves two index keys, that of the pending token
+// and that of the token the re-key replaced.
+func TestRotate_AReKeyLetsTheNextRefreshBeginAtOnce(t *testing.T) {
+	t.Parallel()
+	const cycles = 20
+	s := newStores(t)
+	f := s.active(t, name(t, "sub-"), at)
+	for i := range cycles {
+		r := f.rotation(t, f.head(), uint64(i+1), at)
+		s.rotates(t, "a refresh straight after a re-key", r, at, session.RotateRotated)
+		k := f.rekeying(t, uint64(i+1), at, at)
+		if ok, err := s.sessions.Rekey(t.Context(), k, at); !ok || err != nil {
+			t.Fatalf("Rekey = %v, %v", ok, err)
+		}
+		f.digests = append(f.digests, k.Next.Digest)
+	}
+	keys := slices.DeleteFunc(s.keys(t), func(k string) bool { return !strings.HasPrefix(k, s.sessions.indexKey("")) })
+	if len(keys) != 2*cycles+1 {
+		t.Errorf("%d index keys after %d cycles, want %d", len(keys), cycles, 2*cycles+1)
 	}
 }
 

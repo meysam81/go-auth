@@ -120,8 +120,9 @@ func (s *SessionStore) Revoke(ctx context.Context, subject, family string, now t
 // subject signs in meanwhile it makes Create refuse the subject for five seconds, which
 // the server counts, and tries again, so nobody who keeps signing in can keep it from
 // ending, whatever the clocks of the two instances show. If families still appear after
-// three rounds, which takes a server or a network that needs those five seconds for one
-// round, it fails with an error that matches no sentinel, and the caller repeats it.
+// three rounds, it fails with an error that matches no sentinel, and the caller repeats
+// it. That takes a hold that is gone before the script of the next round, twice in a row:
+// the round needed more than those five seconds, or the server lost the hold.
 func (s *SessionStore) RevokeSubject(ctx context.Context, subject, except string, now time.Time) (ended int, err error) {
 	defer func() { err = annotate("SessionStore.RevokeSubject", err) }()
 	e := encoder{err: s.ready()}
