@@ -437,11 +437,10 @@ func TestTokenStore_EncodedColumns(t *testing.T) {
 	})
 }
 
-// The purge that the package documents deletes expired tokens and no other: a used one that
-// was moved in is what refuses its secret a second time.
+// Sweep deletes expired tokens and no other: a used one that was moved in is what refuses
+// its secret a second time.
 func TestTokenPurge_DeletesOnlyExpired(t *testing.T) {
 	t.Parallel()
-	purge := strings.Replace(documented(t, "DELETE FROM goauth_tokens"), ":now", "?", 1)
 	each(t, func(t *testing.T, d db) {
 		p := d.migrated(t, options{})
 		s, ctx, now := newStores(t, p.handle(t)), t.Context(), t0.Add(time.Hour)
@@ -454,21 +453,23 @@ func TestTokenPurge_DeletesOnlyExpired(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		mustExec(t, p, d.marks(purge), now.UnixMicro())
+		// One microsecond before the live ones end.
+		if got, err := sqlstore.Sweep(ctx, s.on(), now.Add(-time.Microsecond), 10); err != nil || got != (sqlstore.Swept{Tokens: 2}) {
+			t.Fatalf("Sweep = %+v, %v, want the 2 tokens that have expired", got, err)
+		}
 		for n, want := range []error{store.ErrDuplicate, store.ErrDuplicate, nil, nil} {
 			if err := s.tokens.Import(ctx, holder(byte(n)).token(), holder(byte(n)).digests(), now); !errors.Is(err, want) {
-				t.Errorf("Import of the token %d after the purge = %v, want %v", n, err, want)
+				t.Errorf("Import of the token %d after the sweep = %v, want %v", n, err, want)
 			}
 		}
 	})
 }
 
-// Run by a clock that is ahead, the documented purge takes what has expired at its own
-// instant and nothing else. For the other instances some of those links were still good:
+// Run by a clock that is ahead, Sweep takes what has expired at its own instant and
+// nothing else. For the other instances some of those links were still good:
 // they end early, and nobody is let in.
 func TestTokenPurge_ClockAheadTakesExactlyWhatIsDue(t *testing.T) {
 	t.Parallel()
-	purge := strings.Replace(documented(t, "DELETE FROM goauth_tokens"), ":now", "?", 1)
 	each(t, func(t *testing.T, d db) {
 		p := d.migrated(t, options{})
 		s, ctx, ahead := newStores(t, p.handle(t)), t.Context(), t0.Add(10*time.Minute)
@@ -480,8 +481,10 @@ func TestTokenPurge_ClockAheadTakesExactlyWhatIsDue(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		mustExec(t, p, d.marks(purge), ahead.UnixMicro())
-		for n, want := range []error{store.ErrNotFound, store.ErrNotFound, nil, nil} { // by a clock that is right
+		if got, err := sqlstore.Sweep(ctx, s.on(), ahead, 10); err != nil || got != (sqlstore.Swept{Tokens: 3}) {
+			t.Fatalf("Sweep ten minutes ahead = %+v, %v, want the 3 tokens that are due then", got, err)
+		}
+		for n, want := range []error{store.ErrNotFound, store.ErrNotFound, store.ErrNotFound, nil} { // by a clock that is right
 			if _, err := s.tokens.Consume(ctx, resetPurpose, holder(byte(n)).digests(), t0); !errors.Is(err, want) {
 				t.Errorf("Consume of the token that expires at %v = %v, want %v", expires[n].Sub(t0), err, want)
 			}

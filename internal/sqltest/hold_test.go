@@ -154,14 +154,17 @@ func (w *wrapper) pids() []uint32 {
 	return out
 }
 
-// unfinished returns the event that a connection of the pool has begun and not ended.
+// unfinished returns the event that a connection of the pool has begun and not ended. What
+// takes no lock on SQLite is left out, as it waits for nobody: the start of a deferred
+// transaction and a savepoint in it.
 func (w *wrapper) unfinished() (event, bool) {
 	open := map[int64]event{}
 	for _, e := range w.events() {
-		if e.phase == before {
-			open[e.conn] = e
-		} else {
+		switch {
+		case e.phase == after:
 			delete(open, e.conn)
+		case e.kind != savepoint && (e.kind != begin || e.text == "BEGIN IMMEDIATE"):
+			open[e.conn] = e
 		}
 	}
 	for _, e := range open {

@@ -1,8 +1,10 @@
 package sqltest
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,7 +96,7 @@ func waitsForTheSubject(t *testing.T, m method, rules ...*rule) {
 	})
 	h.wait(t)
 	other := a
-	other.subject, other.id, other.handle = "somebody", []byte{9}, []byte{9}
+	other.subject, other.flow, other.id, other.handle = "somebody", "other", []byte{9}, []byte{9}
 	free := started(func() error { _, err := m.call(t.Context(), s, other); return err })
 	if err := free.wait(t); err != nil && !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("a call for another subject: %v", err)
@@ -110,7 +112,7 @@ func waitsForTheSubject(t *testing.T, m method, rules ...*rule) {
 func TestSubjectLock_TakenByEveryEnrolmentAndRemoval(t *testing.T) {
 	t.Parallel()
 	for _, m := range methods {
-		if m.unit {
+		if m.unit && strings.HasPrefix(cmp.Or(m.lock, lockSubject), "INSERT INTO goauth_subjects") {
 			t.Run(m.name, func(t *testing.T) {
 				t.Parallel()
 				waitsForTheSubject(t, m)
@@ -226,7 +228,8 @@ func TestRecordAssertion_RacesDelete(t *testing.T) {
 func TestUnboundWriteInsideOwnTransaction_EndsAtDeadline(t *testing.T) {
 	t.Parallel()
 	each(t, func(t *testing.T, d db) {
-		t.Run("passkey", func(t *testing.T) { //nolint:paralleltest // its parent is parallel
+		t.Run("session", func(t *testing.T) { sessionInsideOwnTransaction(t, d) }) //nolint:paralleltest // its parent is parallel
+		t.Run("passkey", func(t *testing.T) {                                      //nolint:paralleltest // its parent is parallel
 			p := d.migrated(t, options{conns: 2})
 			tx, h := newBound(t, p, t.Context())
 			a := arg{subject: "s", id: []byte{1}, handle: []byte{1}, at: t0}

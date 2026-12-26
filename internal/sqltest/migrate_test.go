@@ -161,6 +161,25 @@ func fillReleased(tb testing.TB, p *pool) {
 	}{
 		{`INSERT INTO goauth_flows (id, kind, payload, expires_at, used_at) VALUES (?, ?, ?, ?, NULL)`, []any{"live", "k", []byte{1, 2}, at + 1}},
 		{`INSERT INTO goauth_flows (id, kind, payload, expires_at, used_at) VALUES (?, ?, ?, ?, ?)`, []any{"taken", "k", []byte{}, at + 1, at}},
+		{`INSERT INTO goauth_families
+  (family, subject, state, generation, methods, proofs, fingerprint, stand_in, auth_time, created_at, activate_by, last_seen_at,
+   expires_at, revoked_at, attrs, attrs_version, attrs_rev)
+  VALUES (?, ?, 2, 2, ?, ?, ?, 1, ?, ?, ?, ?, ?, NULL, ?, 3, 4)`, []any{
+			"family", "owner", `["pwd","otp"]`, `[{"k":1,"id":"_w"},{"k":3,"id":""}]`, "stamp", at, at + 1, at + 2, at + 3, at + 4, []byte{5},
+		}},
+		{`INSERT INTO goauth_session_tokens (digest, family, generation, state, created_at, rotated_at, successor) VALUES (?, ?, 1, 3, ?, ?, ?)`, []any{
+			[]byte{1}, "family", at + 1, at + 2, []byte{6},
+		}},
+		{`INSERT INTO goauth_session_tokens (digest, family, generation, state, created_at, rotated_at, successor) VALUES (?, ?, 2, 1, ?, NULL, NULL)`, []any{
+			[]byte{2}, "family", at + 2,
+		}},
+		{`INSERT INTO goauth_subjects (subject, rev, purged_at) VALUES (?, 2, ?)`, []any{"erased", at}},
+		{`INSERT INTO goauth_challenges
+  (id, token, subject, class, action, session, stage, methods, proofs, since, facts, attempts, created_at, expires_at, hard_expires_at)
+  VALUES (?, ?, ?, 3, ?, ?, ?, ?, ?, ?, ?, 2, ?, ?, ?)`, []any{
+			"challenge", []byte{3}, "owner", "act", "family", "stage", `["pwd"]`, `[]`, "stamp", []byte{7}, at, at + 1, at + 2,
+		}},
+		{`INSERT INTO goauth_challenge_counters (subject, class, session, used, window_ends) VALUES (?, 3, ?, 4, ?)`, []any{"owner", "", at + 1}},
 		{`INSERT INTO goauth_subjects (subject, rev, purged_at) VALUES (?, 3, NULL)`, []any{"owner"}},
 		{`INSERT INTO goauth_webauthn_handles (subject, handle) VALUES (?, ?)`, []any{"owner", []byte{7}}},
 		{`INSERT INTO goauth_webauthn_credentials
@@ -188,6 +207,8 @@ func readReleased(t *testing.T, p *pool) {
 	if _, err = flows.Take(ctx, "taken", "k", releasedAt); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("a taken flow after the upgrade = %v, want store.ErrNotFound", err)
 	}
+	readReleasedSession(t, h)
+	readReleasedChallenge(t, h)
 	handles, err := webauthnstore.NewHandleStore(h)
 	if err != nil {
 		t.Fatal(err)

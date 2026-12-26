@@ -59,8 +59,9 @@ type wrapper struct {
 	hooks []func(ctx context.Context, e event) error
 	rules []*rule
 	log   []event
-	inner func()       // what seam runs, for a replacement that has two statements of its own
-	dirty atomic.Int64 // connections that came back to the pool inside a transaction
+	loose func(ctx context.Context) bool // for which calls each statement of a unit commits by itself, and a rollback takes nothing back
+	inner func()                         // what seam runs, for a replacement that has two statements of its own
+	dirty atomic.Int64                   // connections that came back to the pool inside a transaction
 }
 
 var (
@@ -289,6 +290,10 @@ func (c *wrappedConn) ExecContext(ctx context.Context, query string, args []driv
 			result = driver.RowsAffected(a.affected)
 			return err
 		}
+		if c.w.loosens(ctx) && slices.Contains([]string{"BEGIN IMMEDIATE", "COMMIT", "ROLLBACK"}, query) {
+			result = driver.RowsAffected(0)
+			return nil
+		}
 		result, err = c.innerExec(ctx, query, args)
 		return err
 	})
@@ -402,6 +407,10 @@ func (c *wrappedConn) BeginTx(ctx context.Context, opts driver.TxOptions) (drive
 	}
 	var tx driver.Tx
 	err := c.step(ctx, c.event(begin, sql.IsolationLevel(opts.Isolation).String()), func() (err error) {
+		if c.w.loosens(ctx) {
+			tx = noTx{}
+			return nil
+		}
 		tx, err = beginner.BeginTx(ctx, opts)
 		return err
 	})
@@ -410,6 +419,14 @@ func (c *wrappedConn) BeginTx(ctx context.Context, opts driver.TxOptions) (drive
 	}
 	return &wrappedTx{inner: tx, conn: c}, nil
 }
+
+func (w *wrapper) loosens(ctx context.Context) bool { return w.loose != nil && w.loose(ctx) }
+
+// noTx is the transaction of a loose unit.
+type noTx struct{}
+
+func (noTx) Commit() error   { return nil }
+func (noTx) Rollback() error { return nil }
 
 type wrappedTx struct {
 	inner driver.Tx

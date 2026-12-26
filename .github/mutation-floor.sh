@@ -106,9 +106,9 @@ sql_check() {
   export CI=false GOAUTH_TEST_POSTGRES_DSN=
   # The first test that fails has decided about a mutant; without -failfast the others
   # then wait minutes for writes that never come. Left out are also the tests of the
-  # suites, which run broken stores and must see them fail, and one of SQLite under
-  # contention that takes ten seconds each time.
-  GOFLAGS="$GOFLAGS -failfast -skip=^(TestVariants_|TestSQLite_DocumentedSettingsUnderContention\$)|^Test.*\$/^postgres\$"
+  # suites, which run broken stores and must see them fail, and those of SQLite under
+  # contention, which take ten seconds each time.
+  GOFLAGS="$GOFLAGS -failfast -skip=^(TestVariants_|Test[A-Za-z]+_DocumentedSettingsUnderContention\$)|^Test.*\$/^postgres\$"
   start=$SECONDS
   go test -count=1 -coverpkg=./sqlstore/... -coverprofile="$tmp/profile" ./sqlstore/... ./internal/sqltest
   # Five minutes: a test that waits for a competing call gives up after two.
