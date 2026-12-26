@@ -77,14 +77,14 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
 
 ## The separate modules
 
-Two test suites live in Go modules of their own, so their drivers never enter
-the library's dependency graph, its `go.sum`, or `.dependency-footprint`. Both
-test the code of this tree: `internal/sqltest` replaces
-`github.com/meysam81/go-auth/v2` with it, and the browser test builds
-`examples/passkeys` from it. The root `go test ./...` does not reach them; their
-jobs run `go vet`, `go mod tidy -diff` and the tests. A change to the root
-`go.mod` changes `internal/sqltest/go.mod` too: run `go mod tidy` there
-(Renovate does it with `gomodTidyAll`).
+The Redis stores and two test suites live in Go modules of their own, so their
+drivers never enter the library's dependency graph, its `go.sum`, or
+`.dependency-footprint`. All test the code of this tree: `internal/sqltest` and
+`redisstore` replace `github.com/meysam81/go-auth/v2` with it, and the browser test
+builds `examples/passkeys` from it. The root `go test ./...` does not reach them;
+their jobs run `go vet`, `go mod tidy -diff` and the tests. A change to the root
+`go.mod` can change `internal/sqltest/go.mod` and `redisstore/go.mod` too: run
+`go mod tidy` there (Renovate does it with `gomodTidyAll`).
 
 - `examples/passkeys/e2e` (chromedp) builds and starts the passkeys example and
   drives it in headless Chrome with a CDP virtual authenticator, for a
@@ -120,6 +120,34 @@ jobs run `go vet`, `go mod tidy -diff` and the tests. A change to the root
   A database that syncs no disk is kept in `/dev/shm` when there is one, so that a
   disk that stands still fails no test; the tests of the documented SQLite
   settings use `TMPDIR`.
+
+- `redisstore` (go-redis) is a package that applications import. Its tests need a
+  server: `GOAUTH_TEST_REDIS_ADDR` names a single node or a one-node cluster, and
+  the job `redis-store` runs both, because only a cluster refuses a script whose
+  keys lie in different slots. Without the variable they skip, unless `CI` is true.
+  They change the server while they run (memory limit, eviction policy, role, slots,
+  script cache), so give them one of their own, and one run at a time:
+
+  ```sh
+  .github/redis-server.sh single redis:7-alpine 6379
+  .github/redis-server.sh cluster redis:8-alpine 6380
+  cd redisstore
+  GOAUTH_TEST_REDIS_ADDR=127.0.0.1:6379 go test -race ./...
+  GOAUTH_TEST_REDIS_ADDR=127.0.0.1:6380 go test -race ./...
+  ```
+
+  `GOAUTH_TEST_REDIS_BOUND=1` adds a session of 1,000,000 refreshes, which takes
+  several hundred megabytes on the server; the job runs it as a step of its own that
+  fails when the test did not run. The module has its own `.coverage-floor` and
+  `.dependency-footprint` (`.github/dependency-footprint.sh -w redisstore`).
+
+  Its `go.mod` requires a merged commit of the library and replaces it with this
+  tree; a consumer's build ignores the `replace`. When a pull request changes that
+  `go.mod` or the module's changelog, `redis-release` drops the `replace` in a copy
+  and builds and tests it, so a change that needs something newer than the required
+  version fails there. `api-diff` compares the module's API with the base like the
+  library's; while it is on `v0`, an undeclared incompatible change is a warning.
+  It has no release configuration yet.
 
 ## The nightly run
 
