@@ -191,7 +191,9 @@
 //   - Sweep deletes expired tokens, those moved in with [TokenStore.Import] too. The row is
 //     what refuses such a secret a second time. While its plaintext can still be read
 //     again, give Import the expiry that the secret has and never a later one: package
-//     token refuses one that has passed.
+//     token refuses one that has passed. An application that gives a later one can move a
+//     spent secret in again once Sweep has deleted its row, and the secret is good a second
+//     time. Nothing here can see that, so it is the application's duty.
 //   - [Counter.Sweep] deletes closed windows alone, for an application that wants them gone
 //     more often. A key that was hit has a row until a sweep, or until its [Counter.Reset].
 //   - Delete no mark of goauth_attempt_marks: it stands until [Counter.Unmark], and

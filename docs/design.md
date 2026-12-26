@@ -1475,6 +1475,12 @@ A database with one writer serialises these methods, and the lock statement is s
 On Redis each method is one script and the keys of a purpose share a hash tag. Used and
 expired records are garbage that the application sweeps.
 
+A sweep deletes the expired row of a secret that was moved in with `Import` too, and that row is what
+refuses the secret a second time. So `Import` is given the expiry that the secret has, never a later one:
+it refuses an expiry that has passed. **Residual:** an application that gives a later expiry than the
+secret's own can move a spent secret in again once the sweep has removed its row, and the secret is good a
+second time. The library cannot see that; it is the application's duty.
+
 **Persisted:** the stored digest is a `keyring.Digest` under `token.<Purpose>`, so dropping
 its key voids the links in flight. The plaintext is never stored; changing `Prefix` voids
 links in flight unless a second `Manager` with the old prefix still verifies them. A release
@@ -2655,8 +2661,8 @@ stand-in each have their own attack test (`TestReauth_ByTokenRefusesStampStaleBe
 fingerprint
 encoding.
 
-Built today: the suite and its in-memory store; the runs on SQLite, PostgreSQL and Redis arrive with
-those stores.
+Built today: the suite and its in-memory store. The runs on SQLite and PostgreSQL are in the SQL
+test module, `internal/sqltest` (`TestSessionStore_PassesSuite`), those on Redis in the module `redisstore`, in a test of the same name.
 
 ### 6.11 `httpmw`: credentials around the application's handlers
 
@@ -3250,8 +3256,8 @@ to what PostgreSQL 17.12 answered for the same pairs of statements. Fuzz: `FuzzH
 `FuzzExchange_NeverOverBudget` (beside a plain model), `FuzzStoredRecord_FailsClosed` and
 `FuzzRule_NeverGrantsUnbacked`.
 
-Built today: the package and `challengetest`; the runs on SQLite and PostgreSQL arrive with `sqlstore`, the
-handler orders with the complete example.
+Built today: the package and `challengetest`. The runs on SQLite and PostgreSQL are in the SQL test module,
+`internal/sqltest`: `TestChallengeStore_PassesSuite`. The handler orders arrive with the complete example.
 
 ### 6.14 `totp`: RFC 6238 with a durable replay guard
 
