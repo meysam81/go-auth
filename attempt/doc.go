@@ -144,19 +144,30 @@
 //	        RETURNING n, reset_at
 //	Reset   DELETE WHERE k = :k
 //	Peek    SELECT n, reset_at WHERE k = :k AND reset_at > :now
-//	Sweep   DELETE WHERE k IN (SELECT k WHERE reset_at <= :before LIMIT :limit)
+//	Sweep   on SQLite:
+//	        DELETE WHERE k IN (SELECT k WHERE reset_at <= :before LIMIT :limit)
 //	          AND reset_at <= :before
+//	        on PostgreSQL:
+//	        WITH due AS MATERIALIZED (SELECT k WHERE reset_at <= :before
+//	          LIMIT :limit FOR UPDATE SKIP LOCKED)
+//	        DELETE WHERE k IN (SELECT k FROM due) AND reset_at <= :before
 //	Mark    INSERT ... ON CONFLICT (k) DO NOTHING
 //	Marked  SELECT 1 WHERE k IN (...) LIMIT 1
 //	Unmark  DELETE WHERE k IN (...)
 //
 // The CASE expressions of Hit name the table. PostgreSQL refuses a bare column
 // there, ambiguous beside excluded (measured on version 17.12). SQLite takes both
-// (measured on version 3.54.0).
+// (measured on version 3.54.1).
 //
-// The condition that Sweep repeats is load-bearing. Without it PostgreSQL, under
-// read committed, deletes a window that a concurrent Hit reopened after the inner
-// select, which refills a budget (measured on version 17.12).
+// Sweep must not delete a window that a concurrent Hit reopened after the inner
+// select, which refills a budget. SQLite has one writer at a time, so the plain
+// form is enough there. PostgreSQL, under read committed, takes the rows with FOR
+// UPDATE SKIP LOCKED in a materialized common table expression: a row that
+// somebody holds is left for the next run. The plain form keeps the reopened
+// window too, by the condition it repeats, but it waits for each row while it
+// holds others. Every Hit on those waits with it, and it can end in a deadlock
+// with a transaction that takes two keys, or with a second sweep whose plan takes
+// the rows in another order (measured on versions 15.20, 17.12 and 19.0).
 //
 // On Redis, Hit is one script and a TTL collects closed windows in place of
 // Sweep. The server must not evict under memory pressure: anyone can create keys,
