@@ -1,6 +1,7 @@
 // Package sqlstore keeps what this library persists in SQLite or PostgreSQL, through
-// database/sql, and owns the tables for it. It holds [FlowStore], [TokenStore],
-// [Counter], [TOTPStore] and [RecoveryStore] today, and the package webauthnstore below
+// database/sql, and owns the tables for it. It holds [FlowStore], [SessionStore],
+// [ChallengeStore], [TokenStore], [Counter], [TOTPStore] and [RecoveryStore],
+// [DeleteSubject] and [Sweep] over all of its tables, and the package webauthnstore below
 // it holds the WebAuthn stores on the same schema. It imports no driver, keeps no table
 // of users, reads no clock and emits no audit event.
 //
@@ -73,14 +74,22 @@
 //
 //   - [FlowStore.Take], or the flow can be used again. Take it with an unbound store, or
 //     with [store.TakeFirst] when the rest of a ceremony runs in a transaction.
-//   - [Counter.Hit] and [Counter.Mark], or the guessing that they limit has no limit.
+//   - [SessionStore.Create], [SessionStore.Activate], [SessionStore.Rekey],
+//     [SessionStore.Rotate] and [SessionStore.EraseSuccessors], or a token is handed out
+//     that no row knows, or a reuse that was detected ends nothing.
+//   - [ChallengeStore.Create], [ChallengeStore.Spend], [ChallengeStore.Charge] and
+//     [ChallengeStore.Refund], or the guessing that they limit has no limit.
+//   - [Counter.Hit] and [Counter.Mark], for the same reason.
 //   - [TOTPStore.AdvanceStep], or a code can be used again.
 //   - [TOTPStore.CountAttempt] on an enabled record, or its failures are forgotten. It
 //     counts on a pending one, so that a confirmation can commit with the change of the
 //     credential. Commit that transaction also when the code was refused.
 //
-// The first four refuse before any statement. CountAttempt looks at the record first, and
-// writes nothing.
+// CountAttempt looks at the record first, and writes nothing. The others refuse before any
+// statement.
+//
+// [Sweep] is refused there too, for another reason: it works in small transactions of its
+// own, so that it never holds many rows.
 //
 // Make no unbound write while the same request holds a transaction open that has
 // written: the write waits for a lock of the transaction, which waits for the write to
@@ -89,20 +98,27 @@
 //
 // # Refusals and errors
 //
-// Every method refuses a zero instant, and one that microseconds in 64 bits cannot
-// hold. A subject is 1 to 255 bytes of UTF-8 without a NUL byte: PostgreSQL cannot
-// hold the other ones and SQLite can, and one rule for both keeps a database movable.
-// The same holds for a flow id and, up to 256 bytes, for the key of an attempt. A kind,
-// an RP ID, the purpose of a token and the id of a TOTP record or a recovery sheet are
-// refused when they are not UTF-8 or hold a NUL byte, and so are an empty digest, an
-// empty sealed secret and a number above 2^63-1. These refusals come before any
-// statement and match no sentinel, except that [FlowStore.Take] answers
-// [store.ErrNotFound] for an id or a kind that no flow can have. Neither does an error
-// of the database, after which the call has written nothing, unless it was the answer to
-// a commit that got lost. Beside an error every other result is the zero value.
+// Every method refuses a zero instant, and one that microseconds in 64 bits cannot hold.
+// A subject is 1 to 255 bytes of UTF-8 without a NUL byte: PostgreSQL cannot hold the
+// other ones and SQLite can, and one rule for both keeps a database movable. The same
+// holds for the id of a flow, a session family or a challenge that is stored and, up to
+// 256 bytes, for the key of an attempt. Every other text that is not UTF-8 is refused too,
+// as is one with a NUL byte, but inside a list, where it is escaped, and so are an empty
+// digest of a token or a recovery code, an empty sealed secret and a number above 2^63-1.
+// These refusals come before any statement and match no sentinel, except that an id of a
+// flow, a family or a challenge that no row can have is not found, as an unknown one is:
+// [store.ErrNotFound], or false. Neither does an error of the database match one, after
+// which the call has written nothing, unless it was the answer to a commit that got lost.
+// Beside an error every other result is the zero value.
+//
+// Two calls work in several transactions, and what the finished ones wrote stays when a
+// later one fails: [SessionStore.EraseSuccessors], and [Sweep], whose counts beside an
+// error say how much that is. Call them again.
 //
 // Instants are kept to the microsecond, rounded towards the past, and come back in
-// UTC. A column that does not decode fails the call.
+// UTC. A column that does not decode, or a state or a class that this release does not
+// know, fails the call. The kind of a proof is given back as it was stored, whatever it is:
+// the packages that read the record judge it.
 //
 // # Atomicity
 //
@@ -117,42 +133,71 @@
 // COMMITTED a removal does not see a row that is not committed yet, and what is being
 // enrolled at that moment would survive it.
 //
+// The stores take their locks in one order: the subject, then its session families, then
+// their tokens; challenges before counters, and counters as the charges are listed, for
+// which package challenge has one order. So calls that commit on their own cause no
+// deadlock for one subject, but for one case: a Spend, Charge, Refund or Consume with two
+// counters takes no lock for the subject, and can meet a [DeleteSubject].
+//
+// A transaction of yours that makes several of these calls for one subject keeps that order
+// too, and begins with one that takes the subject's row: [SessionStore.RevokeSubject],
+// [SessionStore.Purge], or one that enrolls or removes a credential. [SessionStore.Revoke]
+// and [ChallengeStore.Consume] take no lock for the subject and come after it.
+// [ChallengeStore.Discard] and [DeleteSubject] take one, but delete the challenge that
+// Consume is to end, so they come after Consume, and need one of the first calls before it.
+// To delete an account behind a challenge: Purge, Consume, DeleteSubject, and roll back when
+// Consume answers false. In another order the transaction can meet a call for the same
+// subject in a deadlock, as one that writes for several subjects can meet another that does.
+//
+// Two other orders remain in a transaction of yours. One writes a TOTP record or a passkey
+// with a method of one statement, and then makes a call that takes the subject's row, as a
+// transaction does that counts an attempt on a pending record and then enables it: it can
+// meet a call that replaces or removes what it wrote. The other consumes a token which an
+// Import stored at that moment, and then writes for its subject: it can meet another
+// writer of that subject. Two calls of [Counter.Unmark] can meet too, since it takes the
+// rows of its keys in no fixed order. [Sweep] and [Counter.Sweep] wait for no row that
+// somebody holds, but for one session family at a time, with no other lock.
+//
+// The database ends one side of a deadlock (measured on PostgreSQL 15.20, 17.12 and 19.0),
+// which has written nothing: roll back, and make the request again.
+//
 // A unit is READ COMMITTED on PostgreSQL whatever the server's default is. A method of
 // one statement runs at that default: where it is repeatable read or serializable, a call
 // that waited for another one's write can answer a serialization failure (measured on
 // PostgreSQL 15.20, 17.12 and 19.0). It has written nothing and can be made again.
 //
-// So it is with a deadlock, which the database ends for one of its two sides. The stores
-// take their locks in one order and cause none among calls that commit on their own for
-// one subject. Two orders remain in a transaction of the caller's (both measured on
-// PostgreSQL 15.20, 17.12 and 19.0). One writes a TOTP record or a passkey with a method
-// of one statement, and then makes a call that takes the subject's row, as a transaction
-// does that counts an attempt on a pending record and then enables it: it can meet a call
-// that replaces or removes what it wrote. The other consumes a token which an Import
-// stored at that moment, and then writes for its subject: it can meet another writer of
-// that subject. A transaction that writes for several subjects can meet another that does,
-// and so can two calls of [Counter.Unmark], which takes the rows of its keys in no fixed
-// order. [Counter.Sweep] takes several too, and waits for none that somebody holds. Roll
-// back, and make the request again.
+// # Erasing an account
+//
+//  1. Stop serving it: nothing may enroll a credential or start a session for it.
+//  2. [session.Manager.Purge] deletes its sessions and leaves a tombstone, the subject's
+//     row in goauth_subjects, which refuses new ones for good. Never reuse the subject.
+//  3. [DeleteSubject] deletes its credentials, tokens, challenges and counters.
+//  4. The application deletes its own rows.
+//
+// Steps 2 to 4 may share one transaction. Without one keep the order: a call that fails in
+// between then leaves an account without sessions, and the whole can be repeated. A flow
+// names no subject, so one that has begun stays until it expires. The keys of [Counter]
+// name none either: their windows close and are swept, and a mark stays until
+// [Counter.Unmark].
 //
 // # What the application keeps
 //
-//   - Delete expired flows on a schedule, and only those. The instant is the present
-//     one, less the difference tolerated between clocks, in Unix microseconds:
-//     DELETE FROM goauth_flows WHERE expires_at < :now
-//     A row deleted before its expiry frees its id, and the flow can be used again.
-//   - Delete expired tokens in the same way:
-//     DELETE FROM goauth_tokens WHERE expires_at < :now
-//     An instant that is ahead ends early the links that expire in between. While the
-//     plaintext of a secret that was moved in with [TokenStore.Import] can still be read
-//     again, keep its row: it is what refuses the secret a second time.
-//   - Call [Counter.Sweep] on a schedule, with the same instant. A key that was hit has a
-//     row until then, or until its [Counter.Reset]. An instant that is ahead also deletes
-//     the windows that close in between: their failures are forgotten early, and their
-//     budgets are full again. So run what deletes by an instant where the clock is
-//     disciplined.
+//   - Call [Sweep] on a schedule, until it deletes nothing. The instant is the present
+//     one, less the difference tolerated between clocks, and it alone decides. One that is
+//     ahead also takes what ends in between: the id of a flow is freed and the flow can be
+//     used again, links and sessions end early, and failed attempts are forgotten, so their
+//     budgets are full again. A session goes with all of its tokens or not at all. Run what
+//     deletes by an instant where the clock is disciplined.
+//   - Sweep deletes expired tokens, those moved in with [TokenStore.Import] too. The row is
+//     what refuses such a secret a second time. While its plaintext can still be read
+//     again, give Import the expiry that the secret has and never a later one: package
+//     token refuses one that has passed.
+//   - [Counter.Sweep] deletes closed windows alone, for an application that wants them gone
+//     more often. A key that was hit has a row until a sweep, or until its [Counter.Reset].
 //   - Delete no mark of goauth_attempt_marks: it stands until [Counter.Unmark], and
 //     without it the step-up it asks for is gone.
+//   - Call [session.Manager.Sweep] on a schedule too, more often: it erases the sealed
+//     successors of rotated tokens, which Sweep leaves in a family that is alive.
 //   - Whoever can write these tables can enroll a credential or relax a ceremony:
 //     protect them as the credentials they are.
 package sqlstore

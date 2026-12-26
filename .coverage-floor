@@ -57,7 +57,7 @@ totp 96
 webauthn 95
 # These three are what runs without a database. What the statements reach has floors of
 # its own, measured on SQLite and PostgreSQL, in internal/sqltest/.coverage-floor.
-sqlstore 43
+sqlstore 93
 sqlstore/internal/sqlkit 90
 sqlstore/webauthnstore 62
 examples/passkeys 0

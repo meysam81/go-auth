@@ -10,6 +10,7 @@ import (
 	"github.com/meysam81/go-auth/v2/attempt"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/recovery"
+	"github.com/meysam81/go-auth/v2/session"
 	"github.com/meysam81/go-auth/v2/sqlstore"
 	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/token"
@@ -48,6 +49,94 @@ func ExampleNewTx() {
 		return errors.Join(ceremony(taken, bound), tx.Commit())
 	}
 	_ = finish
+}
+
+// The session store of a session.Manager. A sign-out that must commit with other writes
+// of the application runs on a store that is bound to its transaction.
+func ExampleNewSessionStore() {
+	signOut := func(ctx context.Context, m *session.Manager, tx *sql.Tx, subject, family string) error {
+		h, err := sqlstore.NewTx(tx, sqlstore.Postgres)
+		if err != nil {
+			return err
+		}
+		sessions, err := sqlstore.NewSessionStore(h)
+		if err != nil {
+			return err
+		}
+		return m.Revoke(ctx, sessions, subject, family, time.Now())
+	}
+	_ = signOut
+}
+
+// Spend and Charge need a store that commits on its own, or a rollback would give an
+// attacker the attempts back. Consume can commit with what the challenge was for.
+func ExampleNewChallengeStore() {
+	stores := func(db *sql.DB, tx *sql.Tx) (counting, ending *sqlstore.ChallengeStore, err error) {
+		h, err := sqlstore.New(db, sqlstore.Postgres)
+		if err != nil {
+			return nil, nil, err
+		}
+		bound, err := sqlstore.NewTx(tx, sqlstore.Postgres)
+		if err != nil {
+			return nil, nil, err
+		}
+		counting, err = sqlstore.NewChallengeStore(h)
+		if err != nil {
+			return nil, nil, err
+		}
+		ending, err = sqlstore.NewChallengeStore(bound)
+		return counting, ending, err
+	}
+	_ = stores
+}
+
+// The erasure of an account that is served no longer, in one transaction: its sessions,
+// then its credentials, then the rows of the application.
+func ExampleDeleteSubject() {
+	erase := func(ctx context.Context, m *session.Manager, db *sql.DB, subject string, own func(tx *sql.Tx) error) error {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback() //nolint:errcheck // it does nothing after Commit
+		h, err := sqlstore.NewTx(tx, sqlstore.Postgres)
+		if err != nil {
+			return err
+		}
+		sessions, err := sqlstore.NewSessionStore(h)
+		if err != nil {
+			return err
+		}
+		err = m.Purge(ctx, sessions, subject, time.Now())
+		if err != nil {
+			return err
+		}
+		err = sqlstore.DeleteSubject(ctx, h, subject)
+		if err != nil {
+			return err
+		}
+		err = own(tx)
+		if err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	_ = erase
+}
+
+// What a schedule runs: small steps until nothing that has ended is left.
+func ExampleSweep() {
+	const clocksDiffer = 2 * time.Minute // between the instances, at most
+	clean := func(ctx context.Context, h sqlstore.Handle) error {
+		before := time.Now().Add(-clocksDiffer)
+		for {
+			swept, err := sqlstore.Sweep(ctx, h, before, 1000)
+			if err != nil || swept == (sqlstore.Swept{}) {
+				return err
+			}
+		}
+	}
+	_ = clean
 }
 
 // inAccount is what an application does to its own row of an account in a transaction.

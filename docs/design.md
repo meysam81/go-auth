@@ -4245,8 +4245,9 @@ rotated rows are what reuse detection reads) one unit per family, keeps a row re
 refuses a limit below 1 (SQLite reads a negative limit as none), a zero instant and a bound handle; on an
 error its counts say what was removed. On PostgreSQL it locks the rows it chose with `FOR UPDATE SKIP LOCKED`
 and leaves those that somebody holds for the next run, as `Counter.Sweep` does: a sweep that waits for each
-row can deadlock with another sweep or with a request that takes two counters (measured for `Counter.Sweep`
-on 15.20, 17.12 and 19.0). Only for a family does it wait, and it holds no other lock then.
+row can deadlock with another sweep or with a request that takes two of the rows (measured on 15.20, 17.12
+and 19.0). Only for a family does it wait, and it holds no other lock then. The instant alone decides: one
+that is ahead ends early what ends in between, and still takes a family with all its tokens or not at all.
 
 Constructors refuse a zero `Handle`, a nil database or transaction and `DialectUnset`. Every method that
 takes a subject refuses, before any statement, one that is empty, over 255 bytes, not UTF-8 or holding
@@ -4281,6 +4282,11 @@ hold NUL are refused; flow `Take` answers `store.ErrNotFound` for such an id or 
    deadlock or serialisation failure is an infrastructure failure that writes nothing.
    One order departs from it: a `totp` `Confirm` in a caller's transaction counts first and `Enable` then
    takes the subject row, so a concurrent `PutPending` or `Delete` can deadlock with it.
+   `Consume` knows no subject and takes no lock for one. A caller's transaction that runs it and then takes
+   the subject row (`Discard`, `RevokeSubject`, `Purge`, `DeleteSubject`, an enrolment) can deadlock with a
+   `Create` of the same slot. Begin such a transaction with `RevokeSubject`, `Purge` or the enrolment, then
+   `Consume`, then `Discard` or `DeleteSubject`: these two delete the challenge, so before `Consume` they
+   leave it nothing to end.
 9. **Writes that must survive a failed request are refused on a bound handle**, before anything is
    written, because the caller's rollback would undo them:
 
@@ -4502,7 +4508,8 @@ Placeholders are `$1, $2, ...` on PostgreSQL and `?` on SQLite.
 | `challenge` record and counter `Session`, when empty | the empty string, never `NULL` (it is part of a unique key)                    |
 
 A column that does not decode, or an enum number the release does not know, is a store fault: the call
-fails and matches no sentinel.
+fails and matches no sentinel. The kind of an `amr.Proof` is the exception: the store gives every number back
+as it was stored, and `challenge` and `session`, which read the record, refuse a kind they do not know.
 
 `Migrate` applies the missing steps in one transaction, serialised across replicas by an advisory lock
 (PostgreSQL) or an immediate transaction (SQLite). A newer database is accepted only when its recorded
@@ -4558,8 +4565,8 @@ concurrent starts and from every released schema; the connection rule with a can
 rule for keys, the instants, the stored list of transports, and that both databases store, refuse and
 return the same.
 
-Built today: the handle, the schema, the migrator, the flow, token, attempt, TOTP and recovery stores and
-`webauthnstore`; the session and challenge stores, `DeleteSubject` and `Sweep` follow.
+Built today: the handle, the schema, the migrator, the flow, session, challenge, token, attempt, TOTP and
+recovery stores, `DeleteSubject`, `Sweep` and `webauthnstore`.
 
 ### 6.20 `redisstore`: flow, session and attempt stores on Redis
 

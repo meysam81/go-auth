@@ -280,6 +280,9 @@ linters:
           allow:
             - $gostd
             - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/amr$
+            - github.com/meysam81/go-auth/v2/session$
+            - github.com/meysam81/go-auth/v2/challenge$
             - github.com/meysam81/go-auth/v2/sqlstore/internal/sqlkit$
             - github.com/meysam81/go-auth/v2/attempt$
             - github.com/meysam81/go-auth/v2/keyring$
