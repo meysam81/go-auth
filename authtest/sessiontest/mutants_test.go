@@ -25,6 +25,7 @@ type broken struct {
 	name, fails string
 	seam        string // the method that is not atomic; "" declares every one atomic
 	undeclared  bool   // it claims to be atomic and is not
+	quiet       string // the method that answers a zero instant with a plain no
 
 	instant         func(method string, now time.Time) time.Time // edits every instant passed
 	create          func(s *brokenStore, r session.Record, t session.TokenRow, now time.Time) error
@@ -98,6 +99,11 @@ func (s *brokenStore) hasRead() {
 
 func (s *brokenStore) waitForRead() { wait(s.read) }
 
+// saysNo reports whether method answers the instant with a plain no.
+func (s *brokenStore) saysNo(method string, now time.Time) bool {
+	return s.b.quiet == method && now.IsZero()
+}
+
 func (s *brokenStore) at(method string, now time.Time) time.Time {
 	if s.b.instant == nil {
 		return now
@@ -106,6 +112,9 @@ func (s *brokenStore) at(method string, now time.Time) time.Time {
 }
 
 func (s *brokenStore) Create(ctx context.Context, r session.Record, t session.TokenRow, now time.Time) error {
+	if s.saysNo("Create", now) {
+		return nil
+	}
 	now = s.at("Create", now)
 	if s.b.create != nil && refuse(now) == nil {
 		return s.b.create(s, cloneRecord(r), cloneRow(t), now)
@@ -114,6 +123,9 @@ func (s *brokenStore) Create(ctx context.Context, r session.Record, t session.To
 }
 
 func (s *brokenStore) Activate(ctx context.Context, a session.Activation, now time.Time) (bool, error) {
+	if s.saysNo("Activate", now) {
+		return false, nil
+	}
 	now = s.at("Activate", now)
 	if s.b.activate != nil && refuse(now) == nil {
 		return s.b.activate(s, a, now)
@@ -129,6 +141,9 @@ func (s *brokenStore) Lookup(ctx context.Context, digests []keyring.Digest) (ses
 }
 
 func (s *brokenStore) Rekey(ctx context.Context, k session.Rekey, now time.Time) (bool, error) {
+	if s.saysNo("Rekey", now) {
+		return false, nil
+	}
 	now = s.at("Rekey", now)
 	if s.b.rekey != nil && refuse(now) == nil {
 		return s.b.rekey(s, k, now)
@@ -137,6 +152,9 @@ func (s *brokenStore) Rekey(ctx context.Context, k session.Rekey, now time.Time)
 }
 
 func (s *brokenStore) Revoke(ctx context.Context, subject, family string, now time.Time) (bool, error) {
+	if s.saysNo("Revoke", now) {
+		return false, nil
+	}
 	now = s.at("Revoke", now)
 	if s.b.revoke != nil && refuse(now) == nil {
 		return s.b.revoke(s, subject, family, now)
@@ -145,6 +163,9 @@ func (s *brokenStore) Revoke(ctx context.Context, subject, family string, now ti
 }
 
 func (s *brokenStore) RevokeSubject(ctx context.Context, subject, except string, now time.Time) (int, error) {
+	if s.saysNo("RevokeSubject", now) {
+		return 0, nil
+	}
 	now = s.at("RevokeSubject", now)
 	if s.b.revokeSubject != nil && refuse(now) == nil {
 		return s.b.revokeSubject(s, subject, except, now)
@@ -153,6 +174,9 @@ func (s *brokenStore) RevokeSubject(ctx context.Context, subject, except string,
 }
 
 func (s *brokenStore) Rotate(ctx context.Context, r session.Rotation, now time.Time) (session.RotateResult, error) {
+	if s.saysNo("Rotate", now) {
+		return session.RotateResult{Outcome: session.RotateRefused}, nil
+	}
 	now = s.at("Rotate", now)
 	if s.b.rotate != nil && refuse(now) == nil {
 		return s.b.rotate(s, r, now)
@@ -161,6 +185,9 @@ func (s *brokenStore) Rotate(ctx context.Context, r session.Rotation, now time.T
 }
 
 func (s *brokenStore) EraseSuccessors(ctx context.Context, before time.Time) (int, error) {
+	if s.saysNo("EraseSuccessors", before) {
+		return 0, nil
+	}
 	before = s.at("EraseSuccessors", before)
 	if s.b.eraseSuccessors != nil && refuse(before) == nil {
 		return s.b.eraseSuccessors(s, before)
@@ -169,6 +196,9 @@ func (s *brokenStore) EraseSuccessors(ctx context.Context, before time.Time) (in
 }
 
 func (s *brokenStore) Touch(ctx context.Context, family string, seen time.Time) error {
+	if s.saysNo("Touch", seen) {
+		return nil
+	}
 	seen = s.at("Touch", seen)
 	if s.b.touch != nil && refuse(seen) == nil {
 		return s.b.touch(s, family, seen)
@@ -177,6 +207,9 @@ func (s *brokenStore) Touch(ctx context.Context, family string, seen time.Time) 
 }
 
 func (s *brokenStore) List(ctx context.Context, subject string, now time.Time) ([]session.Record, error) {
+	if s.saysNo("List", now) {
+		return nil, nil
+	}
 	now = s.at("List", now)
 	if s.b.list != nil && refuse(now) == nil {
 		return s.b.list(s, subject, now)
@@ -185,6 +218,9 @@ func (s *brokenStore) List(ctx context.Context, subject string, now time.Time) (
 }
 
 func (s *brokenStore) Purge(ctx context.Context, subject string, now time.Time) error {
+	if s.saysNo("Purge", now) {
+		return nil
+	}
 	now = s.at("Purge", now)
 	if s.b.purge != nil && refuse(now) == nil {
 		return s.b.purge(s, subject, now)
@@ -193,6 +229,9 @@ func (s *brokenStore) Purge(ctx context.Context, subject string, now time.Time) 
 }
 
 func (s *brokenStore) SetAttrs(ctx context.Context, family string, rev uint64, sealed keyring.Sealed, version uint16, now time.Time) (bool, error) {
+	if s.saysNo("SetAttrs", now) {
+		return false, nil
+	}
 	now = s.at("SetAttrs", now)
 	if s.b.setAttrs != nil && refuse(now) == nil {
 		return s.b.setAttrs(s, family, rev, sealed, version, now)
@@ -501,6 +540,12 @@ func acceptsZero(method string) broken {
 	}}
 }
 
+// answersNoAtZero returns a store whose method refuses a zero instant as it would
+// refuse a request, with no error: a caller takes it for an answer about the data.
+func answersNoAtZero(method string) broken {
+	return broken{name: method + "AnswersNoAtZeroInstant", fails: "ZeroInstantRefused/" + method, quiet: method}
+}
+
 // rotateWith returns a Rotate whose request edit changes, given the family and
 // the row presented.
 func rotateWith(edit func(r *session.Rotation, now *time.Time, f *session.Record, presented *session.TokenRow)) func(*brokenStore, session.Rotation, time.Time) (session.RotateResult, error) {
@@ -533,7 +578,7 @@ func rotated(row *session.TokenRow) bool { return row.State == session.TokenRota
 func brokenStores() []broken {
 	stores := make([]broken, 0, 128)
 	for _, tc := range zeroInstantCalls {
-		stores = append(stores, acceptsZero(tc.method))
+		stores = append(stores, acceptsZero(tc.method), answersNoAtZero(tc.method))
 	}
 	stores = append(stores, brokenCreates()...)
 	stores = append(stores, brokenActivates()...)
