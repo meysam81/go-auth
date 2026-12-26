@@ -3991,7 +3991,7 @@ type IntrospectorConfig struct {
 	TokenUse        TokenUseRule      // required
 	ClientTokens    ClientTokenRule   // required
 	MaxConcurrent   int               // required, 1 to 1024
-	CacheTTL        time.Duration     // 0 = no cache; at most 60 s
+	CacheTTL        time.Duration     // 0 = no cache, no joining; at most 60 s
 	RefusalCacheTTL time.Duration     // required: NoRefusalCache, or up to 60 s
 	CacheSize       int               // 0 = 10,000; at most 1,048,576; per cache
 	Leeway          time.Duration     // required: NoLeeway, or up to 60 s; for nbf only
@@ -4030,10 +4030,12 @@ is declared as breaking.
 1. `https` is always accepted. `http` is accepted for a loopback host, and for any host only with
    `NoIntrospectionAuth()`, which declares a network the application controls: a client credential is
    never sent in clear. That second case departs from RFC 7662 section 4, and whoever can answer in the
-   server's place can then make any token active.
+   server's place can then make any token active. No configured URL has a query or a fragment, not even an
+   empty one.
 2. A token that is not a b64token of at most 4096 bytes is refused without a request.
 3. Positive cache, then refusal cache, keyed by the token's SHA-256.
-4. One request per distinct token at a time.
+4. With a `CacheTTL`, one request per distinct token at a time: a concurrent call joins it. Without one no
+   call joins another, because the answer may be older than the call.
 5. A request needs one of `MaxConcurrent` slots; with none free `Verify` fails at once and never queues,
    so a flood cannot grow goroutines. A slot is held until its request ends. A panic in the transport is
    an infrastructure error.
@@ -4043,16 +4045,17 @@ is declared as breaking.
    bearer token loses its binding); a wrong `token_use`; another `iss`; no `sub` or `client_id`; `sub`
    equal to `client_id` under `RefuseSubjectIsClientID`; the required audience absent; no `exp` or a
    past one; `nbf` after now plus `Leeway`.
-8. A verified token is cached until the earlier of `CacheTTL` and `exp`, unless its `ext`, scopes and
-   audience exceed 8 KiB. A refusal is cached for `RefusalCacheTTL`, except not-yet-valid. A failure is
+8. A verified token is cached until the earlier of `CacheTTL` and `exp`, unless it weighs over 8 KiB:
+   `sub`, `client_id`, `scope`, `aud` and `ext`, and 16 bytes for each scope and each audience element. Each
+   caller gets slices of its own. A refusal is cached for `RefusalCacheTTL`, except not-yet-valid. A failure is
    never cached. The two caches are bounded separately, so bad tokens cannot evict good ones.
 
 Duties of the application: require an audience whenever the server grants one (RFC 8707, RFC 9068), or
 compare its own binding claim on every call; know that the client-token rule sees only `sub` equal to
 `client_id`, so a machine client named another way passes as a user; under `TokenUseNotReported`, keep
-refresh tokens apart by audience or shape; treat `CacheTTL` as the bound by which revocation lags; give
-a few seconds to a minute of leeway; use a client that ignores environment proxies for a private
-endpoint; answer any other error as a server error and rate-limit unauthenticated requests.
+refresh tokens apart by audience or shape; treat `CacheTTL` plus the time of one request as the bound by
+which revocation lags; give a few seconds to a minute of leeway; use a client that ignores environment
+proxies for a private endpoint; answer any other error as a server error and rate-limit unauthenticated requests.
 
 #### Store methods, persisted formats, audit events
 
@@ -4065,8 +4068,11 @@ The standard library and `internal/outbound`.
 
 #### Out, and residuals
 
-Local JWT access tokens (introspection is the revocation check); DPoP and mutual-TLS proof checking
-(bound tokens are refused); an evict method (it reaches one process); tolerant decoding of
+`HasBearer`, which only picks the challenge, also reports a header with blanks before the scheme or a tab
+after it, which `BearerToken` refuses.
+
+Local JWT access tokens (introspection is the revocation check); DPoP and mutual-TLS proof checking (bound
+tokens are refused); an evict method (it reaches one process); tolerant decoding of
 non-conforming answers; `invalid_request` with 400 (401 is stricter); a knob for the token cap. `http`
 on a loopback host stays accepted for authorization server identifiers. A flood of distinct tokens makes
 `Verify` fail for uncached tokens while the slots are full.
@@ -4090,7 +4096,8 @@ the application's arguments.
 
 `Config{AdminURL string; HTTPClient *http.Client}`, `New`, `Client`, `OAuthClient`, `LoginRequest`,
 `AcceptLogin`, `ConsentRequest`, `ConsentSession`, `Reject`, `RevokeConsent`, `RevokeLogin`,
-`ClientPage`, `GrantedConsent`, `ErrInvalidChallenge` and the methods are as shipped. One field is added:
+`ClientPage`, `GrantedConsent`, `ErrInvalidChallenge` and the methods are as shipped. The error type
+`OversizedRecordError{ID, NextPageToken string}` is added, and one field:
 
 ```go
 type AcceptConsent struct {
@@ -4101,7 +4108,8 @@ type AcceptConsent struct {
 }
 ```
 
-`New` refuses a nil client and one without a `Timeout`; a nil or zero `Client` returns a plain error.
+`New` refuses a nil client, one without a `Timeout`, and an `AdminURL` with a query, an empty one included;
+a nil or zero `Client` returns a plain error.
 
 #### Behaviour
 
@@ -4112,16 +4120,26 @@ type AcceptConsent struct {
    removals that never happened.
 3. 401 `request_unauthorized`, 409 and 410 are `ErrInvalidChallenge`.
 4. `redirect_to` must be an absolute `http` or `https` URL with a host, because the browser is sent there.
-5. A repeated page token is refused, and consent listing stops at 50 pages; a caller looping over clients
-   bounds its own loop.
+5. A repeated page token is refused, and consent listing stops at 100 pages; a caller looping over clients
+   bounds its own loop. A page has 50 records and is read up to 16 MiB, since clients choose how long their
+   registrations and request URLs are; one over that is asked for again with 10, then with one, so a list of
+   large records takes more pages. A single record over it is an `OversizedRecordError` with its id, for the
+   application to remove it, and the token of the next page. The client's `Timeout` covers one request, so it
+   must leave Hydra the time to build a page of 50 records, however large, and to send the 16 MiB that are
+   read of it; Hydra itself cuts an answer it has not sent after 10 seconds (measured on v26.2.0).
 6. `DeleteClient`, the only method that puts a caller's id into a request path, refuses an empty id, a dot
    segment and an id that ends in a slash before it sends anything: such an id does not survive as a path
    segment, so the request would not name that client. The error matches no sentinel.
+7. `ListConsentSessions` returns what Hydra lists, which leaves out every grant whose consent request had
+   `Skip` true, and every grant accepted with a `remember_for` once that has run out (measured on v26.2.0);
+   the package sends none, another caller of the admin API may. `RevokeConsent` with `Subject` and `All`, or
+   `Subject` and `Client`, ends those too and needs no list.
 
 Duties of the application: require the consent subject to equal the signed-in one, and finish every
 other check, before accepting; run the account check again on `Skip`; choose `GrantAudience` itself and
-never copy the requested one; choose what `Reject` reveals; revoke consent sessions when a credential
-change should end delegated access. A grant or a sign-in begins when the browser follows
+never copy the requested one; choose what `Reject` reveals; revoke consent sessions, by subject and never
+from a list, when a credential change should end delegated access; bound the body of a registration in front
+of Hydra when its dynamic client registration is on. A grant or a sign-in begins when the browser follows
 the accept's redirect, and a revocation covers those that have begun: when it must also cover what was
 accepted just before it, revoke again once `ttl.login_consent_request` has passed since the accept (measured
 on v26.2.0).
@@ -4142,9 +4160,11 @@ authentication of its own.
 #### Proof
 
 Tests cover foreign 404 bodies on each call, other success statuses on removals, the granted audience,
-script redirects and pagination cycles. Fuzz targets cover the client JSON and the `Link` header. The
-real-Hydra job captures the error bodies, the 204 answers, the audience in introspection and that each answer
-to a challenge has a redirect of its own, of which the one the browser follows counts (measured on v26.2.0).
+script redirects, pagination cycles and records over the cap. Fuzz targets cover the client JSON, the `Link`
+header and the id of a record that was cut. The real-Hydra job captures what the consent list leaves out,
+both lists with records of 1 MiB and of 17 MiB, the error bodies, the 204 answers, the audience in
+introspection and that each answer to a challenge has a redirect of its own, of which the one the browser
+follows counts (measured on v26.2.0).
 
 ### 6.19 `sqlstore`: the stores on SQLite and PostgreSQL
 

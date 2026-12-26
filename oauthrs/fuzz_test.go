@@ -23,7 +23,7 @@ import (
 // ends the header.
 func FuzzBearerToken(f *testing.F) {
 	for _, s := range []string{"Bearer tok", "bearer a.b-c_d~e+f/g==", "Basic x", "Bearer ", "Bearer a b", "Bearer =", "",
-		"Bearer " + strings.Repeat("a", 4096), "Bearer " + strings.Repeat("a", 4097), "Bearer %41", "Bearer a, Bearer b"} {
+		"Bearer " + strings.Repeat("a", 4096), "Bearer " + strings.Repeat("a", 4097), "Bearer %41", "Bearer a, Bearer b", " Bearer a", "Bearer\ta"} {
 		f.Add(s, "")
 	}
 	for _, q := range []string{"access_token=x;", "access_token=x%", "a=1;access_token=x", "access%5Ftoken=x", "q=access_token"} {
@@ -36,6 +36,10 @@ func FuzzBearerToken(f *testing.F) {
 		tok, err := oauthrs.BearerToken(r)
 		if err == nil && !oauthrs.HasBearer(r) {
 			t.Fatalf("BearerToken accepted %q, which HasBearer says presented no bearer token", h)
+		}
+		bare := &http.Request{Header: http.Header{"Authorization": {strings.Trim(h, " \t")}}}
+		if oauthrs.HasBearer(r) != oauthrs.HasBearer(bare) {
+			t.Fatalf("HasBearer(%q) depends on the blanks around the value", h)
 		}
 		for _, pair := range strings.FieldsFunc(q, func(r rune) bool { return r == '&' || r == ';' }) {
 			if key, _, _ := strings.Cut(pair, "="); key == "access_token" && err == nil {

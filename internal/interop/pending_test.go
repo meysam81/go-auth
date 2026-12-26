@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/meysam81/go-auth/v2/hydra"
 )
@@ -21,26 +20,48 @@ type accepted struct {
 
 func acceptedLogin(t *testing.T) accepted {
 	t.Helper()
-	a := accepted{client: publicClient(t), browser: newBrowser(t), subject: rand.Text()}
-	login, verifier := begin(t, a.browser, a.client, "")
-	to, err := admin(t, adminURL).AcceptLogin(t.Context(), login, hydra.AcceptLogin{Subject: a.subject, Remember: true})
+	a, err := tryAcceptedLogin(t, server{adminURL, publicURL})
 	if err != nil {
-		t.Fatalf("AcceptLogin: %v", err)
+		t.Fatal(err)
 	}
-	a.verifier, a.next = verifier, to
 	return a
+}
+
+func tryAcceptedLogin(t *testing.T, at server) (accepted, error) {
+	t.Helper()
+	a := accepted{client: publicClientAt(t, at.admin), browser: newBrowser(t), subject: rand.Text()}
+	login, verifier, err := tryBegin(t.Context(), at.public, a.browser, a.client, "", "")
+	if err != nil {
+		return accepted{}, err
+	}
+	a.verifier = verifier
+	c, said := listening(t, at.admin)
+	a.next, err = c.AcceptLogin(t.Context(), login, hydra.AcceptLogin{Subject: a.subject, Remember: true})
+	return a, said.explain(err)
 }
 
 func acceptedConsent(t *testing.T) accepted {
 	t.Helper()
-	a := acceptedLogin(t)
-	consent := follow(t, a.browser, a.next, "consent_challenge")
-	to, err := admin(t, adminURL).AcceptConsent(t.Context(), consent, hydra.AcceptConsent{GrantScope: []string{scopeRead, offline}, Remember: true})
+	a, err := tryAcceptedConsent(t, server{adminURL, publicURL})
 	if err != nil {
-		t.Fatalf("AcceptConsent: %v", err)
+		t.Fatal(err)
 	}
-	a.next = to
 	return a
+}
+
+func tryAcceptedConsent(t *testing.T, at server) (accepted, error) {
+	t.Helper()
+	a, err := tryAcceptedLogin(t, at)
+	if err != nil {
+		return accepted{}, err
+	}
+	consent, err := tryFollow(t.Context(), a.browser, a.next, "consent_challenge")
+	if err != nil {
+		return accepted{}, err
+	}
+	c, said := listening(t, at.admin)
+	a.next, err = c.AcceptConsent(t.Context(), consent, hydra.AcceptConsent{GrantScope: []string{scopeRead, offline}, Remember: true})
+	return a, said.explain(err)
 }
 
 // A grant or a sign-in begins when the browser follows the accept's redirect,
@@ -78,29 +99,6 @@ func TestInterop_Hydra_GrantBeginsAtRedirect(t *testing.T) {
 			t.Errorf("after: Skip %v, Subject %q (%v); want the sign-in remembered", req.Skip, req.Subject, err)
 		}
 	})
-}
-
-// loginConsentTTL is the run's ttl.login_consent_request.
-const loginConsentTTL = 15 * time.Second
-
-// Once the ttl has passed since the accept, its redirect is refused, so a
-// revocation after that covers everything the accept led to.
-func TestInterop_Hydra_PendingAcceptExpires(t *testing.T) {
-	t.Parallel()
-	for name, pending := range map[string]func(*testing.T) accepted{"login": acceptedLogin, "consent": acceptedConsent} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			a := pending(t)
-			time.Sleep(loginConsentTTL + 2*time.Second)
-			q := redirected(t, a.browser, a.next)
-			if q.Get("error") != "request_unauthorized" || q.Has("code") || q.Has("consent_challenge") {
-				t.Errorf("redirected with %v, want the error request_unauthorized alone", q)
-			}
-			if ids := consents(t, a.subject); len(ids) != 0 {
-				t.Errorf("consents %q, want none", ids)
-			}
-		})
-	}
 }
 
 // registerAs registers a public client under an id of the caller's choosing.

@@ -59,13 +59,13 @@ func TestClient_SessionAndClientRequests(t *testing.T) {
 		{
 			name: "list the first page of clients", status: http.StatusOK, header: next, answer: `[` + client1JSON + `]`,
 			call:   func(ctx context.Context, c *hydra.Client) (any, error) { return c.ListClients(ctx, "") },
-			method: http.MethodGet, path: "/admin/clients",
+			method: http.MethodGet, path: "/admin/clients", query: "page_size=50",
 			want: hydra.ClientPage{Clients: []hydra.OAuthClient{client1}, NextPageToken: "t2"},
 		},
 		{
 			name: "list the last page of clients", status: http.StatusOK, answer: `[]`,
 			call:   func(ctx context.Context, c *hydra.Client) (any, error) { return c.ListClients(ctx, "t2") },
-			method: http.MethodGet, path: "/admin/clients", query: "page_token=t2",
+			method: http.MethodGet, path: "/admin/clients", query: "page_size=50&page_token=t2",
 			want: hydra.ClientPage{Clients: []hydra.OAuthClient{}},
 		},
 		{
@@ -179,7 +179,7 @@ func TestClient_ListConsentSessions_FollowsPages(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("sessions =\n%+v\nwant\n%+v", got, want)
 	}
-	if wantQ := []string{"subject=u+1", "page_token=t2&subject=u+1"}; !reflect.DeepEqual(*queries, wantQ) {
+	if wantQ := []string{"page_size=50&subject=u+1", "page_size=50&page_token=t2&subject=u+1"}; !reflect.DeepEqual(*queries, wantQ) {
 		t.Fatalf("queries = %q, want %q", *queries, wantQ)
 	}
 }
@@ -214,7 +214,7 @@ func TestClient_ListConsentSessions_ReadsEveryRelForm(t *testing.T) {
 func TestClient_ListConsentSessions_RefusesATruncatedList(t *testing.T) {
 	t.Parallel()
 	endless := map[string]struct{ body, next string }{}
-	for i := 0; i <= 60; i++ {
+	for i := 0; i <= 110; i++ {
 		endless[strconv.Itoa(i)] = struct{ body, next string }{`[]`, nextLink(strconv.Itoa(i + 1))}
 	}
 	endless[""] = struct{ body, next string }{`[]`, nextLink("1")}
@@ -229,8 +229,8 @@ func TestClient_ListConsentSessions_RefusesATruncatedList(t *testing.T) {
 		if err == nil || got != nil || errors.Is(err, hydra.ErrInvalidChallenge) {
 			t.Errorf("%s: got %v, err %v; want an error matching no sentinel", name, got, err)
 		}
-		if name == "endless pages" && len(*queries) != 50 {
-			t.Errorf("%s: %d requests, want the cap of 50", name, len(*queries))
+		if name == "endless pages" && len(*queries) != 100 {
+			t.Errorf("%s: %d requests, want the cap of 100", name, len(*queries))
 		}
 	}
 }

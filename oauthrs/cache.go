@@ -77,17 +77,18 @@ func (t Token) clone() Token {
 	return t
 }
 
-// flight runs one introspection per token at a time and at most max at once.
-// An entry of calls is a slot: it is taken before the goroutine starts and
-// freed when the request ends, so a flood of distinct tokens grows neither
-// requests nor goroutines, and a caller that hangs up frees nothing. The call
-// runs on a context that keeps the first caller's values but not its
-// cancellation (the client's Timeout bounds it), and every waiter stops at its
-// own context.
+// flight runs at most max introspections at once and, when shared, one per token
+// at a time. A slot is taken before the goroutine starts and freed when the
+// request ends, so a flood of distinct tokens grows neither requests nor
+// goroutines, and a caller that hangs up frees nothing. The call runs on a
+// context that keeps the first caller's values but not its cancellation (the
+// client's Timeout bounds it), and every waiter stops at its own context.
 type flight struct {
-	mu    sync.Mutex
-	max   int
-	calls map[key]*call
+	mu      sync.Mutex
+	max     int
+	running int
+	shared  bool          // a caller joins the call in flight for its token
+	calls   map[key]*call // the calls to join; empty unless shared
 }
 
 type call struct {
@@ -110,18 +111,23 @@ func (f *flight) do(ctx context.Context, k key, fn func(context.Context) verdict
 	}
 }
 
-// join returns the call in flight for k, or starts one if a slot is free.
+// join returns the call in flight for k when calls are shared, or starts one if
+// a slot is free. The answer of a call in flight may be older than its new
+// caller, so without a cache lifetime no call is shared.
 func (f *flight) join(ctx context.Context, k key, fn func(context.Context) verdict) (*call, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if c, ok := f.calls[k]; ok {
 		return c, nil
 	}
-	if len(f.calls) >= f.max {
+	if f.running >= f.max {
 		return nil, fmt.Errorf("oauthrs: introspection: all %d requests are in use", f.max)
 	}
 	c, detached := &call{done: make(chan struct{})}, context.WithoutCancel(ctx) // panics on a nil ctx, so before the slot
-	f.calls[k] = c
+	f.running++
+	if f.shared {
+		f.calls[k] = c
+	}
 	go f.run(detached, k, c, fn)
 	return c, nil
 }
@@ -138,7 +144,8 @@ func (f *flight) run(ctx context.Context, k key, c *call, fn func(context.Contex
 			c.v = verdict{err: fmt.Errorf("oauthrs: introspection: the HTTP client panicked with a %T", p)}
 		}
 		f.mu.Lock()
-		delete(f.calls, k)
+		f.running--
+		delete(f.calls, k) // this call, or none: a shared one is the only one of its token
 		f.mu.Unlock()
 		close(c.done)
 	}()

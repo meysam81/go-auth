@@ -14,6 +14,8 @@ import (
 	"github.com/meysam81/go-auth/v2/internal/outbound"
 )
 
+// maxAnswerBytes bounds every answer but a page of a list, which has its own
+// bound: maxPageBytes.
 const maxAnswerBytes = 1 << 20
 
 // ErrInvalidChallenge is every refusal of a login or consent challenge: an
@@ -44,7 +46,7 @@ func (e *statusError) Error() string {
 
 // Config configures the admin client.
 type Config struct {
-	AdminURL   string       // the admin API's base URL, such as http://hydra-admin:4445
+	AdminURL   string       // the admin API's base URL, such as http://hydra-admin:4445; no query, not even an empty one
 	HTTPClient *http.Client // required, with a Timeout; never follows a redirect
 }
 
@@ -77,8 +79,10 @@ func (c *Client) ready() error {
 }
 
 // send makes one admin request with in as its JSON body when set and returns a
-// 2xx answer; any other status is a *statusError. path is already escaped.
-func (c *Client) send(ctx context.Context, method, path string, query url.Values, in any) (outbound.Response, error) {
+// 2xx answer of at most limit bytes; any other status is a *statusError. A
+// longer answer comes cut at limit, with an error that matches
+// outbound.ErrOverLimit. path is already escaped.
+func (c *Client) send(ctx context.Context, method, path string, query url.Values, in any, limit int64) (outbound.Response, error) {
 	if err := c.ready(); err != nil {
 		return outbound.Response{}, err
 	}
@@ -102,9 +106,9 @@ func (c *Client) send(ctx context.Context, method, path string, query url.Values
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := outbound.Do(c.client, req, maxAnswerBytes)
+	resp, err := outbound.Do(c.client, req, limit)
 	if err != nil {
-		return outbound.Response{}, fmt.Errorf("hydra: %w", err)
+		return resp, fmt.Errorf("hydra: %w", err)
 	}
 	if resp.Status < 200 || resp.Status > 299 {
 		return outbound.Response{}, &statusError{method: method, path: path, status: resp.Status, body: resp.Body}
@@ -113,21 +117,21 @@ func (c *Client) send(ctx context.Context, method, path string, query url.Values
 }
 
 // do is send with a 2xx answer decoded into out.
-func (c *Client) do(ctx context.Context, method, path string, query url.Values, in, out any) (http.Header, error) {
-	resp, err := c.send(ctx, method, path, query, in)
+func (c *Client) do(ctx context.Context, method, path string, query url.Values, in, out any) error {
+	resp, err := c.send(ctx, method, path, query, in, maxAnswerBytes)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := json.Unmarshal(resp.Body, out); err != nil {
-		return nil, fmt.Errorf("hydra: %s %s: answer: %w", method, path, err)
+		return fmt.Errorf("hydra: %s %s: answer: %w", method, path, err)
 	}
-	return resp.Header, nil
+	return nil
 }
 
 // remove sends a DELETE, which is done only when Hydra answers 204: another
 // success status comes from something that removed nothing.
 func (c *Client) remove(ctx context.Context, path string, query url.Values) error {
-	resp, err := c.send(ctx, http.MethodDelete, path, query, nil)
+	resp, err := c.send(ctx, http.MethodDelete, path, query, nil, maxAnswerBytes)
 	if err != nil {
 		return err
 	}
@@ -151,7 +155,7 @@ func (c *Client) onChallenge(ctx context.Context, method, path, param, challenge
 	if challenge == "" {
 		return &failure{reason: "empty " + param}
 	}
-	_, err := c.do(ctx, method, path, url.Values{param: {challenge}}, in, out)
+	err := c.do(ctx, method, path, url.Values{param: {challenge}}, in, out)
 	var se *statusError
 	if errors.As(err, &se) && (se.unknownChallenge() || se.expiredChallenge() ||
 		se.status == http.StatusConflict || se.status == http.StatusGone) {

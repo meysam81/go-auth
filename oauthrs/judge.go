@@ -10,8 +10,13 @@ import (
 	"time"
 )
 
-// maxEntryBytes is the most a verified token may hold and still be cached.
-const maxEntryBytes = 8 << 10
+const (
+	// maxEntryBytes is the most a verified token may weigh and still be cached.
+	maxEntryBytes = 8 << 10
+	// elementBytes is what a scope or an audience element weighs beside its
+	// bytes: the string header, which an empty element has too.
+	elementBytes = 16
+)
 
 // introspection is the part of an RFC 7662 answer the rules read. A member of
 // another JSON type than its field makes the answer unreadable, which is a
@@ -133,19 +138,19 @@ func (in *Introspector) judge(ir *introspection, now time.Time) verdict {
 	case ir.Nbf > now.Add(in.leeway).Unix():
 		return verdict{err: fail("not valid yet")} // time alone makes it valid: never cached
 	}
-	return verdict{tok: ir.token(), keep: ir.size() <= maxEntryBytes}
+	tok := ir.token()
+	return verdict{tok: tok, keep: tok.weight(len(ir.Scope)) <= maxEntryBytes}
 }
 
 func refuse(reason string) verdict { return verdict{err: fail(reason), keep: true} }
 
-// size is what a cached token would hold of the members whose length the
-// server decides. The scope counts as received: the split scopes keep it alive.
-func (ir *introspection) size() int {
-	n := len(ir.Scope)
-	if string(ir.Ext) != "null" {
-		n += len(ir.Ext)
-	}
-	for _, a := range ir.Audience {
+// weight is what a cached token keeps of the answer, for every member whose
+// length the server decides: the issuer and the token use equal what the rules
+// ask for. scope is the length of the scope member as received, which the split
+// scopes keep alive.
+func (t *Token) weight(scope int) int {
+	n := len(t.Subject) + len(t.ClientID) + len(t.Ext) + scope + elementBytes*(len(t.Scopes)+len(t.Audience))
+	for _, a := range t.Audience {
 		n += len(a)
 	}
 	return n

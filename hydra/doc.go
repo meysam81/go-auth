@@ -31,13 +31,21 @@
 // answers 200 to everything removed nothing. The redirect an accept or reject
 // returns is an absolute http or https URL with a host, or an error.
 // [Client.ListConsentSessions] refuses a next page it has already read and
-// stops at 50 pages. [Client.ListClients] refuses only a page that names itself
+// stops at 100 pages. [Client.ListClients] refuses only a page that names itself
 // as the next one: a caller that loops over it bounds its own loop.
 //
 // A sign-in or a grant begins when the browser follows the accept's redirect,
-// and a list or a revocation covers those that have begun. The redirect is
-// refused once ttl.login_consent_request has passed since the accept (measured
-// on Ory Hydra v26.2.0).
+// and a revocation covers those that have begun. The redirect is refused once
+// ttl.login_consent_request has passed since the accept (measured on Ory Hydra
+// v26.2.0).
+//
+// [Client.ListConsentSessions] lists fewer: Hydra leaves out every grant whose
+// consent request had Skip true, and every grant accepted with a remember_for
+// once that has run out, live tokens or not (measured on Ory Hydra v26.2.0).
+// This package never sends a remember_for; another caller of the admin API may.
+// A sweep driven by the listed ids misses those grants. End what a subject
+// granted by the subject: [RevokeConsent] with Subject and All, or with Subject
+// and Client.
 //
 // Every method of a nil or zero [Client] returns an error that matches no
 // sentinel.
@@ -54,19 +62,43 @@
 //   - Choose what [Reject] carries: Ory Hydra v26.2.0 passes both fields to the
 //     OAuth client.
 //   - Revoke consent sessions when a credential change should end delegated
-//     access: a login session is the browser's sign-in, and the tokens belong
-//     to the consent. A grant begins when the browser follows the accept's
-//     redirect, and a revocation covers those that have begun: when it must also
-//     cover what was accepted just before it, revoke again once
-//     ttl.login_consent_request has passed since the accept (measured on Ory
-//     Hydra v26.2.0).
+//     access, by Subject and All and never from a list: a login session is the
+//     browser's sign-in, and the tokens belong to the consent. A grant begins
+//     when the browser follows the accept's redirect, and a revocation covers
+//     those that have begun: when it must also cover what was accepted just
+//     before it, revoke again once ttl.login_consent_request has passed since
+//     the accept (measured on Ory Hydra v26.2.0).
+//   - Bound the body of a registration in front of Hydra when its dynamic client
+//     registration is on: anyone can then register a client, and Ory Hydra
+//     v26.2.0 was seen to store one of 17 MiB.
+//
+// # Large records
+//
+// The two lists repeat what clients chose: a client's whole registration and,
+// for each consent, that registration again and the URL of its authorization
+// request, which may be close to 1 MiB (measured on Ory Hydra v26.2.0). They read
+// up to 16 MiB of a page and ask for 50 records; a page over that is asked for
+// again with 10, then with one. Large records so take more pages, and
+// [Client.ListConsentSessions] reaches its stop of 100 pages, an error, with
+// fewer grants. One record that alone is over 16 MiB is an
+// [*OversizedRecordError] that names it, for the application to remove, and the
+// next page. Revoking by Subject needs no list and works all the same.
+//
+// The Timeout of the *http.Client covers one request, so it must leave Hydra the
+// time to build a page of 50 records, however large, and to send the 16 MiB that
+// are read of it. One that is too short ends as a timeout: the page is not asked
+// for again with fewer records, and no record is named. The same goes for an
+// answer that Hydra itself cuts because it was not sent within 10 seconds
+// (measured on Ory Hydra v26.2.0), whatever the Timeout. The context bounds the
+// whole of [Client.ListConsentSessions], which may send many such requests.
 //
 // # Requests
 //
 // The admin API has no authentication of its own: reach it only over a
 // network the application controls. Requests go through the *http.Client the
 // application supplies, which must carry a Timeout; the client never follows
-// a redirect and never reads more than 1 MiB of an answer.
+// a redirect and never reads more than 1 MiB of an answer, or 16 MiB of a page
+// of a list.
 //
 // [Client.DeleteClient] is the only method that puts a caller's id into a
 // request path. It refuses an empty id, a dot segment ("." or "..") and an id

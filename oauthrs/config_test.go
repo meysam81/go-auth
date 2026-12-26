@@ -294,3 +294,14 @@ func TestIntrospectionAuth_Redacted(t *testing.T) {
 		}
 	}
 }
+
+// CWE-20: a bare "?" is an empty query (RFC 3986 section 3.4), and Endpoint has
+// none.
+func TestNewIntrospector_EmptyQueryRefused(t *testing.T) {
+	t.Parallel()
+	for _, end := range []string{"?", "#", "?#", "/?"} {
+		if _, err := build(func(c *oauthrs.IntrospectorConfig) { c.Endpoint += end }); err == nil {
+			t.Errorf("accepted an Endpoint that ends in %q", end)
+		}
+	}
+}

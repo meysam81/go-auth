@@ -76,6 +76,9 @@ func TestNewResource_Refuses(t *testing.T) {
 		"http resource off loopback": func(c *oauthrs.ResourceConfig) { c.Resource = "http://mcp.example.test/mcp" },
 		"fragment":                   func(c *oauthrs.ResourceConfig) { c.Resource = "https://mcp.example.test/mcp#x" },
 		"query":                      func(c *oauthrs.ResourceConfig) { c.Resource = "https://mcp.example.test/mcp?x=1" },
+		"empty query":                func(c *oauthrs.ResourceConfig) { c.Resource += "?" },
+		"empty query, root":          func(c *oauthrs.ResourceConfig) { c.Resource = "https://mcp.example.test?" },
+		"empty fragment":             func(c *oauthrs.ResourceConfig) { c.Resource += "#" },
 		"relative":                   func(c *oauthrs.ResourceConfig) { c.Resource = "/mcp" },
 		"uppercase host":             func(c *oauthrs.ResourceConfig) { c.Resource = "https://MCP.example.test/mcp" },
 		"user info":                  func(c *oauthrs.ResourceConfig) { c.Resource = "https://u@mcp.example.test/mcp" },
@@ -83,11 +86,15 @@ func TestNewResource_Refuses(t *testing.T) {
 		"unparsable":                 func(c *oauthrs.ResourceConfig) { c.Resource = "https://mcp.example.test/%zz" },
 		"no authorization server":    func(c *oauthrs.ResourceConfig) { c.AuthorizationServers = nil },
 		"authorization server http":  func(c *oauthrs.ResourceConfig) { c.AuthorizationServers = []string{"http://auth.example.test"} },
-		"no scopes":                  func(c *oauthrs.ResourceConfig) { c.ScopesSupported = nil },
-		"scope with a quote":         func(c *oauthrs.ResourceConfig) { c.ScopesSupported = []string{`re"ad`} },
-		"scope with a space":         func(c *oauthrs.ResourceConfig) { c.ScopesSupported = []string{"read write"} },
-		"duplicate scope":            func(c *oauthrs.ResourceConfig) { c.ScopesSupported = []string{"read", "read"} },
-		"documentation over http":    func(c *oauthrs.ResourceConfig) { c.ResourceDocumentation = "http://example.test/docs" },
+		"authorization server with an empty query": func(c *oauthrs.ResourceConfig) {
+			c.AuthorizationServers = []string{"https://auth.example.test", "https://auth.example.test/x?"}
+		},
+		"no scopes":                         func(c *oauthrs.ResourceConfig) { c.ScopesSupported = nil },
+		"scope with a quote":                func(c *oauthrs.ResourceConfig) { c.ScopesSupported = []string{`re"ad`} },
+		"scope with a space":                func(c *oauthrs.ResourceConfig) { c.ScopesSupported = []string{"read write"} },
+		"duplicate scope":                   func(c *oauthrs.ResourceConfig) { c.ScopesSupported = []string{"read", "read"} },
+		"documentation with an empty query": func(c *oauthrs.ResourceConfig) { c.ResourceDocumentation = "https://docs.example.test/?" },
+		"documentation over http":           func(c *oauthrs.ResourceConfig) { c.ResourceDocumentation = "http://example.test/docs" },
 	}
 	for name, edit := range tests {
 		cfg := resourceConfig()

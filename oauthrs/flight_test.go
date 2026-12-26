@@ -194,7 +194,7 @@ func TestVerify_JoinNeedsNoSlot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		entered, release := make(chan struct{}, 8), make(chan struct{})
 		in := introspector(t, plainEndpoint, func(c *oauthrs.IntrospectorConfig) {
-			c.HTTPClient, c.MaxConcurrent = stalled(entered, release, answer(nil)), 1
+			c.HTTPClient, c.MaxConcurrent, c.CacheTTL = stalled(entered, release, answer(nil)), 1, time.Second
 		})
 		errs := make(chan error, 2)
 		for range 2 {
@@ -214,6 +214,86 @@ func TestVerify_JoinNeedsNoSlot(t *testing.T) {
 		}
 		if len(entered) != 1 {
 			t.Fatalf("%d requests, want 1", len(entered))
+		}
+	})
+}
+
+// CWE-613: with CacheTTL 0 nothing is answered from the past, also not from a
+// request that was in flight before the call. A token revoked after the server
+// answered the first caller is refused to the second, whose own request runs
+// while the first is still held up.
+func TestVerify_ZeroCacheTTLNeverJoins(t *testing.T) {
+	t.Parallel()
+	for _, refusals := range []time.Duration{oauthrs.NoRefusalCache, time.Minute} {
+		synctest.Test(t, func(t *testing.T) {
+			var calls atomic.Int32
+			release := make(chan struct{})
+			in := introspector(t, plainEndpoint, func(c *oauthrs.IntrospectorConfig) {
+				c.CacheTTL, c.RefusalCacheTTL = 0, refusals
+				c.HTTPClient = &http.Client{Timeout: time.Minute, Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+					if calls.Add(1) == 1 {
+						<-release // answered while active, and slow to arrive
+						return ok(r, answer(nil)), nil
+					}
+					return ok(r, `{"active":false}`), nil
+				})}
+			})
+			first := make(chan error, 1)
+			go func() {
+				_, err := in.Verify(t.Context(), "tok")
+				first <- err
+			}()
+			synctest.Wait()
+			if calls.Load() != 1 {
+				t.Fatalf("%d requests before the second call, want 1", calls.Load())
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			tok, err := in.Verify(ctx, "tok") // the first request is still held
+			wantRefused(t, "the second caller", tok, err)
+			close(release)
+			if err := <-first; err != nil || calls.Load() != 2 {
+				t.Errorf("the first caller: %v after %d requests, want its own answer and 2", err, calls.Load())
+			}
+		})
+	}
+}
+
+// CWE-770: calls that do not join are bounded like any other: each takes a slot
+// and gives back one, also when they ask about one token.
+func TestVerify_ZeroCacheTTLTakesASlotPerCall(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const bound = 3
+		entered, release := make(chan struct{}, 3*bound), make(chan struct{})
+		in := introspector(t, plainEndpoint, func(c *oauthrs.IntrospectorConfig) {
+			c.HTTPClient, c.MaxConcurrent = stalled(entered, release, answer(nil)), bound
+		})
+		errs := make(chan error, bound)
+		for range bound {
+			go func() {
+				_, err := in.Verify(t.Context(), "shared")
+				errs <- err
+			}()
+		}
+		synctest.Wait()
+		tok, err := in.Verify(t.Context(), "shared")
+		noSentinel(t, "with every slot in use", tok, err)
+		if len(entered) != bound {
+			t.Fatalf("%d requests, want %d", len(entered), bound)
+		}
+		close(release)
+		for range bound {
+			if err := <-errs; err != nil {
+				t.Errorf("a caller with a slot got %v", err)
+			}
+		}
+		synctest.Wait()
+		for range bound + 1 {
+			if _, err := in.Verify(t.Context(), "shared"); err != nil {
+				t.Fatalf("once the slots are free: %v", err)
+			}
+			synctest.Wait()
 		}
 	})
 }

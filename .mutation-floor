@@ -34,11 +34,11 @@ audit 98
 challenge 98
 hash 98
 httpmw 97
-hydra 96.6
+hydra 96.8
 internal/outbound 98
 jwtx 98
 keyring 92
-oauthrs 97.3
+oauthrs 97.4
 recovery 94.6
 session 97.3
 store 98
