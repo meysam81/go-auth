@@ -2,7 +2,8 @@
 # Tests that neither a comment nor a build constraint lifts a package boundary: amr,
 # which may import the standard library alone, gets an import of store behind each
 # comment that the linter reads and in files that one system alone compiles, and
-# boundaries.sh must refuse it. Then the modules beside the library get one each.
+# boundaries.sh must refuse it. Then the modules beside the library get one each, and
+# last a configuration of their own that allows it.
 #
 #   .github/boundaries-test.sh
 #
@@ -82,5 +83,21 @@ for module in "${!forbidden[@]}"; do
   done
 done
 [ "$failed" -eq 0 ] || sed 's/^/  | /' <<<"$out"
+
+# golangci-lint takes the configuration nearest to the module it runs in, so one beside
+# a module may not stand in for that of the repository.
+printf 'version: "2"\nlinters:\n  settings:\n    depguard:\n      rules:\n        all:\n          list-mode: lax\n          deny:\n            - pkg: example.invalid/none\n              desc: none\n' |
+  tee "$tmp/redisstore/.golangci.yml" >"$tmp/internal/sqltest/.golangci.yml"
+rc=0
+out=$("$tmp/.github/boundaries.sh" 2>&1) || rc=$?
+for module in internal/sqltest redisstore; do
+  name="$module: a configuration of its own lifts no boundary"
+  if [ "$rc" -ne 0 ] && grep -q "boundary_linux.go:.*'${forbidden[$module]}' is not allowed.*(depguard)" <<<"$out"; then
+    echo "ok $name"
+  else
+    echo "FAIL $name: not refused, exit $rc"
+    failed=1
+  fi
+done
 
 exit "$failed"

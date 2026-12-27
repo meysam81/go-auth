@@ -37,13 +37,13 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   its own that names each package of this module it may import (`docs/design.md`
   section 2). golangci-lint drops an issue where a `nolint` comment says so, so
   `checks` runs depguard once more with `.github/boundaries.sh`, on a copy of the
-  tree in which no comment has that effect. It does so in the library's module, in
-  `internal/sqltest` and in `redisstore`, for the files compiled on linux, with cgo
-  and without, on darwin and on windows; the lint run sees those of linux/amd64
-  alone. Not seen are files for another processor or system, for darwin or windows
+  tree in which no comment has that effect and with the root's configuration alone.
+  It does so in the library's module, in `internal/sqltest` and in `redisstore`, for
+  the files compiled on linux, with cgo and without, on darwin and on windows; the
+  lint run sees those of linux/amd64 alone. Not seen are files for another processor or system, for darwin or windows
   with cgo, or behind a build tag such as `interop`. `.github/boundaries-test.sh`
-  puts a forbidden import behind each such comment, in a file for each system and in
-  each module, and expects a refusal.
+  puts a forbidden import behind each such comment, in a file for each system, in
+  each module and beside a configuration of the module's own, and expects a refusal.
 - **The Go floor.** `test` runs on the Go version go.mod declares as well as on
   the newest release, so code that needs a newer standard library fails before
   a consumer on the declared version finds out. For Go module updates, Renovate

@@ -8,7 +8,8 @@
 # no linter at all. A `//line` comment does the same by giving the file the name of a
 # test. So depguard runs alone here, on a copy of the tree in which those words mean
 # nothing. That needs no list of the spellings the linter accepts, which a search for
-# the comment would.
+# the comment would. The configuration is always that of the root: golangci-lint would
+# otherwise take one beside the module it runs in.
 #
 # Without a pattern it checks every module but those below examples/. A run of
 # golangci-lint sees only the files that are compiled on its GOOS and GOARCH, so there
@@ -38,7 +39,7 @@ lint() {
   for target in linux/1 linux/0 darwin/0 windows/0; do
     echo "${PWD#"$tmp"}/ on ${target%/*}, CGO_ENABLED=${target#*/}"
     GOOS=${target%/*} CGO_ENABLED=${target#*/} \
-      golangci-lint run --allow-parallel-runners --timeout=5m --enable-only=depguard "$@" || failed=1
+      golangci-lint run --config="$tmp/.golangci.yml" --allow-parallel-runners --timeout=5m --enable-only=depguard "$@" || failed=1
   done
 }
 
