@@ -58,6 +58,7 @@ func subtests() []subtest {
 		{name: "RefusedConsumeWritesNothing", run: refusedConsumeWritesNothing},
 		{name: "ConsumeTwoLiveMatches_GrantsNeither", run: consumeTwoLiveMatches},
 		{name: "ConsumeMatchesAnyDigest", run: consumeMatchesAnyDigest},
+		{name: "ConsumeRepeatedDigest_IsOneRecord", run: consumeRepeatedDigest},
 		{name: "InsertKeepsOlder", run: insertKeepsOlder},
 		{name: "InsertHeldDigest_ErrDuplicate", run: insertHeldDigest},
 		{name: "ReplaceLeavesOnlyTheNew", run: replaceLeavesOnlyTheNew},
@@ -72,6 +73,7 @@ func subtests() []subtest {
 		{name: "FindNeverSpends", needs: find, run: findNeverSpends},
 		{name: "FindMatchesAnyDigest", needs: find, run: findMatchesAnyDigest},
 		{name: "FindTwoLiveMatches_GrantsNeither", needs: find, run: findTwoLiveMatches},
+		{name: "FindRepeatedDigest_IsOneRecord", needs: find, run: findRepeatedDigest},
 		{name: "FindRefusals", needs: find, run: findRefusals},
 		{name: "ImportThenConsume", needs: imports, run: importThenConsume},
 		{name: "ImportHeldDigest_ErrDuplicate", needs: imports, run: importHeldDigest},
@@ -610,6 +612,53 @@ func consumeMatchesAnyDigest(t *testing.T, s *probe) {
 	})
 }
 
+// Lists that name a digest more than once, as places in the digests of one secret.
+var (
+	// Only the first digest is held.
+	oneRepeated = map[string][]int{
+		"a digest listed twice":                           {0, 0},
+		"a digest listed twice behind one not held":       {1, 0, 0},
+		"a digest listed twice around one not held":       {0, 1, 0},
+		"a digest listed three times":                     {0, 0, 0},
+		"a digest listed twice, and one not held as well": {1, 0, 1, 0},
+	}
+	// Both are.
+	twoRepeated = map[string][]int{
+		"two live records, the first listed twice":  {0, 0, 1},
+		"two live records, the second listed twice": {0, 1, 1},
+		"two live records, one around the other":    {1, 0, 1},
+		"two live records, both listed twice":       {0, 1, 0, 1},
+	}
+)
+
+func listed(digests []keyring.Digest, places []int) []keyring.Digest {
+	out := make([]keyring.Digest, len(places))
+	for i, at := range places {
+		out[i] = digests[at]
+	}
+	return out
+}
+
+// One record named twice is one record. A store that counts what was asked for takes
+// it for one secret held twice, and refuses and spends it. Two records stay two,
+// whatever is named twice.
+func consumeRepeatedDigest(t *testing.T, s *probe) {
+	for why, places := range oneRepeated {
+		digests := secret(t, s.ring)
+		r := s.record(t, s.subject(t))
+		r.Digest = digests[0]
+		s.insert(t, r, s.now)
+		s.consume(t, why, listed(digests, places), r, s.now)
+		s.spent(t, why+", again", r)
+	}
+	for why, places := range twoRepeated {
+		first, second, digests := s.twoOwners(t)
+		s.consumeNotFound(t, why, first.Purpose, listed(digests, places), s.now)
+		s.spent(t, why+", refused: the first digest alone", first)
+		s.spent(t, why+", refused: the second digest alone", second)
+	}
+}
+
 // behindDead stores a live record whose digest comes after that of a dead one,
 // once for each way to be dead, and passes both digests and the live record to
 // check.
@@ -902,6 +951,22 @@ func findTwoLiveMatches(t *testing.T, s *probe) {
 		s.consume(t, why+", after a refused Find: the first digest alone", only(first), first, s.now)
 		s.find(t, why+", with the first record spent", digests, second, s.now)
 	})
+}
+
+// The rule of consumeRepeatedDigest, for a look-up that spends nothing.
+func findRepeatedDigest(t *testing.T, s *probe) {
+	digests := secret(t, s.ring)
+	r := s.record(t, s.subject(t))
+	r.Digest = digests[0]
+	s.insert(t, r, s.now)
+	for why, places := range oneRepeated {
+		s.find(t, why, listed(digests, places), r, s.now)
+	}
+	first, _, both := s.twoOwners(t)
+	for why, places := range twoRepeated {
+		s.findNotFound(t, why, first.Purpose, listed(both, places), s.now)
+	}
+	s.consume(t, "after the look-ups", only(first), first, s.now)
 }
 
 func findRefusals(t *testing.T, s *probe) {

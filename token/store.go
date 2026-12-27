@@ -109,7 +109,8 @@ type Store interface {
 	// one. Of any number of concurrent callers exactly one gets a record. A
 	// missing, a used and an expired record and one of another purpose are all
 	// store.ErrNotFound, and none of them is written to. The UsedAt of the returned
-	// record is zero or now.
+	// record is zero or now. A digest that is listed twice is one digest, and its
+	// record one record.
 	//
 	// More than one live record is one secret held twice, perhaps for two subjects,
 	// and nothing says whose it is. That is store.ErrNotFound too, for every caller,
@@ -146,8 +147,9 @@ type Importer interface {
 // spending it.
 type Finder interface {
 	// Find returns the only live record of p among digests, else
-	// store.ErrNotFound, also when there is more than one. It writes nothing. The
-	// SQL shape, without a LIMIT that would hide a second row:
+	// store.ErrNotFound, also when there is more than one. A digest that is listed
+	// twice is one digest. It writes nothing. The SQL shape, without a LIMIT that
+	// would hide a second row:
 	//   SELECT ... FROM <tokens>
 	//   WHERE digest IN (...) AND purpose = :purpose
 	//     AND used_at IS NULL AND expires_at > :now

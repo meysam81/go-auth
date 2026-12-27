@@ -131,7 +131,39 @@ func brokenConsumes() []broken {
 		{name: "ConsumeUsedHidesLive", fails: "ConsumeMatchesAnyDigest", consume: hiddenBy((*brokenStore).rightConsume, wasUsed)},
 		{name: "ConsumeExpiredHidesLive", fails: "ConsumeMatchesAnyDigest", consume: hiddenBy((*brokenStore).rightConsume, hasExpired)},
 		{name: "ConsumeCountsDeadMatches", fails: "ConsumeMatchesAnyDigest", consume: countsDead((*brokenStore).rightConsume)},
+		// A record is one however often its digest is listed, and two are two.
+		{name: "ConsumeCountsDigests", fails: "ConsumeRepeatedDigest_IsOneRecord", consume: countsDigests((*brokenStore).rightConsume)},
+		{name: "ConsumeRepeatHidesTwoLive", fails: "ConsumeRepeatedDigest_IsOneRecord", consume: repeatHidesTwo(true)},
 	}
+}
+
+// countsDigests refuses a record whose digest was listed more than once, as if each
+// place in the list were a record.
+func countsDigests(read readFunc) readFunc {
+	return func(s *brokenStore, p token.Purpose, digests []keyring.Digest, now time.Time) (token.Record, error) {
+		r, err := read(s, p, digests, now)
+		listed := 0
+		for _, d := range digests {
+			if err == nil && bytes.Equal(d, r.Digest) {
+				listed++
+			}
+		}
+		if listed > 1 {
+			return token.Record{}, store.ErrNotFound
+		}
+		return r, err
+	}
+}
+
+// repeatHidesTwo grants the first of two records when the list repeats a digest.
+func repeatHidesTwo(mark bool) readFunc {
+	return notAtZero(func(s *brokenStore, p token.Purpose, digests []keyring.Digest, now time.Time) (token.Record, error) {
+		pick := theOne
+		if len(distinct(digests)) < len(digests) {
+			pick = pickFirst
+		}
+		return readPicking(isLive, mark, pick)(s, p, digests, now)
+	})
 }
 
 // refusesTwo is a Consume that refuses two live matches and spends those that
@@ -496,6 +528,8 @@ func brokenFinds() []broken {
 			}
 			return r, err
 		}},
+		{name: "FindCountsDigests", fails: "FindRepeatedDigest_IsOneRecord", find: countsDigests((*brokenStore).rightFind)},
+		{name: "FindRepeatHidesTwoLive", fails: "FindRepeatedDigest_IsOneRecord", find: repeatHidesTwo(false)},
 		{name: "FindRefusesLaterIssued", fails: "InstantsDecideNotTheWallClock", find: findWhere(issuedByNow)},
 		{name: "FindReturnsUsed", fails: "FindRefusals", find: findWhere(func(r *token.Record, p token.Purpose, now time.Time) bool {
 			return r.Purpose == p && r.ExpiresAt.After(now)
