@@ -84,13 +84,15 @@
 // recorded also matches audit.ErrNotRecorded; a grant is then not handed out, and a
 // removal stands.
 //
-// When the answer of a store write is lost, nobody holds the token it made. The
-// token the client presented is then judged as before, or, if a rotation was
-// activated, gets the same successor inside the window. If a re-authentication
-// was written, the old token is unknown and the user signs in again. Such a call
-// revokes no session that somebody holds. After a re-authentication the family is
-// then live under its new stamp, so an access token that names it is judged by
-// that one: see [Manager.Reauthenticate].
+// When the answer of a store write is lost, nobody holds the token it made. After
+// Create, Rotate and Activate the token the client presented is judged as before, or,
+// if a rotation was activated, gets the same successor inside the window; such a call
+// revokes no session that somebody holds. A re-key whose answer is lost is followed by a
+// revoke of the session, because its record may hold the new stamp by then and nobody
+// can tell which token is live: the user signs in again. If that revoke fails too, the
+// error says that the family may still be live. After a re-key that was written it is
+// then live under its new stamp, so an access token that names it is judged by that
+// one: see [Manager.Reauthenticate].
 //
 // # What the application keeps to
 //
