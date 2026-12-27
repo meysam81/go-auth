@@ -147,7 +147,9 @@ drivers never enter the library's dependency graph, its `go.sum`, or
 `.dependency-footprint`. All test the code of this tree: `internal/sqltest` and
 `redisstore` replace `github.com/meysam81/go-auth/v2` with it, and the browser test
 builds `examples/passkeys` from it. The root `go test ./...` does not reach them;
-their jobs run `go vet`, `go mod tidy -diff` and the tests. A change to the root
+their jobs run `go vet`, `go mod tidy -diff` and the tests. `internal/sqltest` and
+`redisstore` are linted with the root's configuration, named in the step, so that one
+beside the module does not replace it. A change to the root
 `go.mod` can change `internal/sqltest/go.mod` and `redisstore/go.mod` too: run
 `go mod tidy` there (Renovate does it with `gomodTidyAll`).
 

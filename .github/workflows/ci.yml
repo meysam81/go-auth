@@ -668,7 +668,8 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
           version: v2.15
-          args: --timeout=5m
+          # Named, or golangci-lint would take a configuration beside the module instead.
+          args: --timeout=5m --config=../../.golangci.yml
           working-directory: internal/sqltest
       # -parallel 4: the tests count their connections, and four broken variants at
       # a time are what the server has room for (docs/ci.md).
@@ -802,7 +803,8 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
           version: v2.15
-          args: --timeout=5m
+          # Named, or golangci-lint would take a configuration beside the module instead.
+          args: --timeout=5m --config=../.golangci.yml
           working-directory: redisstore
       - name: Upload coverage to Codecov
         if: matrix.topology == 'cluster'
