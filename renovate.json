@@ -14,9 +14,16 @@
   "postUpdateOptions": ["gomodTidyAll"],
   "packageRules": [
     {
-      "description": "A library's go directive is every consumer's minimum Go, so it is raised by hand only. This switches off the go directive updates that the shared preset turns on; module updates and the Go version pins outside go.mod are unaffected.",
+      "description": "A library's go directive is every consumer's minimum Go: only patch releases are proposed for it and for a toolchain line, and the minor version is raised by hand (the next rule). Without separateMinorPatch the newest minor release hides the patch releases. Module updates and the Go version pins outside go.mod are unaffected.",
       "matchManagers": ["gomod"],
-      "matchDepTypes": ["golang"],
+      "matchDepTypes": ["golang", "toolchain"],
+      "separateMinorPatch": true
+    },
+    {
+      "description": "No major or minor release for the go directive or a toolchain line. A security alert on a toolchain line overrides this.",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["golang", "toolchain"],
+      "matchUpdateTypes": ["major", "minor"],
       "enabled": false
     },
     {
