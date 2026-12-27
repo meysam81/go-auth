@@ -4292,9 +4292,11 @@ hold NUL are refused; flow `Take` answers `store.ErrNotFound` for such an id or 
    the subject row (`Discard`, `RevokeSubject`, `Purge`, `DeleteSubject`, an enrolment) can deadlock with a
    `Create` of the same slot. Begin such a transaction with `RevokeSubject`, `Purge` or the enrolment, then
    `Consume`, then `Discard` or `DeleteSubject`: these two delete the challenge, so before `Consume` they
-   leave it nothing to end. That order leaves one deadlock: `Consume` gives its receipts back and so holds
-   their counters, and a `Spend` or `Consume` of another challenge charged to one of them holds that
-   challenge, which `Discard` or `DeleteSubject` wants, and waits for the counter.
+   leave it nothing to end. In that order `Consume` gives its receipts back and so holds their counters, and
+   two deadlocks are left. A `Spend` or `Consume` of another challenge charged to one of these counters holds
+   that challenge, which `Discard` or `DeleteSubject` wants, and waits for the counter. And a call that holds
+   another counter of the subject, such as a `Charge` of two, waits for one of these, while `DeleteSubject`
+   waits for the one that call holds.
 9. **Writes that must survive a failed request are refused on a bound handle**, before anything is
    written, because the caller's rollback would undo them:
 
@@ -4522,8 +4524,9 @@ as it was stored, and `challenge` and `session`, which read the record, refuse a
 `Migrate` applies the missing steps in one transaction, serialised across replicas by an advisory lock
 (PostgreSQL) or an immediate transaction (SQLite). On a new SQLite file replicas can fail before that lock:
 SQLite refuses the change to WAL at once while another connection writes, whatever the busy timeout is
-(measured on 3.54.1). Such a start has written nothing and can be made again; on a file in WAL mode each
-waits for the one before it. A newer database is accepted only when its recorded
+(measured on 3.54.1). Such a start has written nothing and can be made again; on a file in WAL mode,
+with a busy timeout on every connection, each waits for the one before it. A newer database is accepted
+only when its recorded
 `readable_from` is not above what this release knows. On PostgreSQL, tables that stand in a later schema
 of `search_path` than the first, where new ones are created, are refused: a second, empty set would hide
 them. The error names the schema that holds the tables and asks for it to stand first in `search_path`.
@@ -4660,7 +4663,8 @@ and every shard of a ring.
 
 Each answers every case as the `sqlstore` statement of the same name, so both stores agree on every row of
 the `session` outcome table. One case is an exception: `Counter.Hit` refuses a window under one microsecond,
-which `sqlstore` counts in a window that is closed when it opens.
+which `sqlstore` counts; its instants are whole microseconds, so such a window is closed when it opens or
+ends at the next one.
 
 | Method                                     | Guarantee                                                                                          |
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------- |
