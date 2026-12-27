@@ -149,7 +149,10 @@ what its row lists, beside the standard library.
 "Built" is on the `v2` branch today; "changes designed" means that this document already describes more of
 it than the branch holds. The imports are those of the designed package.
 
-`internal/roundtrip` and `internal/mutant` serve the suites. `internal/sqltest` is a test module;
+`internal/roundtrip` and `internal/mutant` serve the suites. `internal/verdicts` holds the list of the
+errors a caller acts on: beside what its row lists, each package with a sentinel other than
+`store.ErrNotFound` imports it to register its own, and a store error that carries one the method's
+contract does not name is an outage, kept as text only. `internal/sqltest` is a test module;
 `internal/interop` holds tests behind the `interop` build tag.
 
 **Order of work.** A wave starts when the one before it has merged; inside a wave the packages are
@@ -2470,7 +2473,10 @@ before the change, or a stolen session could restart, with each change, every wi
    and `Ticket` without the other, or a `Ticket` with a `Since` or `AuthTime`, is a programming error.
 2. Read the state; whole check against `Since`; nothing written on refusal.
 3. `Rekey` on the generation of step 1. Lost: refused if the family ended, else
-   retry.
+   retry. An error leaves unknown whether the new token was written, and nobody
+   holds it, so it revokes the family. If that revoke fails too, the error says
+   that the family may still be live and carries both causes. Every revoke of
+   steps 3 to 6 runs without the caller's cancellation and under a new deadline.
 4. Read again, whole check; any failure revokes the family, whose new token was
    never delivered.
 5. Record; if it cannot be, revoke the family.
@@ -2616,8 +2622,8 @@ credential material. A replay rate per family and every reuse detection are
 worth an alert. A refusal that cannot be recorded keeps its sentinel and
 also matches `audit.ErrNotRecorded`; a grant that cannot be recorded is not
 handed out and a removal stands, both returning only `ErrNotRecorded`. An error of a store or a callback
-that carries a sentinel of this package, `audit.ErrNotRecorded`, `store.ErrDuplicate` or
-`keyring.ErrOpen` is kept as text only, so an outage matches none of them.
+that carries a sentinel of any package but `store.ErrNotFound` is kept as text only, so an outage matches
+none of them; `ErrPurged` alone, from `Create`, is an answer.
 
 Dependencies: standard library, `keyring`, `audit`, `store`, `amr`.
 
@@ -2633,6 +2639,9 @@ Dependencies: standard library, `keyring`, `audit`, `store`, `amr`.
   as stored bytes, never against a fresh digest under the active key.
 - A response lost after a re-authentication or restamp, or for longer than the
   grace window after a refresh, signs the user out.
+- When the revoke after a failed `Rekey`, or after a failure behind it, fails
+  too, the family may stay live, under its old token or under its new stamp and
+  one nobody holds, until a revoke, a credential change or a limit ends it.
 - An application that does not raise the epoch can revive a refused session if
   a revoke is lost. `Restamp` cannot tell which session added a credential, nor
   `Reauthenticate` when a proof was made.
@@ -2653,6 +2662,8 @@ re-authentication and restamp has a test that fails when the step is removed,
 including credential changes between the two readings and a revoke left out with the epoch held fixed.
 The confirmation ticket, the exact epoch step, the replay refused by admission and the withdrawn
 stand-in each have their own attack test (`TestReauth_ByTokenRefusesStampStaleBeforeTheWrite`,
+`TestReauth_RekeyErrorRevivesNoStaleFamily_CWE613`, `TestReauth_RekeyErrorAndTheCallerIsGone_CWE613`,
+`TestReauth_RekeyErrorAndTheRevokeFails`,
 `TestReauth_ByTokenRefusesChangeBetweenCommitAndRecord`, `TestReauth_ByTokenWithoutTicketRefused`,
 `TestReauth_ByTokenRefusesCallerAuthTime`, `TestReauth_TicketBoundToFamilyGenerationProofAndWindow`,
 `TestRestamp_RefusesEpochRaisedTwice`, `TestRestamp_SuspendedAddedProvesNothing`, `TestReplay_AdmitRefusalRevokes`,
@@ -3106,8 +3117,8 @@ nothing; an incomplete credential state.
 stage the `Expect` does not accept, and an exhausted challenge, all with `ErrInvalidChallenge`. A full
 counter is `*LockedError`. A lost compare-and-set is `ErrInvalidChallenge`; a method already recorded
 (other than `mfa`) is `ErrProofRequired`, since a second code from one sheet is not a second proof. A store
-failure matches no sentinel, and one that carries a sentinel of this package, `audit.ErrNotRecorded`,
-`store.ErrDuplicate` or `keyring.ErrOpen` is kept as text only; a logger failure matches
+failure matches no sentinel, and one that carries a sentinel of any package but `store.ErrNotFound` is kept
+as text only; a logger failure matches
 `audit.ErrNotRecorded`, beside the refusal's own sentinel when the call would have refused.
 
 A store that answers against its contract is a failure of the same kind and grants nothing. After a spend
@@ -3123,7 +3134,7 @@ record with a proof of a kind this release does not know is such an answer where
 | `Create`  | one open challenge per (subject, class, session); the new one replaces the old in one upsert                                                                                     |
 | `Find`    | returns the unexpired record whose current digest matches, else not-found; writes nothing                                                                                        |
 | `Spend`   | the challenge attempt and every charge, or nothing; never over a limit however many callers race                                                                                 |
-| `Advance` | applies only on the current digest, live, within `HardExpiresAt`; removes the other record of the new slot, writes and refunds as one unit, or changes nothing and answers false |
+| `Advance` | applies only on the current digest, subject and session, live, within `HardExpiresAt`; clears the new slot, writes and refunds as one unit, or changes nothing and answers false |
 | `Consume` | ends the challenge once, with its refunds                                                                                                                                        |
 | `Charge`  | `Spend` without a challenge                                                                                                                                                      |
 | `Refund`  | one attempt per receipt, only inside the window it came from, never below zero                                                                                                   |
@@ -3250,7 +3261,8 @@ expired and changed exchanges, and the staged-recovery orders, the last against 
 in the package's tests; the example application carries the handler orders. `authtest/challengetest`
 round-trips every field and races seven methods, `Create`, `Spend`, `Advance`, `Consume`, `Charge`,
 `Refund` and `Discard`, with forced interleavings, and its mutant stores (a cap summed over rows, a counter read then
-written, `Advance` unconditioned or leaving two records, among others) must fail it. The library holds no
+written, `Advance` unconditioned, applied for another subject or session, or leaving two records, among
+others) must fail it. The library holds no
 database driver, so the SQL of the contract runs on a model of row locks at `READ COMMITTED` that is held
 to what PostgreSQL 17.12 answered for the same pairs of statements. Fuzz: `FuzzHandoffToken`,
 `FuzzExchange_NeverOverBudget` (beside a plain model), `FuzzStoredRecord_FailsClosed` and
