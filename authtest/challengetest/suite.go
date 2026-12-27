@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -87,6 +88,8 @@ var subtests = []subtest{
 	{"AdvanceWritesTheWholeStep", advanceWritesTheWholeStep},
 	{"AdvanceWritesEmptyValues", advanceWritesEmptyValues},
 	{"AdvanceRefusals", advanceRefusals},
+	{"AdvanceOfAnotherSubjectRefused", advanceOfAnotherSubjectRefused},
+	{"AdvanceOfAnotherSessionRefused", advanceOfAnotherSessionRefused},
 	{"AdvanceHardLimitBoundary", advanceHardLimitBoundary},
 	{"AdvanceKeepsOrResetsAttempts", advanceKeepsOrResetsAttempts},
 	{"AdvanceMovesTheSlot", advanceMovesTheSlot},
@@ -1121,6 +1124,84 @@ func advanceRefusals(t *testing.T, p *probe) {
 		p.count(t, why, p.whole(), 2, exact)
 	}
 	p.advance(t, "none of these", good, exact, true)
+}
+
+func advanceOfAnotherSubjectRefused(t *testing.T, p *probe) {
+	names := append(spellings(p.subject), p.h.NewSubject(t))
+	others := make([]owner, len(names))
+	for i, subject := range names {
+		others[i] = owner{subject, "family-1"}
+	}
+	p.refusesOthers(t, others[0], others[1:], owner{p.h.NewSubject(t), "family-1"})
+}
+
+func advanceOfAnotherSessionRefused(t *testing.T, p *probe) {
+	names := append(spellings("family-"), "")
+	others := make([]owner, len(names))
+	for i, session := range names {
+		others[i] = owner{p.subject, session}
+	}
+	p.refusesOthers(t, others[0], others[1:], owner{p.subject, "a family without a challenge"})
+}
+
+// owner is what an Advance names beside the challenge it moves.
+type owner struct{ subject, session string }
+
+// refusesOthers requires an Advance that has the id and the digest of a challenge
+// of mine, and names one of others or stranger as its owner, to be answered as one
+// with an id nobody has: false, and nothing is written, deleted or given back.
+// Each of others has a challenge in both slots such an Advance points at, stranger
+// has none.
+func (p *probe) refusesOthers(t *testing.T, mine owner, others []owner, stranger owner) {
+	t.Helper()
+	classes := []challenge.Class{challenge.StepUp, challenge.Recovery} // stay in the class, move to another
+	of := func(o owner, class challenge.Class, attempts int) challenge.Record {
+		r := p.build(t, class, o.session, exact)
+		r.Subject, r.Attempts = o.subject, attempts
+		p.create(t, &r, exact)
+		return r
+	}
+	r, inMyWay := of(mine, challenge.StepUp, 2), of(mine, challenge.Recovery, 1)
+	kept := make(map[owner][]challenge.Record, len(others))
+	for _, o := range others {
+		for _, class := range classes {
+			kept[o] = append(kept[o], of(o, class, 1))
+		}
+	}
+	receipts := p.take(t, p.whole(), 2, exact)
+	try := func(why string, a *challenge.Advance, named []challenge.Record) {
+		t.Helper()
+		a.Next = p.digest(t)
+		p.advance(t, why, a, exact, false)
+		p.gone(t, why+": the digest it was to have", exact, a.Next)
+		p.holds(t, why+": the challenge", &r, exact)
+		p.holds(t, why+": the other one of its owner", &inMyWay, exact)
+		for i := range named {
+			p.holds(t, why+": one of the owner it names", &named[i], exact)
+		}
+		p.count(t, why, p.whole(), 2, exact)
+	}
+	var good *challenge.Advance
+	for _, class := range classes {
+		good = p.into(t, &r, class, exact)
+		good.Refund, good.ResetAttempts = receipts, true
+		unknown := *good
+		unknown.ID = p.build(t, challenge.StepUp, "", exact).ID
+		try("an id nobody has, into "+class.String(), &unknown, nil)
+		for _, o := range append(slices.Clone(others), stranger) {
+			a := *good
+			a.Subject, a.Session = o.subject, o.session
+			try(fmt.Sprintf("a challenge of %q, named as one of %q, into %v", mine, o, class), &a, kept[o])
+		}
+	}
+	p.advance(t, "the owner of the challenge", good, exact, true)
+	p.holds(t, "the owner of the challenge", after(&r, good), exact)
+	p.gone(t, "the one it replaced", exact, inMyWay.Token)
+	for _, records := range kept {
+		for i := range records {
+			p.holds(t, "another owner", &records[i], exact)
+		}
+	}
 }
 
 func advanceHardLimitBoundary(t *testing.T, p *probe) {

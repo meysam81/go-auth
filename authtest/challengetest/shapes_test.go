@@ -250,7 +250,8 @@ func (u *unit) delete(where func(*challenge.Record) bool) (int, error) {
 
 func (u *unit) step(a *challenge.Advance, now time.Time) (int, error) {
 	done, err := rewrite(u, &u.db.challenges, func(r *challenge.Record) bool {
-		return r.ID == a.ID && bytes.Equal(r.Token, a.Token) && r.ExpiresAt.After(now) && !r.HardExpiresAt.Before(a.ExpiresAt)
+		return r.ID == a.ID && bytes.Equal(r.Token, a.Token) && r.ExpiresAt.After(now) && !r.HardExpiresAt.Before(a.ExpiresAt) &&
+			r.Subject == a.Subject && r.Session == a.Session
 	}, func(r challenge.Record) *challenge.Record { r = stepped(r, a); r = cloneRecord(&r); return &r }, distinct)
 	return len(done), err
 }
@@ -317,6 +318,8 @@ type parts struct {
 	chargesOutsideItsUnit                 bool // the charges of a Spend commit one by one
 	falseAdvanceKeepsTheDelete            bool // no rollback after the UPDATE that affects no row
 	lockedWithoutARead                    bool // a refused statement is OutcomeLocked
+	advanceIgnoresSubject                 bool // the UPDATE without that condition
+	advanceIgnoresSession                 bool
 }
 
 func newStatements(p parts, between func()) *statementStore {
@@ -558,7 +561,7 @@ func (s *statementStore) Advance(_ context.Context, a challenge.Advance, now tim
 		if s.advanceWithoutLock {
 			call(s.between)
 		}
-		n, err := u.step(&a, now)
+		n, err := u.step(s.named(&a), now)
 		if err != nil {
 			return false, err
 		}
@@ -569,6 +572,21 @@ func (s *statementStore) Advance(_ context.Context, a challenge.Advance, now tim
 		return true, s.refunds(u, a.Refund, nil)
 	})
 	return applied && err == nil, err
+}
+
+// named returns a with the owner that the UPDATE of this store compares: that of
+// the record itself where it has no such condition.
+func (s *statementStore) named(a *challenge.Advance) *challenge.Advance {
+	out := *a
+	for _, r := range committed(s.db, &s.db.challenges) {
+		if r.ID == a.ID && s.advanceIgnoresSubject {
+			out.Subject = r.Subject
+		}
+		if r.ID == a.ID && s.advanceIgnoresSession {
+			out.Session = r.Session
+		}
+	}
+	return &out
 }
 
 func (s *statementStore) Consume(_ context.Context, id string, handle keyring.Digest, refund []challenge.Receipt, now time.Time) (bool, error) {
@@ -671,6 +689,8 @@ func TestStatedShapes_WithoutAPartFail(t *testing.T) {
 		bad("CapAsASumOverRecords", "InterleavedSpend/LastPlace", parts{capAsASum: true}),
 		bad("SpendChargesOutsideItsUnit", "SpendLocked_ChangesNothing", parts{chargesOutsideItsUnit: true}),
 		bad("FalseAdvanceKeepsTheDelete", "AdvanceRefusals", parts{falseAdvanceKeepsTheDelete: true}),
+		bad("AdvanceIgnoresSubject", "AdvanceOfAnotherSubjectRefused", parts{advanceIgnoresSubject: true}),
+		bad("AdvanceIgnoresSession", "AdvanceOfAnotherSessionRefused", parts{advanceIgnoresSession: true}),
 	)
 }
 
