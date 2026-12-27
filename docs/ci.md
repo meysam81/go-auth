@@ -48,7 +48,11 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   the newest release, so code that needs a newer standard library fails before
   a consumer on the declared version finds out. For Go module updates, Renovate
   proposes only versions that build on that version (`constraintsFiltering` in
-  `renovate.json` on `main`); tool pins in the workflows are not filtered.
+  `renovate.json` on `main`, the only one Renovate reads); tool pins in the
+  workflows are not filtered. For the `go` directive itself, and a `toolchain` line
+  should one appear, it proposes patch releases alone, which carry the security
+  fixes: the minor version is raised by hand. A security alert is the exception: one
+  whose fix needs a newer minor version may still propose it for a `toolchain` line.
 - **32-bit platforms.** `build` runs `go vet ./...` for 386 and arm, with
   the `interop` tag and without it, which compiles every package of the library's
   module and its tests there. It does the same for `internal/sqltest` and
@@ -123,7 +127,12 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   without the race detector, which distorts time and under which they skip. They
   compare medians with each other, never with a number of seconds, and measure a
   case outside the band again. The step fails when either did not run.
-- **The release.** Squash merges take the pull request's title and leave the
+- **The release.** `release-please` tags and releases with the workflow's own token,
+  and opens or updates the release pull request with the token of a GitHub App (the
+  variable `RELEASE_APP_CLIENT_ID` and the secret `RELEASE_APP_PRIVATE_KEY`), because a
+  pull request opened with the workflow's token starts no checks. Without the App it
+  falls back to that token, and the pull request waits for a `ci-gate` that never
+  reports. Squash merges take the pull request's title and leave the
   body out (the settings below), so the commit release-please reads is exactly
   the title `pr-title` checked. The release pull request cannot merge without
   `ci-gate` either, short of the bypass described below, so the change behind a
