@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/meysam81/go-auth/v2/internal/outbound"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 )
 
 // maxAnswerBytes bounds every answer but a page of a list, which has its own
@@ -22,7 +23,7 @@ const maxAnswerBytes = 1 << 20
 // empty one, one Hydra says it does not hold (404 with its own error body),
 // one it answers 401 request_unauthorized (expired), and, defensively, 409 and
 // 410, which Ory Hydra v26.2.0 was not seen to send.
-var ErrInvalidChallenge = errors.New("hydra: invalid challenge")
+var ErrInvalidChallenge = verdicts.Register(errors.New("hydra: invalid challenge"))
 
 // failure matches ErrInvalidChallenge and carries a reason for logs only.
 type failure struct{ reason string }

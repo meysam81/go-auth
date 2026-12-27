@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 )
 
 // ErrNotFound answers a missing, expired or consumed record alike. The cases
@@ -12,7 +14,7 @@ var ErrNotFound = errors.New("store: not found")
 
 // ErrDuplicate means the unique key the method names is held, and nothing
 // else.
-var ErrDuplicate = errors.New("store: duplicate")
+var ErrDuplicate = verdicts.Register(errors.New("store: duplicate"))
 
 // Flow is one piece of ceremony state, which the application persists without
 // interpreting. Its zero value has an expiry in the past and is never

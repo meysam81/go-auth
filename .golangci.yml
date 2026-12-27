@@ -96,6 +96,7 @@ linters:
           list-mode: strict
           allow:
             - $gostd
+            - github.com/meysam81/go-auth/v2/internal/verdicts$
 
         webauthn:
           files:
@@ -107,6 +108,7 @@ linters:
             - github.com/meysam81/go-auth/v2/amr$
             - github.com/meysam81/go-auth/v2/audit$
             - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/internal/verdicts$
             - github.com/go-webauthn/webauthn/
 
         audit:
@@ -117,6 +119,7 @@ linters:
           allow:
             - $gostd
             - github.com/meysam81/go-auth/v2/amr$
+            - github.com/meysam81/go-auth/v2/internal/verdicts$
 
         keyring:
           files:
@@ -125,6 +128,7 @@ linters:
           list-mode: strict
           allow:
             - $gostd
+            - github.com/meysam81/go-auth/v2/internal/verdicts$
             - golang.org/x/crypto/chacha20poly1305$
 
         totp:
@@ -138,6 +142,7 @@ linters:
             - github.com/meysam81/go-auth/v2/audit$
             - github.com/meysam81/go-auth/v2/store$
             - github.com/meysam81/go-auth/v2/amr$
+            - github.com/meysam81/go-auth/v2/internal/verdicts$
 
         attempt:
           files:
@@ -148,6 +153,7 @@ linters:
             - $gostd
             - github.com/meysam81/go-auth/v2/keyring$
             - github.com/meysam81/go-auth/v2/audit$
+            - github.com/meysam81/go-auth/v2/internal/verdicts$
 
         jwtx:
           files:
@@ -158,6 +164,7 @@ linters:
             - $gostd
             - github.com/meysam81/go-auth/v2/amr$
             - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/internal/verdicts$
 
         token:
           files:
@@ -169,6 +176,7 @@ linters:
             - github.com/meysam81/go-auth/v2/keyring$
             - github.com/meysam81/go-auth/v2/audit$
             - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/internal/verdicts$
 
         oauthrs:
           files:
@@ -178,6 +186,7 @@ linters:
           allow:
             - $gostd
             - github.com/meysam81/go-auth/v2/internal/outbound$
+            - github.com/meysam81/go-auth/v2/internal/verdicts$
 
         hash:
           files:
@@ -186,6 +195,7 @@ linters:
           list-mode: strict
           allow:
             - $gostd
+            - github.com/meysam81/go-auth/v2/internal/verdicts$
             - golang.org/x/crypto/argon2$
             - golang.org/x/crypto/bcrypt$
 
@@ -197,6 +207,7 @@ linters:
           allow:
             - $gostd
             - github.com/meysam81/go-auth/v2/internal/outbound$
+            - github.com/meysam81/go-auth/v2/internal/verdicts$
 
         internal/outbound:
           files:
@@ -222,6 +233,14 @@ linters:
           allow:
             - $gostd
 
+        internal/verdicts:
+          files:
+            - "${base-path}/internal/verdicts/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+
         session:
           files:
             - "${base-path}/session/*.go"
@@ -233,6 +252,7 @@ linters:
             - github.com/meysam81/go-auth/v2/audit$
             - github.com/meysam81/go-auth/v2/keyring$
             - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/internal/verdicts$
 
         challenge:
           files:
@@ -245,6 +265,7 @@ linters:
             - github.com/meysam81/go-auth/v2/audit$
             - github.com/meysam81/go-auth/v2/keyring$
             - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/internal/verdicts$
 
         recovery:
           files:
@@ -257,6 +278,7 @@ linters:
             - github.com/meysam81/go-auth/v2/audit$
             - github.com/meysam81/go-auth/v2/store$
             - github.com/meysam81/go-auth/v2/amr$
+            - github.com/meysam81/go-auth/v2/internal/verdicts$
 
         httpmw:
           files:
@@ -530,6 +552,7 @@ linters:
             - "!${base-path}/internal/outbound/*.go"
             - "!${base-path}/internal/mutant/*.go"
             - "!${base-path}/internal/roundtrip/*.go"
+            - "!${base-path}/internal/verdicts/*.go"
             - "!${base-path}/redisstore/*.go"
             - "!${base-path}/authtest/*.go"
             - "!${base-path}/authtest/attempttest/*.go"

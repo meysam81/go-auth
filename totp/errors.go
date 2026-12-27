@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/store"
 )
@@ -12,10 +13,10 @@ import (
 var (
 	// ErrInvalidCode answers a wrong, replayed, malformed or unenrolled code
 	// alike.
-	ErrInvalidCode = errors.New("totp: invalid code")
+	ErrInvalidCode = verdicts.Register(errors.New("totp: invalid code"))
 	// ErrLocked answers a secret with no attempt left. A caller reaches it only
 	// after a first factor.
-	ErrLocked = errors.New("totp: locked")
+	ErrLocked = verdicts.Register(errors.New("totp: locked"))
 )
 
 // failure matches exactly one sentinel of this package and, when its event

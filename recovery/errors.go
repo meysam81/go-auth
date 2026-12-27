@@ -5,12 +5,13 @@ import (
 	"fmt"
 
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
 // ErrInvalidCode answers a wrong, spent, malformed or unenrolled code alike.
-var ErrInvalidCode = errors.New("recovery: invalid code")
+var ErrInvalidCode = verdicts.Register(errors.New("recovery: invalid code"))
 
 // failure matches exactly one sentinel of this package and, when its event could
 // not be recorded, the error that says so.

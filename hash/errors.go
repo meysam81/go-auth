@@ -4,15 +4,17 @@ package hash
 import (
 	"errors"
 	"fmt"
+
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 )
 
 var (
 	// ErrMismatch is every refusal of Verify and Equalise.
-	ErrMismatch = errors.New("hash: mismatch")
+	ErrMismatch = verdicts.Register(errors.New("hash: mismatch"))
 	// ErrRejected answers a password Check refuses.
-	ErrRejected = errors.New("hash: password rejected")
+	ErrRejected = verdicts.Register(errors.New("hash: password rejected"))
 	// ErrUnsupported answers an import string of an unknown format or out-of-bounds parameters.
-	ErrUnsupported = errors.New("hash: unsupported encoding")
+	ErrUnsupported = verdicts.Register(errors.New("hash: unsupported encoding"))
 )
 
 // failure matches one sentinel and carries the failed check for logs. The

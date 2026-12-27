@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/store"
 )
@@ -13,11 +14,11 @@ import (
 var (
 	// ErrInvalidChallenge answers a bad, stale, expired, consumed, unexpected or
 	// exhausted challenge alike.
-	ErrInvalidChallenge = errors.New("challenge: invalid challenge")
+	ErrInvalidChallenge = verdicts.Register(errors.New("challenge: invalid challenge"))
 	// ErrLocked is a full budget; reachable only after a first proof.
-	ErrLocked = errors.New("challenge: locked")
+	ErrLocked = verdicts.Register(errors.New("challenge: locked"))
 	// ErrProofRequired means the rule is not met: ask for the missing factor.
-	ErrProofRequired = errors.New("challenge: proof required")
+	ErrProofRequired = verdicts.Register(errors.New("challenge: proof required"))
 )
 
 // LockedError matches ErrLocked and says whose budget is full and until when.

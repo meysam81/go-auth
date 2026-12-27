@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 )
 
 // Count is the hits of the open window and the instant it closes. The zero
@@ -62,7 +64,7 @@ type Marks interface {
 }
 
 // ErrExceeded is the one refusal of a [Limiter].
-var ErrExceeded = errors.New("attempt: budget exceeded")
+var ErrExceeded = verdicts.Register(errors.New("attempt: budget exceeded"))
 
 // exceeded matches ErrExceeded. unrecorded is what audit.Record answered: a
 // refusal whose event was lost is still a refusal.

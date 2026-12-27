@@ -5,12 +5,13 @@ import (
 	"fmt"
 
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
 // ErrInvalidToken answers every refused token alike.
-var ErrInvalidToken = errors.New("token: invalid token")
+var ErrInvalidToken = verdicts.Register(errors.New("token: invalid token"))
 
 // failure matches ErrInvalidToken and carries a reason for logs only.
 type failure struct{ reason string }

@@ -5,21 +5,22 @@ import (
 	"fmt"
 
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
 var (
 	// ErrInvalidSession answers every refused Verify, VerifyFamily and Refresh.
-	ErrInvalidSession = errors.New("session: invalid session")
+	ErrInvalidSession = verdicts.Register(errors.New("session: invalid session"))
 	// ErrRefused answers a mint, re-authentication or restamp that was not allowed.
-	ErrRefused = errors.New("session: refused")
+	ErrRefused = verdicts.Register(errors.New("session: refused"))
 	// ErrRetry means another request holds the step: retry shortly and keep the credential.
-	ErrRetry = errors.New("session: retry")
+	ErrRetry = verdicts.Register(errors.New("session: retry"))
 	// ErrConflict means SetAttrs lost a compare-and-set: read and try again.
-	ErrConflict = errors.New("session: conflict")
+	ErrConflict = verdicts.Register(errors.New("session: conflict"))
 	// ErrPurged is what Store.Create returns for a purged subject.
-	ErrPurged = errors.New("session: subject purged")
+	ErrPurged = verdicts.Register(errors.New("session: subject purged"))
 )
 
 // RefusedError matches ErrRefused and carries why, for the application to

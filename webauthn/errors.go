@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -13,19 +14,19 @@ var (
 	// the two documented exceptions, ErrUnknownCredential and
 	// ErrCloneSuspected: an unknown subject, a subject without the credential,
 	// and a wrong proof alike. A failure matches exactly one of the three.
-	ErrInvalidCredentials = errors.New("webauthn: invalid credentials")
+	ErrInvalidCredentials = verdicts.Register(errors.New("webauthn: invalid credentials"))
 
 	// ErrUnknownCredential is returned by a discoverable sign-in when the
 	// presented credential or user handle maps to no subject. A failure
 	// matches exactly one sentinel. The error's text says which of the two
 	// missed; it is for logs only, never for a client.
-	ErrUnknownCredential = errors.New("webauthn: unknown credential")
+	ErrUnknownCredential = verdicts.Register(errors.New("webauthn: unknown credential"))
 
 	// ErrCloneSuspected is returned when a valid signature of a credential that
 	// is not backup eligible carried a counter that did not advance past a
 	// non-zero stored counter (equal or lower), and for every later valid signature of a credential so marked. The error
 	// is a *CloneSuspectedError. A failure matches exactly one sentinel.
-	ErrCloneSuspected = errors.New("webauthn: clone suspected")
+	ErrCloneSuspected = verdicts.Register(errors.New("webauthn: clone suspected"))
 )
 
 // CloneSuspectedError is every ErrCloneSuspected failure: errors.Is matches
