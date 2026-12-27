@@ -25,8 +25,9 @@ if f[2] and tonumber(f[2]) > tonumber(ARGV[1]) then return f end
 return false`)
 
 // Hit counts one attempt under key, which is 1 to 256 bytes. It opens a window
-// that closes at now+window when none is open at now. After an error the attempt
-// may have been counted, and the caller refuses it.
+// that closes at now+window when none is open at now. A window shorter than a
+// microsecond, the unit in which its close is kept, is refused and counts nothing.
+// After an error the attempt may have been counted, and the caller refuses it.
 func (s *Counter) Hit(ctx context.Context, key string, window time.Duration, now time.Time) (c attempt.Count, err error) {
 	defer func() { err = annotate("Counter.Hit", err) }()
 	closes := now.Add(window)
