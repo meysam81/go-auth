@@ -135,6 +135,26 @@ func (s *brokenStore) Replace(ctx context.Context, sheet recovery.Sheet, now tim
 		return err
 	}
 	key := s.key(sheet.Subject)
+	if namesTwice(sheet.Digests) {
+		switch s.fault {
+		case "ReplaceTakesADigestTwice":
+		case "ReplaceMergesADigestTwice":
+			var once []keyring.Digest
+			for _, d := range sheet.Digests {
+				if !slices.ContainsFunc(once, d.Equal) {
+					once = append(once, d)
+				}
+			}
+			sheet.Digests = once
+		case "ReplaceADigestTwiceIsDuplicate":
+			return store.ErrDuplicate
+		case "RefusedReplaceDropsTheOldSheet":
+			s.access(func() { delete(s.rows, key); delete(s.codes, key) })
+			return errTwice
+		default:
+			return errTwice
+		}
+	}
 	row, codes := s.stored(sheet, now)
 	held := false
 	upsert := func() {
@@ -508,6 +528,10 @@ var singleCallFaults = []caught{
 	{"ReplaceKeepsTheOldCreatedAt", "ReplaceDropsTheOldCodes"},
 	{"ReplaceKeepsTheLastOldCode", "ReplaceDropsTheOldCodes"},
 	{"ReplaceKeepsUsedMarks", "ReplaceStartsUnused"},
+	{"ReplaceTakesADigestTwice", "ReplaceRefusesADigestTwice"},
+	{"ReplaceMergesADigestTwice", "ReplaceRefusesADigestTwice"},
+	{"ReplaceADigestTwiceIsDuplicate", "ReplaceRefusesADigestTwice"},
+	{"RefusedReplaceDropsTheOldSheet", "ReplaceRefusesADigestTwice"},
 	{"FindIgnoresSubject", "OtherSubjectUntouched"},
 	{"SpendIgnoresSubject", "OtherSubjectUntouched"},
 	{"StatusIgnoresSubject", "OtherSubjectUntouched"},
