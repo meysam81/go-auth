@@ -196,6 +196,10 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            internal/sqltest/go.sum
+            redisstore/go.sum
       - name: Build library
         run: go build -v ./...
       # An int holds 32 bits there, so a constant or a conversion that fits it here may
@@ -208,6 +212,8 @@ jobs:
             echo "::group::$arch"
             GOARCH=$arch go vet ./...
             GOARCH=$arch go vet -tags interop ./...
+            (cd internal/sqltest && GOARCH=$arch go vet ./...)
+            (cd redisstore && GOARCH=$arch go vet ./...)
             echo "::endgroup::"
           done
 
