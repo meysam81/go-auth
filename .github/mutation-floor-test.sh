@@ -16,7 +16,10 @@ export PATH="$tmp/bin:$PATH"
 mkdir "$tmp/bin"
 cat >"$tmp/bin/gremlins" <<'STUB'
 #!/usr/bin/env bash
-# Like gremlins, no mutant means no report and exit 0.
+# Like gremlins, no mutant means no report and exit 0. LEAVES is a file that a mutant
+# leaves behind, and WORKERS the only number of workers a case accepts.
+[ -z "${LEAVES:-}" ] || touch "$LEAVES"
+[ -z "${WORKERS:-}" ] || [[ " $* " == *" --workers=$WORKERS "* ]] || exit 1
 for arg in "$@"; do case $arg in --output=*) out=${arg#--output=} ;; esac; done
 [ -n "${VERDICTS:-}" ] || exit 0
 jq -cn --arg v "$VERDICTS" '{files: [{file_name: "a.go", mutations: [
@@ -25,6 +28,31 @@ jq -cn --arg v "$VERDICTS" '{files: [{file_name: "a.go", mutations: [
 STUB
 chmod +x "$tmp/bin/gremlins"
 
+# Like the tests of redisstore, it fails without a server only in CI, and a server that
+# something else changed fails it.
+cat >"$tmp/redis_test.go" <<'TEST'
+package redisstore
+
+import (
+	"os"
+	"testing"
+)
+
+func TestServer(t *testing.T) {
+	if os.Getenv("REDIS") == "" {
+		if os.Getenv("CI") == "true" {
+			t.Fatal("no server")
+		}
+		t.Skip("no server")
+	}
+	if _, err := os.Stat("changed"); err == nil {
+		t.Fatal("the server is not as it was")
+	}
+}
+
+func TestVariants_FailAsTheyMust(t *testing.T) { t.Fatal("a broken store") }
+TEST
+
 failed=0
 
 # t <name> <"ok" or the message it must fail with> <edit> <script arguments...>
@@ -32,7 +60,7 @@ t() {
   local name=$1 want=$2 edit=$3 out rc=0 verdict=FAIL
   shift 3
   rm -rf "$tmp/m"
-  mkdir -p "$tmp/m/.github" "$tmp/m/one" "$tmp/m/two" "$tmp/m/helper" "$tmp/m/sqlstore" "$tmp/m/internal/sqltest"
+  mkdir -p "$tmp/m/.github" "$tmp/m/one" "$tmp/m/two" "$tmp/m/helper" "$tmp/m/sqlstore" "$tmp/m/internal/sqltest" "$tmp/m/redisstore"
   cp "$script" "$tmp/m/.github/"
   printf 'module example.com/m\n\ngo 1.26\n' >"$tmp/m/go.mod"
   for pkg in one two helper sqlstore; do echo "package $pkg" >"$tmp/m/$pkg/a.go"; done
@@ -41,6 +69,10 @@ t() {
   printf 'module example.com/m/internal/sqltest\n\ngo 1.26\n\nrequire example.com/m v0.0.0\n\nreplace example.com/m => ../..\n' >"$tmp/m/internal/sqltest/go.mod"
   : >"$tmp/m/internal/sqltest/go.sum"
   printf '# comment\nsqlstore 95\n' >"$tmp/m/internal/sqltest/.mutation-floor"
+  echo 'package redisstore' >"$tmp/m/redisstore/a.go"
+  cp "$tmp/redis_test.go" "$tmp/m/redisstore/a_test.go"
+  printf 'module example.com/redisstore\n\ngo 1.26\n' >"$tmp/m/redisstore/go.mod"
+  printf '# comment\n. 95\n' >"$tmp/m/redisstore/.mutation-floor"
   (cd "$tmp/m" && eval "$edit")
   out=$("$tmp/m/.github/mutation-floor.sh" "$@" 2>&1) || rc=$?
   if [ "$want" = ok ]; then
@@ -121,5 +153,24 @@ VERDICTS='KILLED*1' \
   t 'sql-check: package without a floor' 'has no floor' : sql-check one
 VERDICTS='KILLED*1' \
   t 'sql-check: the tests fail without a mutant' 'FAIL' 'printf "package sqltest\n\nimport \"testing\"\n\nfunc TestIt(t *testing.T) { t.Fatal() }\n" >internal/sqltest/a_test.go' sql-check sqlstore
+
+redis='redisstore/.mutation-floor'
+t 'redis-list: complete file' ok : redis-list
+t 'redis-list: package without a line' "no line in $redis for: new" 'mkdir redisstore/new && echo "package new" >redisstore/new/a.go' redis-list
+t 'redis-list: the package without a line' "no line in $redis for: ." "echo 'new 98' >$redis; mkdir redisstore/new && echo 'package new' >redisstore/new/a.go" redis-list
+t 'redis-list: line without a package' "$redis names packages that do not exist: one" "echo 'one 98' >>$redis" redis-list
+t 'redis-list: repeated line' 'once per package' "echo '. 1' >>$redis" redis-list
+t 'redis-list: a comment that switches mutators off' 'remove the //nomutant comment' 'echo "//nomutant:all" >>redisstore/a.go' redis-list
+export REDIS=here WORKERS=1 GREMLINS_WORKERS=2
+VERDICTS='KILLED*19,LIVED*1' \
+  t 'redis-check: at the floor' ok : redis-check .
+VERDICTS='KILLED*18,LIVED*1' \
+  t 'redis-check: just below the floor' 'below its floor of 95 %' : redis-check .
+VERDICTS='KILLED*1' \
+  t 'redis-check: package without a floor' 'has no floor' : redis-check one
+VERDICTS='KILLED*1' LEAVES=changed \
+  t 'redis-check: a mutant leaves the server changed' 'may have failed for that' : redis-check .
+VERDICTS='KILLED*1' REDIS='' CI='' \
+  t 'redis-check: no server' 'no server' : redis-check .
 
 exit "$failed"

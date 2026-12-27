@@ -1,0 +1,11 @@
+# Mutation-efficacy floor of this module, in percent; .mutation-floor at the root explains
+# the format and the rule. Measured with the command CI runs, on a single node:
+#
+#   .github/mutation-floor.sh redis-check .
+#
+# 99.39: 164 of 165 mutants killed. The other one makes the decoder forget that a record
+# is malformed; tests fail on it, but a loop that collects the errors then grows until
+# the limit on memory ends the run, so gremlins gives no verdict. 16 more are not counted:
+# they sit in the constants and in the declarations of the scripts, for which Go measures
+# no coverage. As at the root, the floor is two points below what was measured.
+. 97.3

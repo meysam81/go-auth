@@ -37,10 +37,13 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   its own that names each package of this module it may import (`docs/design.md`
   section 2). golangci-lint drops an issue where a `nolint` comment says so, so
   `checks` runs depguard once more with `.github/boundaries.sh`, on a copy of the
-  tree in which no comment has that effect. `.github/boundaries-test.sh` puts a
-  forbidden import behind each such comment and expects a refusal. Both runs see
-  the files compiled on linux/amd64, so not one that a build constraint leaves out
-  there.
+  tree in which no comment has that effect. It does so in the library's module, in
+  `internal/sqltest` and in `redisstore`, for the files compiled on linux, with cgo
+  and without, on darwin and on windows; the lint run sees those of linux/amd64
+  alone. Not seen are files for another processor or system, for darwin or windows
+  with cgo, or behind a build tag such as `interop`. `.github/boundaries-test.sh`
+  puts a forbidden import behind each such comment, in a file for each system and in
+  each module, and expects a refusal.
 - **The Go floor.** `test` runs on the Go version go.mod declares as well as on
   the newest release, so code that needs a newer standard library fails before
   a consumer on the declared version finds out. For Go module updates, Renovate
@@ -48,7 +51,8 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   `renovate.json` on `main`); tool pins in the workflows are not filtered.
 - **32-bit platforms.** `build` runs `go vet ./...` for 386 and arm, with
   the `interop` tag and without it, which compiles every package of the library's
-  module and its tests there. Nothing runs on them.
+  module and its tests there. It does the same for `internal/sqltest` and
+  `redisstore`, which have no such tag. Nothing runs on them.
 - **How much the tests reach.** `test` compares the statement coverage of each
   package with its line in `.coverage-floor`; a line that is not one package and
   one number, once per package, fails, and so does a package without a line. The
@@ -57,7 +61,8 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   refusal: that each test is still there is for the review to see.
 - **The floors themselves.** Every gate reads its floors from the change it
   tests, so a change that lowers one passes. Whether it may is left to the review:
-  `checks` compares the four floor files with the base branch and prints a warning
+  `checks` compares the floor files of the root, of `internal/sqltest` and of
+  `redisstore` with the base branch and prints a warning
   for each floor that is lower or gone. The warning does not fail the job.
 - **The parsers.** `packages` lists every package with a fuzz target, and
   `fuzz` runs one job for each: 30 seconds per target, with
@@ -87,6 +92,14 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   good; that file names the mutants which only PostgreSQL reaches, and the
   `sql-store` job runs the same tests there. Locally:
   `.github/mutation-floor.sh sql-check sqlstore`.
+- **The mutants of `redisstore`.** `redis-mutation` runs its tests on a single Redis
+  node, against the floor in `redisstore/.mutation-floor`. The tests change settings of
+  the server, so the mutants run one after the other. They run once without a mutant
+  before, and fail when there is no server; and once after, because a mutant that dies
+  in the middle of a test can leave the server changed, and then what looks like a
+  killed mutant proves nothing. Left out are the tests that run broken scripts. Locally,
+  with a server that nothing else uses:
+  `GOAUTH_TEST_REDIS_ADDR=127.0.0.1:6379 .github/mutation-floor.sh redis-check .`.
 - **The gates.** `packages` first feeds the scripts behind the gates what they
   must refuse or report: `.github/mutation-floor-test.sh`,
   `.github/coverage-floor-test.sh`, `.github/floor-changes-test.sh`,
@@ -181,8 +194,10 @@ their jobs run `go vet`, `go mod tidy -diff` and the tests. A change to the root
 
   `GOAUTH_TEST_REDIS_BOUND=1` adds a session of 1,000,000 refreshes, which takes
   several hundred megabytes on the server; the job runs it as a step of its own that
-  fails when the test did not run. The module has its own `.coverage-floor` and
-  `.dependency-footprint` (`.github/dependency-footprint.sh -w redisstore`).
+  fails when the test did not run. The module has its own `.coverage-floor`,
+  `.mutation-floor` and `.dependency-footprint`
+  (`.github/dependency-footprint.sh -w redisstore`), and `checks` holds it to its package
+  boundary.
 
   Its `go.mod` requires a merged commit of the library and replaces it with this
   tree; a consumer's build ignores the `replace`. When a pull request changes that
@@ -203,10 +218,11 @@ between nights, and zizmor's online audits (an action pinned to a commit outside
 its repository, an action version with an advisory), which the gate leaves out
 so it cannot go red on a network failure. It also repeats the gate's
 `hydra-interop` job. Every Monday the same file runs
-mutation testing (gremlins) on every package with a floor and writes the test
-efficacy and every surviving mutant into one run summary; the floors are
-enforced by the gate, not here, and it has no database, so for `sqlstore` it
-reports what `mutation` does. A failure, a timeout included, opens one issue per run and branch,
+mutation testing (gremlins) on every package of the library's module with a floor and
+writes the test efficacy and every surviving mutant into one run summary; the floors
+are enforced by the gate, not here, and it has no database, so for `sqlstore` it
+reports what `mutation` does.
+A failure, a timeout included, opens one issue per run and branch,
 `nightly: failing on <branch>` or `mutation: failing on <branch>`, with the label
 `scheduled-run`, and later failures comment on it; close it once the cause is
 fixed. An issue with that title that the workflow did not open, or that has lost

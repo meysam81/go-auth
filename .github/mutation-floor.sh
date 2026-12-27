@@ -14,6 +14,13 @@
 # the tests of internal/sqltest added, on SQLite, against the floors in
 # internal/sqltest/.mutation-floor.
 #
+#   .github/mutation-floor.sh redis-list
+#   .github/mutation-floor.sh redis-check <package>
+#
+# The same for the module redisstore, whose package is `.`, against the floors in
+# redisstore/.mutation-floor. GOAUTH_TEST_REDIS_ADDR names a server that nothing else uses
+# meanwhile (.github/redis-server.sh starts one).
+#
 # Needs gremlins, at the version ci.yml pins, and jq on PATH.
 set -euo pipefail
 
@@ -43,18 +50,18 @@ refuse_config() {
   [ -z "$found" ] || fail "no mutator may be switched off in the source; remove the //nomutant comment from ${found//$'\n'/ }"
 }
 
-# list <floors> <package pattern> fails closed in both directions, like the coverage
+# list <floors> <package pattern> [module directory] fails closed in both directions, like the coverage
 # gate: a package with no line looks the same as one no test pins, and a line whose
 # package is gone is what a rename that lost its gate leaves behind.
 list() {
-  local floors=$1 pattern=$2 module have want bad
+  local floors=$1 pattern=$2 dir=${3-.} module have want bad
   refuse_config
   [ -f "$floors" ] || fail "$floors does not exist"
   bad=$(awk '!/^[[:space:]]*(#|$)/ && (NF != 2 || $2 !~ /^([0-9]+(\.[0-9]+)?|none)$/ || ($2 != "none" && ($2 + 0 <= 0 || $2 + 0 > 100)) || seen[$1]++)' "$floors")
   [ -z "$bad" ] || fail "$floors: a line is '<package> <percent above 0, at most 100>' or '<package> none', once per package: ${bad//$'\n'/, }"
-  module=$(go list -m)
+  module=$(go -C "$dir" list -m)
   # A package without Go files outside its tests has nothing to mutate.
-  have=$(go list -f '{{if .GoFiles}}{{.ImportPath}}{{end}}' "$pattern" | sed "s|^${module}/||" | LC_ALL=C sort)
+  have=$(go -C "$dir" list -f '{{if .GoFiles}}{{.ImportPath}}{{end}}' "$pattern" | sed "s|^${module}/||; s|^${module}\$|.|" | LC_ALL=C sort)
   want=$(awk '!/^[[:space:]]*(#|$)/ { print $1 }' "$floors" | LC_ALL=C sort)
   bad=$(LC_ALL=C comm -23 <(printf '%s\n' "$have") <(printf '%s\n' "$want"))
   [ -z "$bad" ] || fail "no line in $floors for: ${bad//$'\n'/ }"
@@ -65,10 +72,10 @@ list() {
   printf '%s\n' "$bad"
 }
 
-# floor <floors> <package pattern> <package> reads one floor, from a file that list accepts.
+# floor <floors> <package pattern> <package> [module directory] reads one floor, from a file that list accepts.
 floor() {
   local floor
-  list "$1" "$2" >/dev/null
+  list "$1" "$2" "${4-.}" >/dev/null
   floor=$(awk -v pkg="$3" '$1 == pkg { print $2 }' "$1")
   [[ "$floor" =~ ^[0-9] ]] || fail "$3 has no floor in $1"
   printf '%s\n' "$floor"
@@ -118,6 +125,27 @@ sql_check() {
   judge "$pkg" "$floor" "$tmp/report"
 }
 
+redis_check() {
+  local pkg=$1 floor
+  floor=$(floor redisstore/.mutation-floor ./... "$pkg" redisstore)
+  tmp=$(mktemp -d)
+  cd redisstore
+  # The tests of the broken scripts are left out: they must see their own tests fail.
+  GOFLAGS="$GOFLAGS -failfast -skip=^TestVariants_"
+  # Without a server the tests skip, unless CI is true. Then they fail, and gremlins, which
+  # runs them once without a mutant, stops there.
+  export CI=true
+  # One worker: the tests change settings of the server while they run. The limit on
+  # memory ends a mutant that collects errors in a loop without an end.
+  gremlins unleash --workers=1 --timeout-min=300s --test-memory-limit=4G --exclude-files=/ \
+    --output="$tmp/report" "./$pkg"
+  # A mutant that dies in the middle of a test leaves the server as that test had set it,
+  # and the tests of every mutant after it could fail for that reason alone.
+  go test -count=1 "./$pkg" ||
+    fail "$pkg: the tests fail on the server that the mutants used; a mutant counted as killed may have failed for that"
+  judge "$pkg" "$floor" "$tmp/report"
+}
+
 # judge <package> <floor> <report of gremlins>
 judge() {
   local pkg=$1 floor=$2 report=$3 counts killed counted score
@@ -151,5 +179,7 @@ case "${1:-}" in
   check) check "${2:?package}" ;;
   sql-list) list internal/sqltest/.mutation-floor ./sqlstore/... ;;
   sql-check) sql_check "${2:?package}" ;;
-  *) fail "usage: $0 list | check <package> | sql-list | sql-check <package>" ;;
+  redis-list) list redisstore/.mutation-floor ./... redisstore ;;
+  redis-check) redis_check "${2:?package}" ;;
+  *) fail "usage: $0 list | sql-list | redis-list | check <package> | sql-check <package> | redis-check <package>" ;;
 esac
