@@ -4,10 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/internal/verdicts"
-	"github.com/meysam81/go-auth/v2/keyring"
-	"github.com/meysam81/go-auth/v2/store"
 )
 
 // ErrInvalidToken answers every refused token alike.
@@ -25,15 +22,10 @@ func (f *failure) Is(target error) bool { return target == ErrInvalidToken }
 
 // broken reports a dependency that failed inside op. It is no answer about a
 // token, and what it was asked to do may not have happened, so an error that
-// carries a sentinel a caller acts on is kept as text only: a revocation that
+// carries a sentinel of any package is kept as text only: a revocation that
 // failed must not read as one that stands.
 func broken(op string, err error) error {
-	for _, sentinel := range []error{ErrInvalidToken, audit.ErrNotRecorded, store.ErrDuplicate, keyring.ErrOpen} {
-		if errors.Is(err, sentinel) {
-			return fmt.Errorf("token: %s: %s", op, fmt.Sprint(err))
-		}
-	}
-	return fmt.Errorf("token: %s: %w", op, err)
+	return fmt.Errorf("token: %s: %w", op, verdicts.Outage(err))
 }
 
 // unlogged reports that op did its work and its event was lost. It matches

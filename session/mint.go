@@ -9,6 +9,7 @@ import (
 
 	"github.com/meysam81/go-auth/v2/amr"
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 	"github.com/meysam81/go-auth/v2/keyring"
 )
 
@@ -102,7 +103,7 @@ func (m *Manager) Mint(ctx context.Context, st Store, cr CredentialReader, ad Ad
 	// An error of Create ends the call without a revoke: a family it may have
 	// written stays pending, and nobody can activate it.
 	err = st.Create(ctx, r, row, c.now)
-	if errors.Is(err, ErrPurged) {
+	if verdicts.Is(err, ErrPurged) {
 		return Issued{}, m.refuse(ctx, "", audit.ReasonNotAdmitted, "")
 	}
 	if err != nil {

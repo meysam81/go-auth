@@ -26,22 +26,36 @@ func carrying() map[string]error {
 	return out
 }
 
-// The attack: a store built on another one, or on this package, fails with an
-// error that carries a sentinel, and an outage reads as a verdict on the person.
-// ErrUnknownCredential is the one an application answers by having the browser
-// delete the passkey (CWE-755).
-func TestStoreError_CarryingASentinelIsNoVerdict_CWE755(t *testing.T) {
-	t.Parallel()
+// storeFault is one method of a store that fails, and the ceremonies that call it.
+type storeFault struct {
+	method string
+	kinds  []string
+	begin  bool // the Begin calls it
+	fault  func(r *trial, err error)
+}
+
+// ready returns a ceremony of kind that is about to make the call.
+func (f *storeFault) ready(t *testing.T, kind string) (r *trial, run func(*testing.T) error) {
+	t.Helper()
+	if f.method == "MarkCloneSuspected" {
+		r = regressing(t, kind)
+	} else {
+		r = newTrial(t, kind, nil)
+	}
+	if f.begin {
+		return r, r.tryBegin
+	}
+	r.begin(t)
+	r.answer(t)
+	return r, r.finish
+}
+
+func storeFaults() []storeFault {
 	list := func(r *trial, err error) {
 		r.creds = listOverride{r.creds, func(string, string) ([]webauthn.Credential, error) { return nil, err }}
 	}
 	registration := []string{webauthn.KindRegistration}
-	for _, tc := range []struct {
-		method string
-		kinds  []string
-		begin  bool // the Begin calls it
-		fault  func(r *trial, err error)
-	}{
+	return []storeFault{
 		{"Put", allKinds, true, func(r *trial, err error) { r.flows = putOutage{r.flows, err} }},
 		{"Ensure", []string{webauthn.KindRegistration, webauthn.KindSecondFactor}, true, func(r *trial, err error) {
 			r.handles = ensureOverride{HandleStore: r.handles, err: err}
@@ -59,7 +73,16 @@ func TestStoreError_CarryingASentinelIsNoVerdict_CWE755(t *testing.T) {
 		{"Insert", registration, false, func(r *trial, err error) {
 			r.creds = insertOverride{r.creds, func(webauthn.Credential) error { return err }}
 		}},
-	} {
+	}
+}
+
+// The attack: a store built on another one, or on this package, fails with an
+// error that carries a sentinel, and an outage reads as a verdict on the person.
+// ErrUnknownCredential is the one an application answers by having the browser
+// delete the passkey (CWE-755).
+func TestStoreError_CarryingASentinelIsNoVerdict_CWE755(t *testing.T) {
+	t.Parallel()
+	for _, tc := range storeFaults() {
 		for _, kind := range tc.kinds {
 			t.Run(tc.method+"/"+name(kind), func(t *testing.T) {
 				t.Parallel()
@@ -67,19 +90,7 @@ func TestStoreError_CarryingASentinelIsNoVerdict_CWE755(t *testing.T) {
 					if tc.method == "Insert" && errors.Is(carried, store.ErrDuplicate) {
 						continue // there it is the answer that the credential id is held
 					}
-					var r *trial
-					if tc.method == "MarkCloneSuspected" {
-						r = regressing(t, kind)
-					} else {
-						r = newTrial(t, kind, nil)
-					}
-					run := r.finish
-					if tc.begin {
-						run = r.tryBegin
-					} else {
-						r.begin(t)
-						r.answer(t)
-					}
+					r, run := tc.ready(t, kind)
 					tc.fault(r, carried)
 					r.h.log.reset()
 					err := run(t)

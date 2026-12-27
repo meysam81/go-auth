@@ -17,11 +17,11 @@
 //  4. A hit and a mark are committed before the compare, on a store that no
 //     transaction of the request can roll back. A sign-in that rolls back on
 //     failure would erase its own count and allow unlimited guessing.
-//  5. An error of a store refuses the request. So does a count that no open window
-//     has: fewer than one hit, or a close at or before now. Password sign-in is
-//     then unavailable, never unthrottled. A store's error that carries
-//     ErrExceeded, audit.ErrNotRecorded or keyring.ErrOpen is kept as text only: a
-//     Lift that failed does not read as one that stands.
+//  5. An error of a store refuses the request. So does a count that no open
+//     window has: fewer than one hit, or a close at or before now. Password
+//     sign-in is then unavailable, never unthrottled. A store's error that
+//     carries a sentinel of any package of this module but store.ErrNotFound is
+//     kept as text only: a Lift that failed does not read as one that stands.
 //  6. [ErrExceeded] is the one refusal of a Limiter. The [Count] comes with it and
 //     says when to come back; with any other error it is zero. Begin answers with
 //     a [Decision] and not with a refusal, and on any error its [Gate] is zero.

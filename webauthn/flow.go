@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 
@@ -12,6 +11,7 @@ import (
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -82,7 +82,7 @@ func (rp *RP) takeFlow(ctx context.Context, flows store.FlowStore, e Expect, kin
 	}
 	f, err := flows.Take(ctx, e.FlowID, kind, rp.now())
 	switch {
-	case errors.Is(err, store.ErrNotFound):
+	case verdicts.Is(err, store.ErrNotFound):
 		return flowPayload{}, fail(ErrInvalidCredentials, audit.ReasonFlow, "flow missing, expired, already used or of another ceremony", nil)
 	case err != nil:
 		return flowPayload{}, infra("take flow", err)

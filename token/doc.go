@@ -48,10 +48,11 @@
 // confused deputy, CWE-441). The refused Consume spends them all; in a caller's
 // transaction that lasts only if the caller commits.
 //
-// An infrastructure failure wraps the error of the store and never matches
-// ErrInvalidToken, nor audit.ErrNotRecorded or keyring.ErrOpen, nor, except from
-// Import, store.ErrDuplicate: an error that carries one is kept as text only. A
-// failed Invalidate does not read as one that stands.
+// An infrastructure failure wraps the error of the store and matches no sentinel of
+// any package of this module but store.ErrNotFound, which passes through where it is
+// no answer: an error that carries another one is kept as text only. So a failed
+// Invalidate does not read as one that stands. From Import, store.ErrDuplicate is an
+// answer, unless another sentinel is beside it.
 //
 // # Events
 //

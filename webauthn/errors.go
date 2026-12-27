@@ -6,7 +6,6 @@ import (
 
 	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/internal/verdicts"
-	"github.com/meysam81/go-auth/v2/store"
 )
 
 var (
@@ -89,17 +88,13 @@ func fail(sentinel error, why audit.Reason, reason string, cause error) error {
 }
 
 // infra builds an infrastructure failure: it says which step failed and matches
-// no sentinel a caller acts on. A cause that carries one is kept as text only:
-// store.ErrDuplicate is an answer about a credential from Insert alone. A store that fails with ErrUnknownCredential has looked
-// nothing up, and an application answers that one by having the browser delete
-// the passkey. Any other cause stays reachable.
+// no sentinel a caller acts on. A cause that carries one of any package is kept as
+// text only: store.ErrDuplicate is an answer about a credential from Insert alone. A
+// store that fails with ErrUnknownCredential has looked nothing up, and an
+// application answers that one by having the browser delete the passkey. Any other
+// cause stays reachable.
 func infra(step string, cause error) error {
-	for _, sentinel := range []error{ErrInvalidCredentials, ErrUnknownCredential, ErrCloneSuspected, audit.ErrNotRecorded, store.ErrDuplicate} {
-		if errors.Is(cause, sentinel) {
-			return fmt.Errorf("webauthn: %s: %s", step, fmt.Sprint(cause))
-		}
-	}
-	return fmt.Errorf("webauthn: %s: %w", step, cause)
+	return fmt.Errorf("webauthn: %s: %w", step, verdicts.Outage(cause))
 }
 
 func (f *failure) Error() string {

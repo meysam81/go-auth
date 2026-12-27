@@ -136,8 +136,9 @@
 // # Errors
 //
 // Every verification failure matches exactly one of ErrInvalidCredentials,
-// ErrUnknownCredential and ErrCloneSuspected; branch on those with errors.Is. A
-// store that fails matches none of them, whatever its error carries: one that
-// carries a sentinel, audit.ErrNotRecorded or, except from Insert,
-// store.ErrDuplicate is kept as text only. An error's text carries the reason for logs only; never send it to a client.
+// ErrUnknownCredential and ErrCloneSuspected; branch on those with errors.Is. A store
+// that fails matches none of them, whatever its error carries: one that carries a
+// sentinel of any package of this module but store.ErrNotFound is kept as text only.
+// From Insert, store.ErrDuplicate is an answer, unless another sentinel is beside it.
+// An error's text carries the reason for logs only; never send it to a client.
 package webauthn

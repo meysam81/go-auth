@@ -224,19 +224,22 @@ func TestImport_TrailingBitsAreIgnored(t *testing.T) {
 	}
 }
 
-// The answer that the subject has a record is one answer, whatever else the error of
-// the store carries (CWE-755).
+// The answer that the subject has a record is one answer, with what the store said as
+// text. Beside a sentinel of another meaning it is no answer: an error that carries both
+// is an outage (CWE-755).
 func TestImport_HeldAlreadyMatchesNothingElse(t *testing.T) {
 	t.Parallel()
-	s := newScene(t)
-	s.st.fails = func(int, string) error {
-		return fmt.Errorf("unique index: %w", errors.Join(store.ErrDuplicate, totp.ErrInvalidCode, totp.ErrLocked, audit.ErrNotRecorded))
-	}
-	got, err := s.importSecret(t, inBase32(random(t, 20)), 0)
-	wantPlain(t, "Import", err)
-	wantZero(t, "Import", got)
-	if !errors.Is(err, store.ErrDuplicate) || !strings.Contains(err.Error(), "unique index") {
-		t.Errorf("error = %v, want store.ErrDuplicate with what the store said", err)
+	for beside, held := range map[error]bool{store.ErrNotFound: true, totp.ErrInvalidCode: false, totp.ErrLocked: false, audit.ErrNotRecorded: false} {
+		s := newScene(t)
+		s.st.fails = func(int, string) error {
+			return fmt.Errorf("unique index: %w", errors.Join(store.ErrDuplicate, beside))
+		}
+		got, err := s.importSecret(t, inBase32(random(t, 20)), 0)
+		wantPlain(t, "Import", err)
+		wantZero(t, "Import", got)
+		if errors.Is(err, store.ErrDuplicate) != held || errors.Is(err, store.ErrNotFound) || !strings.Contains(err.Error(), "unique index") {
+			t.Errorf("beside %v: error = %v, want what the store said, and store.ErrDuplicate: %v", beside, err, held)
+		}
 	}
 }
 

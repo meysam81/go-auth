@@ -73,14 +73,15 @@
 //
 // # Errors
 //
-// A refused Verify, VerifyFamily or Refresh matches [ErrInvalidSession]; a
-// refused mint, re-authentication, restamp or ticket is a [*RefusedError], which
-// matches [ErrRefused]. ErrRetry and [ErrConflict] ask for another try. Any other
-// error is an infrastructure failure: answer it as a fault, never as a sign-out,
-// whatever it wraps. A stored state or proof kind, and an outcome of Rotate, that
-// this release does not define is one. An error of a store that carries a sentinel
-// of this package, audit.ErrNotRecorded, store.ErrDuplicate or keyring.ErrOpen is
-// kept as text only, so an outage matches none of them. An event that cannot be
+// A refused Verify, VerifyFamily or Refresh matches [ErrInvalidSession]; a refused
+// mint, re-authentication, restamp or ticket is a [*RefusedError], which matches
+// [ErrRefused]. ErrRetry and [ErrConflict] ask for another try. Any other error is an
+// infrastructure failure: answer it as a fault, never as a sign-out, whatever it
+// wraps. A stored state or proof kind, and an outcome of Rotate, that this release
+// does not define is one. An error of a store, the reader or the account check that
+// carries a sentinel of any package of this module but store.ErrNotFound is kept as
+// text only, so an outage matches none of them. The one exception is an answer:
+// ErrPurged from Create, with no other sentinel beside it. An event that cannot be
 // recorded also matches audit.ErrNotRecorded; a grant is then not handed out, and a
 // removal stands.
 //

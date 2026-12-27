@@ -143,9 +143,9 @@ func outages(tb testing.TB, kind string) []row {
 	calls := map[string][]string{bySession: {"Lookup", "CredentialState", "Touch"}, byAccess: {"Get", "CredentialState", "Touch"}}[kind]
 	var rows []row
 	for why, err := range causes() {
-		// A cause that carries a sentinel of session is kept as text.
+		// A cause that carries a sentinel of any package is kept as text.
 		kept := err
-		if errors.Is(err, session.ErrInvalidSession) || errors.Is(err, audit.ErrNotRecorded) {
+		if errors.Is(err, session.ErrInvalidSession) || errors.Is(err, jwtx.ErrInvalidToken) || errors.Is(err, audit.ErrNotRecorded) {
 			kept = nil
 		}
 		rows = append(rows, row{why: "Stores fails with " + why, cause: err, prepare: func(w *world) *http.Request {

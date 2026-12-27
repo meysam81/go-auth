@@ -1,6 +1,7 @@
 package attempt_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -205,17 +206,16 @@ func TestBegin_UnrecordedEventGivesZeroGate(t *testing.T) {
 	}
 }
 
-// The attack: a store built on another budget fails with that budget's refusal,
-// and an outage reads as "too many attempts", or a refusal as an outage nobody
-// retries (CWE-755). Every store call of every method answers so, in turn.
-func TestStoreError_CarryingASentinelIsNoVerdict_CWE755(t *testing.T) {
-	t.Parallel()
-	pastCeiling := func(t *testing.T, r *guardRig) *guardRig { // past the ceiling, so that a mark is written
-		t.Helper()
-		r.fill(t, r.keyOf("ident", who), 10, future.Add(time.Hour))
-		return r
-	}
-	limiter := func(run func(l *attempt.Limiter, s *probeStore, k attempt.Key) error) func(*testing.T, *guardRig) error {
+// pastCeiling fills the identifier past the ceiling, so that Begin writes a mark.
+func pastCeiling(t *testing.T, r *guardRig) *guardRig {
+	t.Helper()
+	r.fill(t, r.keyOf("ident", who), 10, future.Add(time.Hour))
+	return r
+}
+
+// everyStoreUse is every method that calls a store.
+func everyStoreUse() map[string]func(*testing.T, *guardRig) error {
+	limiter := func(run func(ctx context.Context, l *attempt.Limiter, s *probeStore, k attempt.Key) error) func(*testing.T, *guardRig) error {
 		return func(t *testing.T, r *guardRig) error {
 			t.Helper()
 			l, err := attempt.New(attempt.Config{Ring: r.rings.old, Audit: r.log, Name: "codes", Limit: attempt.Limit{Max: 3, Window: time.Minute}})
@@ -226,19 +226,21 @@ func TestStoreError_CarryingASentinelIsNoVerdict_CWE755(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return run(l, r.store, k)
+			return run(t.Context(), l, r.store, k)
 		}
 	}
-	for name, run := range map[string]func(*testing.T, *guardRig) error{
-		"Hit": limiter(func(l *attempt.Limiter, s *probeStore, k attempt.Key) error {
-			_, err := l.Hit(t.Context(), s, k, future)
+	return map[string]func(*testing.T, *guardRig) error{
+		"Hit": limiter(func(ctx context.Context, l *attempt.Limiter, s *probeStore, k attempt.Key) error {
+			_, err := l.Hit(ctx, s, k, future)
 			return err
 		}),
-		"Peek": limiter(func(l *attempt.Limiter, s *probeStore, k attempt.Key) error {
-			_, err := l.Peek(t.Context(), s, k, future)
+		"Peek": limiter(func(ctx context.Context, l *attempt.Limiter, s *probeStore, k attempt.Key) error {
+			_, err := l.Peek(ctx, s, k, future)
 			return err
 		}),
-		"Reset": limiter(func(l *attempt.Limiter, s *probeStore, k attempt.Key) error { return l.Reset(t.Context(), s, k) }),
+		"Reset": limiter(func(ctx context.Context, l *attempt.Limiter, s *probeStore, k attempt.Key) error {
+			return l.Reset(ctx, s, k)
+		}),
 		"Begin": func(t *testing.T, r *guardRig) error {
 			t.Helper()
 			gate, err := r.Begin(t.Context(), r.store, r.store, who, six, future)
@@ -259,7 +261,15 @@ func TestStoreError_CarryingASentinelIsNoVerdict_CWE755(t *testing.T) {
 			t.Helper()
 			return r.Lift(t.Context(), r.store, r.store, who, six)
 		},
-	} {
+	}
+}
+
+// The attack: a store built on another budget fails with that budget's refusal,
+// and an outage reads as "too many attempts", or a refusal as an outage nobody
+// retries (CWE-755). Every store call of every method answers so, in turn.
+func TestStoreError_CarryingASentinelIsNoVerdict_CWE755(t *testing.T) {
+	t.Parallel()
+	for name, run := range everyStoreUse() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			whole := pastCeiling(t, newGuardRig(t))

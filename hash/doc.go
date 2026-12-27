@@ -22,9 +22,11 @@
 // An error that matches none of the three is a failure of the infrastructure or
 // a mistake in the call: a context that ended while the call waited for a slot
 // or before its first run (errors.Is still finds context.Canceled or
-// context.DeadlineExceeded), an error of the Blocklist, after which the password
-// is not stored, or a MinRunes out of range. Error text names the failed check
-// for logs, never the password or the stored string.
+// context.DeadlineExceeded), an error of the Blocklist, after which the
+// password is not stored, or a MinRunes out of range. An error of the Blocklist
+// that carries a sentinel of any package of this module but store.ErrNotFound
+// is kept as text only. Error text names the failed check for logs, never the
+// password or the stored string.
 //
 // # Setting a password
 //

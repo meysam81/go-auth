@@ -14,7 +14,6 @@ import (
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/session"
 	"github.com/meysam81/go-auth/v2/store"
-	"github.com/meysam81/go-auth/v2/webauthn"
 )
 
 func TestAll_IsACopy(t *testing.T) {
@@ -146,12 +145,13 @@ func (e nilInside) Error() string   { return e.first.Error() + e.second.Error() 
 func (e nilInside) Unwrap() []error { return []error{e.first, e.second} }
 
 // The types that stand for a sentinel are not in the list, and are found through it.
-// This table is by hand: a new such type needs a row.
+// This table is by hand: a new such type needs a row. That of webauthn is in the tests of
+// that package.
 func TestOutage_TypedErrorsThatMatchASentinel_CWE755(t *testing.T) {
 	t.Parallel()
 	for name, err := range map[string]error{
 		"session.RefusedError": &session.RefusedError{Code: "c"}, "challenge.LockedError": &challenge.LockedError{Subject: "s"},
-		"webauthn.CloneSuspectedError": &webauthn.CloneSuspectedError{Subject: "s"}, "hash.RejectedError": &hash.RejectedError{},
+		"hash.RejectedError": &hash.RejectedError{},
 	} {
 		for form, given := range map[string]error{"bare": err, "wrapped": fmt.Errorf("a store: %w", err)} {
 			got := verdicts.Outage(given)

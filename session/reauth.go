@@ -103,7 +103,8 @@ func (r *RestampRequest) check() error {
 //
 // Each of these revokes runs without the cancellation of the caller's context, with its
 // values, and under a new Config.Deadline. No event records the revoke. A cause that carries a
-// sentinel of this module is in the error as text only.
+// sentinel of any package of this module but store.ErrNotFound is in the error as text
+// only.
 //
 // While such a session is live, an access token that names its family passes
 // [Manager.VerifyFamily], and once the new token was written also where the credential

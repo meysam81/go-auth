@@ -8,6 +8,7 @@ import (
 
 	"github.com/meysam81/go-auth/v2/amr"
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -68,7 +69,7 @@ func (m *Manager) attempt(ctx context.Context, op string, st Store, subject, cod
 		return nil, m.refuse(ctx, subject, ErrInvalidCode, audit.ReasonMalformed)
 	}
 	r, err := read(ctx, st, subject, now, in)
-	if errors.Is(err, store.ErrNotFound) {
+	if verdicts.Is(err, store.ErrNotFound) {
 		return nil, m.refuse(ctx, subject, ErrInvalidCode, audit.ReasonUnknown)
 	}
 	if err != nil {
@@ -163,7 +164,7 @@ func (m *Manager) disabling(ctx context.Context, st Store, a *attempt) ([]audit.
 	}
 	held, err := st.Current(context.WithoutCancel(ctx), subject)
 	switch {
-	case errors.Is(err, store.ErrNotFound):
+	case verdicts.Is(err, store.ErrNotFound):
 		return nil, nil
 	case err != nil:
 		return nil, fmt.Errorf("%w: read whether the secret was disabled: %s", audit.ErrNotRecorded, fmt.Sprint(err))
