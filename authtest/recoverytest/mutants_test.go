@@ -151,6 +151,14 @@ func (s *brokenStore) Replace(ctx context.Context, sheet recovery.Sheet, now tim
 		case "RefusedReplaceDropsTheOldSheet":
 			s.access(func() { delete(s.rows, key); delete(s.codes, key) })
 			return errTwice
+		case "RefusedFirstSheetIsStored":
+			row, codes := s.stored(sheet, now)
+			s.access(func() {
+				if _, ok := s.rows[key]; !ok {
+					s.rows[key], s.codes[key] = row, codes
+				}
+			})
+			return errTwice
 		default:
 			return errTwice
 		}
@@ -532,6 +540,7 @@ var singleCallFaults = []caught{
 	{"ReplaceMergesADigestTwice", "ReplaceRefusesADigestTwice"},
 	{"ReplaceADigestTwiceIsDuplicate", "ReplaceRefusesADigestTwice"},
 	{"RefusedReplaceDropsTheOldSheet", "ReplaceRefusesADigestTwice"},
+	{"RefusedFirstSheetIsStored", "ReplaceRefusesADigestTwice"},
 	{"FindIgnoresSubject", "OtherSubjectUntouched"},
 	{"SpendIgnoresSubject", "OtherSubjectUntouched"},
 	{"StatusIgnoresSubject", "OtherSubjectUntouched"},

@@ -639,9 +639,10 @@ func listed(digests []keyring.Digest, places []int) []keyring.Digest {
 	return out
 }
 
-// One record named twice is one record. A store that counts what was asked for takes
-// it for one secret held twice, and refuses and spends it. Two records stay two,
-// whatever is named twice.
+// The attack: a digest named twice makes a store compare the wrong things
+// (CWE-697). One record named twice is one record: a store that counts what was asked
+// for takes it for one secret held twice, and refuses and spends it. Two records stay
+// two, whatever is named twice.
 func consumeRepeatedDigest(t *testing.T, s *probe) {
 	for why, places := range oneRepeated {
 		digests := secret(t, s.ring)

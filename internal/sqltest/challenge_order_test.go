@@ -98,7 +98,8 @@ func used(counter string, n int) string { return fmt.Sprintf("%s AND used = %d",
 // What is left over in the documented order. The transaction holds a counter, because
 // Consume gives the attempts back, and wants every challenge of the subject; a call for
 // another challenge holds that and wants the counter. The database ends one of the two:
-// an outage and never an answer, with nothing of it written, and it can be made again.
+// an outage and never an answer, with nothing of it written, and it can be made again
+// (deadlock, CWE-833).
 func TestChallengeStore_ConsumedUnitMeetsAnotherChallenge(t *testing.T) {
 	t.Parallel()
 	for _, e := range endings {
