@@ -23,9 +23,10 @@ import (
 // The tests of session and of attempt do not link this package: the module redisstore is
 // built on those two, and "go mod tidy" there reads what their tests import too, so
 // go-webauthn would enter the checksums of that module. The sentinels of this package are
-// put into the errors of their stores here, with all the others.
+// put into the errors of their stores, of the reader and of the account check here, with
+// all the others.
 
-// script makes one call of a store fail.
+// script makes one call of a store, the reader or the account check fail.
 type script struct {
 	calls []string
 	at    int // from 0; -1 for none
@@ -193,6 +194,24 @@ func (holder) CredentialState(context.Context, string) (amr.CredentialState, err
 	}, nil
 }
 
+type scriptedHolder struct{ *script }
+
+func (s scriptedHolder) CredentialState(ctx context.Context, subject string) (amr.CredentialState, error) {
+	if err := s.call("CredentialState"); err != nil {
+		return amr.CredentialState{}, err
+	}
+	return holder{}.CredentialState(ctx, subject)
+}
+
+type scriptedAdmitter struct{ *script }
+
+func (s scriptedAdmitter) Admit(ctx context.Context, r session.AdmitRequest) (session.Admission, error) {
+	if err := s.call("Admit"); err != nil {
+		return session.Admission{}, err
+	}
+	return session.AdmitAll().Admit(ctx, r)
+}
+
 // use is one call of a Manager or a guard that succeeds on a store that works.
 type use func(ctx context.Context, sc *script) error
 
@@ -212,8 +231,8 @@ func sessionUses(t *testing.T) map[string]func(t *testing.T) use {
 		t.Fatal(err)
 	}
 	proofs := []amr.Proof{{Kind: amr.PasswordInput, ID: amr.PasswordVersion(1)}}
-	mint := func(ctx context.Context, s session.Store, replaces string) (session.Issued, error) {
-		return m.Mint(ctx, s, holder{}, session.AdmitAll(), session.MintRequest{
+	mint := func(ctx context.Context, s session.Store, cr session.CredentialReader, ad session.Admitter, replaces string) (session.Issued, error) {
+		return m.Mint(ctx, s, cr, ad, session.MintRequest{
 			Subject: alice.ID, Methods: []amr.Method{amr.PWD}, Proofs: proofs, Since: since, AuthTime: at, Phase: session.PhaseSignIn, Replaces: replaces,
 		}, at)
 	}
@@ -222,7 +241,7 @@ func sessionUses(t *testing.T) map[string]func(t *testing.T) use {
 		return func(t *testing.T) use {
 			t.Helper()
 			st := sessiontest.NewMemoryStore()
-			i, err := mint(t.Context(), st, "")
+			i, err := mint(t.Context(), st, holder{}, session.AdmitAll(), "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -231,25 +250,29 @@ func sessionUses(t *testing.T) map[string]func(t *testing.T) use {
 	}
 	return map[string]func(t *testing.T) use{
 		"Mint": on(func(ctx context.Context, s scriptedSessions, i *session.Issued) error {
-			_, err := mint(ctx, s, i.Session.Family)
+			_, err := mint(ctx, s, scriptedHolder{s.script}, scriptedAdmitter{s.script}, i.Session.Family)
 			return err
 		}),
 		"Verify": on(func(ctx context.Context, s scriptedSessions, i *session.Issued) error {
-			_, err := m.Verify(ctx, s, holder{}, i.Token, later)
+			_, err := m.Verify(ctx, s, scriptedHolder{s.script}, i.Token, later)
 			return err
 		}),
 		"VerifyFamily": on(func(ctx context.Context, s scriptedSessions, i *session.Issued) error {
-			_, err := m.VerifyFamily(ctx, s, holder{}, i.Session.Family, alice.ID, later)
+			_, err := m.VerifyFamily(ctx, s, scriptedHolder{s.script}, i.Session.Family, alice.ID, later)
 			return err
 		}),
 		"Refresh": on(func(ctx context.Context, s scriptedSessions, i *session.Issued) error {
-			_, err := m.Refresh(ctx, s, holder{}, session.AdmitAll(), i.Token, later)
+			_, err := m.Refresh(ctx, s, scriptedHolder{s.script}, scriptedAdmitter{s.script}, i.Token, later)
 			return err
 		}),
 		"Reauthenticate": on(func(ctx context.Context, s scriptedSessions, i *session.Issued) error {
-			_, err := m.Reauthenticate(ctx, s, holder{}, session.AdmitAll(), session.ReauthRequest{
+			_, err := m.Reauthenticate(ctx, s, scriptedHolder{s.script}, scriptedAdmitter{s.script}, session.ReauthRequest{
 				Family: i.Session.Family, Subject: alice.ID, Methods: []amr.Method{amr.PWD}, Proofs: proofs, Since: since, AuthTime: later,
 			}, later)
+			return err
+		}),
+		"Fingerprint": on(func(ctx context.Context, s scriptedSessions, _ *session.Issued) error {
+			_, err := m.Fingerprint(ctx, scriptedHolder{s.script}, alice.ID)
 			return err
 		}),
 		"SetAttrs": on(func(ctx context.Context, s scriptedSessions, i *session.Issued) error {
@@ -324,8 +347,9 @@ func newRing(t *testing.T) *keyring.Ring {
 	return r
 }
 
-// The attack: a store of sessions or of attempts fails with an error that carries a
-// sentinel of this package, or of any other, and the outage reads as an answer (CWE-755).
+// The attack: a store of sessions or of attempts, the reader or the account check fails
+// with an error that carries a sentinel of this package, or of any other, and the outage
+// reads as an answer (CWE-755).
 func TestOtherManagers_StoreErrorCarryingASentinelIsAnOutage_CWE755(t *testing.T) {
 	t.Parallel()
 	for of, tc := range map[string]struct {
@@ -334,6 +358,7 @@ func TestOtherManagers_StoreErrorCarryingASentinelIsAnOutage_CWE755(t *testing.T
 	}{
 		"session": {sessionUses(t), []string{
 			"Create", "Activate", "Get", "Lookup", "Rekey", "Revoke", "RevokeSubject", "Rotate", "EraseSuccessors", "Touch", "SetAttrs", "List", "Purge",
+			"CredentialState", "Admit",
 		}},
 		"attempt": {attemptUses(t), []string{"Hit", "Peek", "Reset", "Mark", "Marked", "Unmark"}},
 	} {
