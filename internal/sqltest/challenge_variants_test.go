@@ -309,6 +309,14 @@ func challengeTexts() []variant {
 		challengeText("AdvanceExpiryInclusive", "ExpiryBoundary", step.instead(" AND expires_at > :now", " AND expires_at >= :now")),
 		challengeText("AdvancePassesTheHardLimit", "AdvanceHardLimitBoundary", step.without(" AND hard_expires_at >= :limit")),
 		challengeText("AdvanceStopsBeforeTheHardLimit", "AdvanceHardLimitBoundary", step.instead("hard_expires_at >= :limit", "hard_expires_at > :limit")),
+		challengeText("AdvanceOfAnotherSubjectApplies", "AdvanceOfAnotherSubjectRefused", step.without(" AND subject = :subject")),
+		challengeText("AdvanceOfAnotherSessionApplies", "AdvanceOfAnotherSessionRefused", step.without(" AND session = :session")),
+		mismatched("AdvanceMismatchDeletesTheNamedSlot", "AdvanceOfAnotherSubjectRefused", func(b *brokenChallenges, a *challenge.Advance) {
+			b.exec(`DELETE FROM goauth_challenges WHERE subject = ? AND class = ? AND session = ?`, a.Subject, int(a.Class), a.Session)
+		}),
+		mismatched("AdvanceMismatchRefunds", "AdvanceOfAnotherSessionRefused", func(b *brokenChallenges, a *challenge.Advance) {
+			b.right("a refund", b.ChallengeStore.Refund(context.Background(), a.Refund, longAgo))
+		}),
 		challengeText("AdvanceDeletesEverySession", "AdvanceReplacesTheNewSlot", clearSlot.clearsMore(" AND session = :session")),
 		challengeText("AdvanceDeletesEverySubject", "AdvanceReplacesTheNewSlot", clearSlot.clearsMore("subject = :subject AND ")),
 
@@ -342,6 +350,20 @@ func challengeTexts() []variant {
 			" "+column+" = CASE WHEN excluded."+column+empty+" THEN goauth_challenges."+column+" ELSE excluded."+column+" END,")))
 	}
 	return list
+}
+
+// mismatched does something after an Advance that names another subject or session than
+// the challenge has, whatever that was answered.
+func mismatched(name, fails string, more func(b *brokenChallenges, a *challenge.Advance)) variant {
+	v := challengeText(name, fails)
+	v.challenges = func(s *sqlstore.ChallengeStore, p *pool) challenge.Store {
+		return &brokenChallenges{ChallengeStore: s, p: p, stepped: func(b *brokenChallenges, a *challenge.Advance, before *challenge.Record, _ bool) {
+			if a.Subject != before.Subject || a.Session != before.Session {
+				more(b, a)
+			}
+		}}
+	}
+	return v
 }
 
 // challengeSeamed and challengeMet are seamed and met for the challenge suite.
@@ -449,7 +471,7 @@ func challengeSplits() []variant {
 		row[atAttempts] = row[atAttempts].(int64) + 1 //nolint:errcheck // the column is an integer
 		return row
 	}, func(row []driver.Value) answer { return answer{rows: [][]driver.Value{row}} })
-	liveStep := `id = :id AND token = :token AND expires_at > :now AND hard_expires_at >= :limit`
+	liveStep := `id = :id AND token = :token AND expires_at > :now AND hard_expires_at >= :limit AND subject = :subject AND session = :session`
 	stepBack := writesBack(step, liveStep, func(_ db, row, args []driver.Value) []driver.Value {
 		for to, from := range map[int]int{atToken: 0, atClass: 1, atStage: 2, atMethods: 3, atProofs: 4, atFacts: 5, atExpiresAt: 6} {
 			row[to] = args[from]

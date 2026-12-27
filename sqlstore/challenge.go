@@ -68,7 +68,7 @@ WHERE subject = ? AND class = ? AND session = ? AND id <> ?`)
 	stepChallenge = sqlkit.Q(`UPDATE goauth_challenges
 SET token = ?, class = ?, stage = ?, methods = ?, proofs = ?, facts = ?, expires_at = ?,
   attempts = CASE WHEN ? = 1 THEN 0 ELSE attempts END
-WHERE id = ? AND token = ? AND expires_at > ? AND hard_expires_at >= ?`)
+WHERE id = ? AND token = ? AND expires_at > ? AND hard_expires_at >= ? AND subject = ? AND session = ?`)
 	giveBack = sqlkit.Q(`UPDATE goauth_challenge_counters SET used = used - 1
 WHERE subject = ? AND class = ? AND session = ? AND window_ends = ? AND used > 0`)
 	consumeChallenge  = sqlkit.Q(`DELETE FROM goauth_challenges WHERE id = ? AND token = ? AND expires_at > ?`)
@@ -420,8 +420,9 @@ func (s *ChallengeStore) Refund(ctx context.Context, receipts []challenge.Receip
 	return nil
 }
 
-// Advance moves a live challenge one step on, with a new digest, and gives the receipts
-// back. False changes nothing, in a transaction of the caller's too.
+// Advance moves a live challenge of this subject and session one step on, with a new
+// digest, and gives the receipts back. False changes nothing, in a transaction of the
+// caller's too.
 func (s *ChallengeStore) Advance(ctx context.Context, a challenge.Advance, now time.Time) (bool, error) {
 	const method = "ChallengeStore.Advance"
 	h := s.handle()
@@ -458,7 +459,7 @@ func (s *ChallengeStore) Advance(ctx context.Context, a challenge.Advance, now t
 			return err
 		}
 		if err := sqlkit.ChangeOne(ctx, q, errUnchanged, h.text(stepChallenge), blob(a.Next), int64(a.Class), a.Stage, methods, proofs,
-			blobOrNull(a.Facts), expiresAt, sqlkit.Bool(a.ResetAttempts), a.ID, blob(a.Token), at, expiresAt); err != nil {
+			blobOrNull(a.Facts), expiresAt, sqlkit.Bool(a.ResetAttempts), a.ID, blob(a.Token), at, expiresAt, a.Subject, a.Session); err != nil {
 			return err
 		}
 		return h.give(ctx, q, list)
