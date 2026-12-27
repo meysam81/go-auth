@@ -40,8 +40,15 @@ local function taken(key, rotated, epoch)
 end`
 )
 
-// oldBatch is how many members of a subject's set one Create looks at to forget them.
-const oldBatch = 100
+const (
+	// oldBatch is how many members of a subject's set one Create looks at to forget them.
+	oldBatch = 100
+	// setMargin is what the set of a subject outlives the key of its longest-lived family
+	// by. The server drops keys by its own clock, and one that steps forward and back can
+	// drop the set while the families come back: they would escape RevokeSubject and
+	// Purge. A step shorter than this does not reach the end of the set.
+	setMargin = 24 * time.Hour
+)
 
 // oldScript: KEYS subject; ARGV now - margin, the most to answer. It answers the
 // members that expired before that.
@@ -49,26 +56,28 @@ var oldScript = newScript("old", noWrites, `
 return redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', '(' .. ARGV[1], 'LIMIT', 0, ARGV[2])`)
 
 // createScript: KEYS family, index, subject, purged, hold, then the key of each old
-// member; ARGV now, expires, lifetime, family id, how many old members, those, then
-// field, value, ...
+// member; ARGV now, expires, lifetime, family id, margin of the set, how many old
+// members, those, then field, value, ...
 //
 // The instant of one caller does not decide that a family is over: its clock may run
 // ahead, and a live family that left the set would escape RevokeSubject and Purge. A
 // member goes when the server has dropped its family. Nor does it decide that the hold
-// of a revoke is over: Create waits while the key is there.
-var createScript = newScript("create", noFlags, `
+// of a revoke is over: Create waits while the key is there. The set is extended to what
+// the server says the family has left and the margin of the set, and never shortened.
+var createScript = newScript("create", noFlags, luaLeft+`
 if redis.call('EXISTS', KEYS[4]) == 1 then return 'purged' end
 if redis.call('EXISTS', KEYS[5]) == 1 then return redis.error_reply('HELD every session of the subject is being ended') end
 if redis.call('EXISTS', KEYS[1], KEYS[2]) > 0 then return 'duplicate' end
 redis.call('ZCARD', KEYS[3]) -- a key of another type fails here, before the first write
-redis.call('HSET', KEYS[1], unpack(ARGV, 6 + tonumber(ARGV[5])))
+redis.call('HSET', KEYS[1], unpack(ARGV, 7 + tonumber(ARGV[6])))
 redis.call('PEXPIRE', KEYS[1], ARGV[3])
 redis.call('SET', KEYS[2], ARGV[4], 'PX', ARGV[3])
 for i = 6, #KEYS do
-  if redis.call('EXISTS', KEYS[i]) == 0 then redis.call('ZREM', KEYS[3], ARGV[i]) end
+  if redis.call('EXISTS', KEYS[i]) == 0 then redis.call('ZREM', KEYS[3], ARGV[i + 1]) end
 end
 redis.call('ZADD', KEYS[3], ARGV[2], ARGV[4])
-if redis.call('PTTL', KEYS[3]) < tonumber(ARGV[3]) then redis.call('PEXPIRE', KEYS[3], ARGV[3]) end
+local life = left(KEYS[1]) + ARGV[5]
+if redis.call('PTTL', KEYS[3]) < life then redis.call('PEXPIRE', KEYS[3], string.format('%.0f', life)) end
 return 'ok'`)
 
 // activateScript: KEYS family, purging; ARGV now, digest, fingerprint.
@@ -243,7 +252,7 @@ func (s *SessionStore) Create(ctx context.Context, r session.Record, t session.T
 	if d.err != nil {
 		return d.err
 	}
-	args = slices.Concat(fields{at, expires, lifetime(r.ExpiresAt, now), r.Family, len(old)}, old, args)
+	args = slices.Concat(fields{at, expires, lifetime(r.ExpiresAt, now), r.Family, setMargin.Milliseconds(), len(old)}, old, args)
 	v, err = createScript.run(ctx, s.client, touched, args...)
 	switch {
 	case err != nil:

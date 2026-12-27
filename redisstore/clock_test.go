@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ type revocable interface {
 const (
 	month = 30 * 24 * time.Hour
 	wrong = month + 24*time.Hour
+	day   = 24 * time.Hour // what the set of a subject outlives its sessions by: the package comment says so
 )
 
 // lasting makes an active family that lives for life from now.
@@ -163,13 +165,166 @@ func (s *stores) pass(t testing.TB, d time.Duration) {
 	}
 }
 
+// step moves the clock of the server forward to the instant to, and back. A server
+// reclaims the keys that its clock passed in any order, so this is the worst one: every
+// key that ended is gone, but for those of the sessions and of their tokens.
+func (s *stores) step(t testing.TB, to time.Duration) {
+	t.Helper()
+	for _, key := range s.keys(t) {
+		if strings.HasPrefix(key, s.sessions.familyKey("")) || strings.HasPrefix(key, s.sessions.indexKey("")) {
+			continue
+		}
+		if end := s.expiry(t, key); end > 0 && end < to {
+			s.expire(t, key)
+		}
+	}
+}
+
+// A step of the server's clock that is shorter than a day drops no set whose sessions
+// come back when the clock does: a revoke and a purge of the whole subject miss none
+// (CWE-613). The case that matters is a session near its end, which a short step passes.
+func TestServerClock_AStepShorterThanADayHidesNoSession_CWE613(t *testing.T) {
+	t.Parallel()
+	open(t)
+	const short = 10 * time.Minute
+	for why, c := range map[string]struct {
+		lives []time.Duration // of the sessions, in the order they begin
+		age   time.Duration   // that has passed since
+	}{
+		"a short session":          {lives: []time.Duration{short}},
+		"the longest one last":     {lives: []time.Duration{short, time.Hour, month}},
+		"the longest one first":    {lives: []time.Duration{month, short}},
+		"a long one near its end":  {lives: []time.Duration{month}, age: month - short},
+		"two of them near the end": {lives: []time.Duration{month, month - time.Minute}, age: month - short},
+	} {
+		for _, d := range []time.Duration{time.Second, short + margin + time.Second, time.Hour, day - time.Hour, day - time.Second} {
+			t.Run(why+"/"+d.String(), func(t *testing.T) {
+				t.Parallel()
+				s := newStores(t)
+				for _, ends := range []func(*testing.T, revocable, string, []*family){revokedAll, purgedAll} {
+					subject := name(t, "sub-")
+					fams := make([]*family, 0, len(c.lives))
+					for _, life := range c.lives {
+						fams = append(fams, s.lasting(t, s.sessions, subject, at, life))
+					}
+					if c.age > 0 {
+						s.pass(t, c.age)
+					}
+					s.step(t, s.instant(t)+d)
+					if l, err := s.sessions.List(t.Context(), subject, at.Add(time.Second)); err != nil || len(l) != len(fams) {
+						t.Errorf("List = %d sessions, %v, want %d", len(l), err, len(fams))
+					}
+					ends(t, s.sessions, subject, fams)
+				}
+			})
+		}
+	}
+}
+
+// The set of a subject ends a day after the last of its sessions, whoever signs in: not
+// earlier, or a shorter step of the server's clock would hide one, and not later, since
+// its key holds the subject's id.
+func TestSubjectSet_OutlivesTheLongestSessionByADay(t *testing.T) {
+	t.Parallel()
+	s := newStores(t)
+	subject := name(t, "sub-")
+	begin, last := s.instant(t), time.Duration(0)
+	for i, c := range []struct{ life, off time.Duration }{
+		{life: time.Hour},
+		{life: time.Minute},
+		{life: day + 2*time.Hour},
+		{life: month},
+		{life: time.Hour, off: wrong},
+		{life: month, off: -wrong},
+		{life: month + time.Hour, off: time.Hour},
+		{life: 2 * month, off: -time.Hour},
+		{life: time.Minute},
+	} {
+		f := s.lasting(t, s.sessions, subject, at.Add(c.off), c.life)
+		last = max(last, s.expiry(t, s.sessions.familyKey(f.rec.Family)))
+		took := s.instant(t) - begin
+		if set := s.expiry(t, s.sessions.subjectKey(subject)); set < last+day || set > last+day+took {
+			t.Errorf("after sign-in %d the set ends %v after the last session, want %v", i+1, set-last, day)
+		}
+	}
+}
+
+// The day that the set stays when no session is left: it names sessions that are gone,
+// which nobody finds, and which the next sign-in forgets. Purge does not wait for it.
+func TestSubjectSet_OutlivesItsSessionsEmpty(t *testing.T) {
+	t.Parallel()
+	s := newStores(t)
+	ctx, subject := t.Context(), name(t, "sub-")
+	key := s.sessions.subjectKey(subject)
+	const n = 3
+	over := func() {
+		t.Helper()
+		for range n {
+			f := s.active(t, subject, at)
+			s.expire(t, s.sessions.familyKey(f.rec.Family), s.sessions.indexKey(digestText(f.head())))
+		}
+	}
+	size := func(why string, want int64) {
+		t.Helper()
+		if got, err := s.admin.ZCard(ctx, key).Result(); err != nil || got != want {
+			t.Errorf("%s: the set holds %d, %v, want %d", why, got, err, want)
+		}
+	}
+	over()
+	size("the sessions are over", n)
+	if l, err := s.sessions.List(ctx, subject, at); err != nil || len(l) != 0 {
+		t.Errorf("List = %d sessions, %v", len(l), err)
+	}
+	if ended, err := s.sessions.RevokeSubject(ctx, subject, "", at); err != nil || ended != 0 {
+		t.Errorf("RevokeSubject = %d, %v", ended, err)
+	}
+	later := at.Add(day)
+	f := s.active(t, subject, later)
+	size("a sign-in", 1)
+	if l, err := s.sessions.List(ctx, subject, later); err != nil || len(l) != 1 || l[0].Family != f.rec.Family {
+		t.Errorf("List after a sign-in = %v, %v", l, err)
+	}
+	over()
+	if err := s.sessions.Purge(ctx, subject, later); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := s.admin.Exists(ctx, key).Result(); err != nil || held != 0 {
+		t.Errorf("after Purge the set is there: %d, %v", held, err)
+	}
+}
+
+// A set that an earlier build wrote ends with its sessions. A sign-in extends it, to a
+// day past the session that begins, if that is later: one whose session ends more than a
+// day before the set leaves it as it is.
+func TestSubjectSet_OfAnEarlierBuildIsExtendedByTheNextSignIn(t *testing.T) {
+	t.Parallel()
+	for life, extended := range map[time.Duration]bool{month: true, month - day + time.Hour: true, month - day - time.Hour: false} {
+		s := newStores(t)
+		subject := name(t, "sub-")
+		key := s.sessions.subjectKey(subject)
+		old := s.expiry(t, s.sessions.familyKey(s.lasting(t, s.sessions, subject, at, month).rec.Family))
+		if ok, err := s.admin.PExpireAt(t.Context(), key, time.UnixMilli(old.Milliseconds())).Result(); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+		begin := s.instant(t)
+		f := s.lasting(t, s.sessions, subject, at, life)
+		took := s.instant(t) - begin
+		want := old
+		if extended {
+			want = s.expiry(t, s.sessions.familyKey(f.rec.Family)) + day
+		}
+		if set := s.expiry(t, key); set < want || set > want+took {
+			t.Errorf("after a sign-in for %v the set ends %v after the old session, want %v", life, set-old, want-old)
+		}
+	}
+}
+
 // A refresh token whose index key ends before its session is unknown when it comes
 // back, and its reuse ends nothing (RFC 9700, section 4.14.2). So the index key of a
 // token lives as long as the family key, whatever the clock of the instance that
 // rotates or re-keys shows, and none of these calls moves the end of the family key.
 func TestIndexKeys_LiveAsLongAsTheFamilyWhoeverRotates(t *testing.T) {
 	t.Parallel()
-	const day = 24 * time.Hour
 	open(t)
 	for why, clock := range map[string][]time.Duration{
 		"right":                     {0},
