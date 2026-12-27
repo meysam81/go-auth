@@ -10,10 +10,13 @@
 # nothing. That needs no list of the spellings the linter accepts, which a search for
 # the comment would.
 #
-# Without a pattern it checks everything, the module in internal/sqltest included. Like
-# any run of golangci-lint it sees the files that are compiled on GOOS and GOARCH, so
-# not one that a build constraint leaves out there.
-# Needs golangci-lint, at the version ci.yml pins, on PATH.
+# Without a pattern it checks every module but those below examples/. A run of
+# golangci-lint sees only the files that are compiled on its GOOS and GOARCH, so there
+# is one for each system in .dependency-footprint, and for linux one more without cgo.
+# What no run sees is a file for another processor than this machine's, for another
+# system, for darwin or windows with cgo, or behind a build tag.
+# Needs a linux machine with a C compiler, and golangci-lint, at the version ci.yml pins,
+# on PATH.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -27,12 +30,25 @@ cd "$tmp"
 find . -name '*.go' -exec \
   sed -i -E 's/nolint/no_lint/Ig; s,(//|/\*)line ,\1 line ,g' {} +
 
-lint() { golangci-lint run --allow-parallel-runners --timeout=5m --enable-only=depguard "$@"; }
+# lint <package pattern...> in the module of the working directory. Every run is made,
+# whatever the one before it found.
+failed=0
+lint() {
+  local target
+  for target in linux/1 linux/0 darwin/0 windows/0; do
+    echo "${PWD#"$tmp"}/ on ${target%/*}, CGO_ENABLED=${target#*/}"
+    GOOS=${target%/*} CGO_ENABLED=${target#*/} \
+      golangci-lint run --allow-parallel-runners --timeout=5m --enable-only=depguard "$@" || failed=1
+  done
+}
 
 if [ "$#" -gt 0 ]; then
   lint "$@"
 else
-  lint ./...
-  cd internal/sqltest
-  lint ./...
+  modules=$(find . -name go.mod -not -path './examples/*' -printf '%h\n' | LC_ALL=C sort)
+  for module in $modules; do
+    cd "$tmp/$module"
+    lint ./...
+  done
 fi
+exit "$failed"
