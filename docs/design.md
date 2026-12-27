@@ -4292,7 +4292,9 @@ hold NUL are refused; flow `Take` answers `store.ErrNotFound` for such an id or 
    the subject row (`Discard`, `RevokeSubject`, `Purge`, `DeleteSubject`, an enrolment) can deadlock with a
    `Create` of the same slot. Begin such a transaction with `RevokeSubject`, `Purge` or the enrolment, then
    `Consume`, then `Discard` or `DeleteSubject`: these two delete the challenge, so before `Consume` they
-   leave it nothing to end.
+   leave it nothing to end. That order leaves one deadlock: `Consume` gives its receipts back and so holds
+   their counters, and a `Spend` or `Consume` of another challenge charged to one of them holds that
+   challenge, which `Discard` or `DeleteSubject` wants, and waits for the counter.
 9. **Writes that must survive a failed request are refused on a bound handle**, before anything is
    written, because the caller's rollback would undo them:
 
@@ -4518,7 +4520,10 @@ fails and matches no sentinel. The kind of an `amr.Proof` is the exception: the 
 as it was stored, and `challenge` and `session`, which read the record, refuse a kind they do not know.
 
 `Migrate` applies the missing steps in one transaction, serialised across replicas by an advisory lock
-(PostgreSQL) or an immediate transaction (SQLite). A newer database is accepted only when its recorded
+(PostgreSQL) or an immediate transaction (SQLite). On a new SQLite file replicas can fail before that lock:
+SQLite refuses the change to WAL at once while another connection writes, whatever the busy timeout is
+(measured on 3.54.1). Such a start has written nothing and can be made again; on a file in WAL mode each
+waits for the one before it. A newer database is accepted only when its recorded
 `readable_from` is not above what this release knows. On PostgreSQL, tables that stand in a later schema
 of `search_path` than the first, where new ones are created, are refused: a second, empty set would hide
 them. The error names the schema that holds the tables and asks for it to stand first in `search_path`.

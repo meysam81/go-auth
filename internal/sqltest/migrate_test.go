@@ -2,12 +2,14 @@ package sqltest
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -108,6 +110,115 @@ func TestMigrate_SecondStartWaitsForTheLock(t *testing.T) {
 	each(t, func(t *testing.T, d db) {
 		t.Run("Held", func(t *testing.T) { startsTogether(t, d) }) //nolint:paralleltest // its parent is parallel
 	})
+}
+
+// processes returns pools of one connection on a file that none of them has opened yet,
+// with the busy timeout and the journal that the package documents, as the replicas of an
+// application have them. The syncs are off for the reason given at sqlitePragmas.
+func processes(t *testing.T, path string, n int) []*sql.DB {
+	t.Helper()
+	pools := make([]*sql.DB, n)
+	for i := range pools {
+		db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout("+strconv.Itoa(int(documentedTimeout.Milliseconds()))+")&_pragma=journal_mode(WAL)&_pragma=synchronous(OFF)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.SetMaxOpenConns(1)
+		t.Cleanup(func() {
+			if err := db.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		pools[i] = db
+	}
+	return pools
+}
+
+const documentedTimeout = time.Minute
+
+// requireBusy fails unless a start met another connection, which is an outage.
+func requireBusy(t *testing.T, what string, err error) {
+	t.Helper()
+	requireFault(t, what, nil, err)
+	if err == nil || !strings.Contains(err.Error(), "SQLITE_BUSY") {
+		t.Errorf("%s = %v, want the busy database", what, err)
+	}
+}
+
+// SQLite does not wait for the busy timeout when a connection changes a new file to WAL
+// while another one writes, so a start on a new file can fail where one on a file in WAL
+// waits. It has written nothing and can be made again.
+func TestMigrate_NewSQLiteFileIsBusyAtOnce(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(sqliteDir(t, "OFF"), "auth.db")
+	other, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close() //nolint:errcheck // closed below when all went well
+	conn, err := other.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, conn, "BEGIN IMMEDIATE") // held until the start has answered
+	starting := processes(t, path, 1)[0]
+	began := time.Now()
+	requireBusy(t, "Migrate beside a writer of a new file", sqlstore.Migrate(t.Context(), starting, sqlstore.SQLite))
+	if took := time.Since(began); took >= documentedTimeout {
+		t.Errorf("it waited for %v, so the busy timeout covers it and the documentation is wrong", took)
+	}
+	mustExec(t, conn, "ROLLBACK")
+	if err := errors.Join(conn.Close(), other.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlstore.Migrate(t.Context(), starting, sqlstore.SQLite); err != nil {
+		t.Errorf("Migrate again = %v", err)
+	}
+}
+
+// Replicas that open the file and migrate at the same moment. On a file in WAL each waits
+// for the one before it. On a new one a start may be refused as busy, and works again
+// once the others are done.
+func TestMigrate_StartsTogetherOnASQLiteFile(t *testing.T) {
+	t.Parallel()
+	for name, inWAL := range map[string]bool{"in WAL": true, "new": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for range 20 {
+				path := filepath.Join(sqliteDir(t, "OFF"), "auth.db")
+				if inWAL { // the file stays so when nobody has it open
+					first := processes(t, path, 1)[0]
+					if err := errors.Join(first.PingContext(t.Context()), first.Close()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				pools := processes(t, path, 4)
+				failed := make([]error, len(pools))
+				if err := together(len(pools), func(i int) error {
+					failed[i] = sqlstore.Migrate(t.Context(), pools[i], sqlstore.SQLite)
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				for i, err := range failed {
+					switch {
+					case err == nil:
+						continue
+					case inWAL:
+						t.Errorf("start %d of a file in WAL: %v", i, err)
+					default:
+						requireBusy(t, "a start on a new file", err)
+					}
+					if err := sqlstore.Migrate(t.Context(), pools[i], sqlstore.SQLite); err != nil {
+						t.Errorf("start %d again: %v", i, err)
+					}
+				}
+				if got, err := sqlstore.SchemaVersion(t.Context(), pools[0], sqlstore.SQLite); err != nil || got != 1 {
+					t.Fatalf("SchemaVersion = (%d, %v), want 1", got, err)
+				}
+			}
+		})
+	}
 }
 
 func setVersion(tb testing.TB, p *pool, version, readable int) {

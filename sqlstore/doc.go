@@ -49,6 +49,11 @@
 // one in its hands, or a disk that stands still, shows as that error (measured on SQLite
 // 3.54.1).
 //
+// Nor does it cover the change of a new file to WAL: a connection that opens the file while
+// another one writes to it is refused at once (measured on SQLite 3.54.1). The file stays
+// in WAL from then on, so let one process open it before the others start, or let them
+// start again; [Migrate] says the same.
+//
 // Without WAL a reader makes a commit fail. Below FULL a power cut can bring a consumed
 // flow back. Begin a transaction of your own that will write with BEGIN IMMEDIATE
 // (drivers have an option for it): one that reads first and writes later fails at
@@ -149,14 +154,19 @@
 // Consume answers false. In another order the transaction can meet a call for the same
 // subject in a deadlock, as one that writes for several subjects can meet another that does.
 //
-// Two other orders remain in a transaction of yours. One writes a TOTP record or a passkey
-// with a method of one statement, and then makes a call that takes the subject's row, as a
-// transaction does that counts an attempt on a pending record and then enables it: it can
-// meet a call that replaces or removes what it wrote. The other consumes a token which an
-// Import stored at that moment, and then writes for its subject: it can meet another
-// writer of that subject. Two calls of [Counter.Unmark] can meet too, since it takes the
-// rows of its keys in no fixed order. [Sweep] and [Counter.Sweep] wait for no row that
-// somebody holds, but for one session family at a time, with no other lock.
+// Three cases remain in a transaction of yours. The first keeps the order above: Consume
+// gives attempts back, so the transaction holds their counters when Discard or
+// DeleteSubject wants every challenge of the subject. A Spend or Consume of another
+// challenge that is charged to one of these counters, as the step-ups of two sessions are
+// to the one of their subject, holds that challenge and waits for the counter. The second
+// writes a TOTP record or a passkey with a method of one statement, and then makes a call
+// that takes the subject's row, as a transaction does that counts an attempt on a pending
+// record and then enables it: it can meet a call that replaces or removes what it wrote.
+// The third consumes a token which an Import stored at that moment, and then writes for its
+// subject: it can meet another writer of that subject. Two calls of [Counter.Unmark] can
+// meet too, since it takes the rows of its keys in no fixed order. [Sweep] and
+// [Counter.Sweep] wait for no row that somebody holds, but for one session family at a
+// time, with no other lock.
 //
 // The database ends one side of a deadlock (measured on PostgreSQL 15.20, 17.12 and 19.0),
 // which has written nothing: roll back, and make the request again.

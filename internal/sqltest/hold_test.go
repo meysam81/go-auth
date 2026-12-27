@@ -18,8 +18,8 @@ const overlapLimit = 2 * time.Minute
 
 const noOverlap = "the overlap did not happen"
 
-// held is one unit that stops before its commit, with everything it wrote and every
-// lock it took.
+// held is one unit that stops before an event, which is its commit unless holdAt was
+// told another, with everything it wrote and every lock it took.
 type held struct {
 	reached  chan struct{}
 	resume   chan struct{}
@@ -33,10 +33,16 @@ func (w *wrapper) hold(tb testing.TB) *held { return w.holdFor(tb, overlapLimit)
 
 func (w *wrapper) holdFor(tb testing.TB, limit time.Duration) *held {
 	tb.Helper()
+	return w.holdAt(tb, limit, func(e event) bool { return e.kind == commit })
+}
+
+// holdAt stops the first unit that comes to an event at, before it runs.
+func (w *wrapper) holdAt(tb testing.TB, limit time.Duration, at func(e event) bool) *held {
+	tb.Helper()
 	h := &held{reached: make(chan struct{}), resume: make(chan struct{})}
 	var first sync.Once
 	w.on(func(_ context.Context, e event) error {
-		if e.phase != before || e.kind != commit {
+		if e.phase != before || !at(e) {
 			return nil
 		}
 		first.Do(func() {
@@ -63,7 +69,7 @@ func (h *held) waitFor(tb testing.TB, limit time.Duration) {
 	select {
 	case <-h.reached:
 	case <-time.After(limit):
-		tb.Fatalf("%s: no unit reached its commit within %v", noOverlap, limit)
+		tb.Fatalf("%s: no unit came to where it is held within %v", noOverlap, limit)
 	}
 }
 
