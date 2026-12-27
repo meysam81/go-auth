@@ -17,9 +17,11 @@ mkdir "$tmp/bin"
 cat >"$tmp/bin/gremlins" <<'STUB'
 #!/usr/bin/env bash
 # Like gremlins, no mutant means no report and exit 0. LEAVES is a file that a mutant
-# leaves behind, and WORKERS the only number of workers a case accepts.
+# leaves behind, WORKERS the only number of workers a case accepts, and LIMIT the only
+# memory limit of a mutant.
 [ -z "${LEAVES:-}" ] || touch "$LEAVES"
 [ -z "${WORKERS:-}" ] || [[ " $* " == *" --workers=$WORKERS "* ]] || exit 1
+[ -z "${LIMIT:-}" ] || [[ " $* " == *" --test-memory-limit=$LIMIT "* ]] || exit 1
 for arg in "$@"; do case $arg in --output=*) out=${arg#--output=} ;; esac; done
 [ -n "${VERDICTS:-}" ] || exit 0
 jq -cn --arg v "$VERDICTS" '{files: [{file_name: "a.go", mutations: [
@@ -161,7 +163,7 @@ t 'redis-list: the package without a line' "no line in $redis for: ." "echo 'new
 t 'redis-list: line without a package' "$redis names packages that do not exist: one" "echo 'one 98' >>$redis" redis-list
 t 'redis-list: repeated line' 'once per package' "echo '. 1' >>$redis" redis-list
 t 'redis-list: a comment that switches mutators off' 'remove the //nomutant comment' 'echo "//nomutant:all" >>redisstore/a.go' redis-list
-export REDIS=here WORKERS=1 GREMLINS_WORKERS=2
+export REDIS=here WORKERS=1 GREMLINS_WORKERS=2 LIMIT=4G
 VERDICTS='KILLED*19,LIVED*1' \
   t 'redis-check: at the floor' ok : redis-check .
 VERDICTS='KILLED*18,LIVED*1' \
