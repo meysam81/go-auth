@@ -86,6 +86,8 @@ func variants() []variant {
 		test("RevokeSubjectHoldsOnce", "TestHold_EachRoundRenewsIt", TestHold_EachRoundRenewsIt, edit{revokeSubjectScript, "'PX', ARGV[2])", "'PX', ARGV[2], 'NX')"}),
 		test("CreateForgetsByTheClock", "TestRevokeSubject_AfterASignInByAClockAhead", TestRevokeSubject_AfterASignInByAClockAhead, edit{createScript, "if redis.call('EXISTS', KEYS[i]) == 0 then", "if true then"}),
 		test("CreateForgetsNothing", "TestSubjectSet_TrimsExpired", TestSubjectSet_TrimsExpired, edit{createScript, "if redis.call('EXISTS', KEYS[i]) == 0 then", "if false then"}),
+		test("CreateForgetsByAnotherSession", "TestSubjectSet_ForgetsOnlyWhatTheServerDropped_CWE613", TestSubjectSet_ForgetsOnlyWhatTheServerDropped_CWE613,
+			edit{createScript, "if redis.call('EXISTS', KEYS[i]) == 0 then", "if redis.call('EXISTS', KEYS[6]) == 0 then"}),
 		test("SubjectSetEndsWithItsSessions", "TestServerClock_AStepShorterThanADayHidesNoSession_CWE613", TestServerClock_AStepShorterThanADayHidesNoSession_CWE613,
 			edit{createScript, "left(KEYS[1]) + ARGV[5]", "left(KEYS[1]) + 0"}),
 		test("SubjectSetTakesTheLastSession", "TestSubjectSet_ExpiryNeverShortens", TestSubjectSet_ExpiryNeverShortens, edit{createScript, "if redis.call('PTTL', KEYS[3]) < life then", "if true then"}),
