@@ -4659,7 +4659,8 @@ and every shard of a ring.
 #### Atomic store methods
 
 Each answers every case as the `sqlstore` statement of the same name, so both stores agree on every row of
-the `session` outcome table.
+the `session` outcome table. One case is an exception: `Counter.Hit` refuses a window under one microsecond,
+which `sqlstore` counts in a window that is closed when it opens.
 
 | Method                                     | Guarantee                                                                                          |
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------- |
