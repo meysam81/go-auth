@@ -15,7 +15,7 @@ git rev-parse --verify --quiet "$base^{commit}" >/dev/null || {
   exit 1
 }
 
-for file in {,internal/sqltest/}.{coverage,mutation}-floor; do
+for file in {,internal/sqltest/,redisstore/}.{coverage,mutation}-floor; do
   # A file that is new has no floor to lower.
   git cat-file -e "$base:$file" 2>/dev/null || continue
   old=$(git show "$base:$file")
