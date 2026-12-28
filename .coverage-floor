@@ -42,6 +42,7 @@ authtest/webauthntest 89
 challenge 97
 hash 97
 httpmw 97
+httpx 97
 hydra 96
 internal/mutant 86
 internal/outbound 90

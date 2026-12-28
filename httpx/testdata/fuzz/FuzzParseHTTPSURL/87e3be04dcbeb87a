@@ -1,0 +1,2 @@
+go test fuzz v1
+string("https://[f580::1%25\xd0th0]/")

@@ -3,7 +3,7 @@ module github.com/meysam81/go-auth/v2/examples/passkeys/e2e
 go 1.26.12
 
 require (
-	github.com/chromedp/cdproto v0.161.4
+	github.com/chromedp/cdproto v0.161.7
 	github.com/chromedp/chromedp v0.24.8
 )
 

@@ -11,6 +11,7 @@ import (
 	_ "github.com/meysam81/go-auth/v2/audit"
 	_ "github.com/meysam81/go-auth/v2/challenge"
 	"github.com/meysam81/go-auth/v2/hash"
+	_ "github.com/meysam81/go-auth/v2/httpx"
 	_ "github.com/meysam81/go-auth/v2/hydra"
 	"github.com/meysam81/go-auth/v2/internal/verdicts"
 	_ "github.com/meysam81/go-auth/v2/jwtx"

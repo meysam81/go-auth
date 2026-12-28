@@ -34,6 +34,7 @@ audit 98
 challenge 98
 hash 98
 httpmw 97
+httpx 93.2
 hydra 96.8
 internal/outbound 98
 internal/verdicts 98

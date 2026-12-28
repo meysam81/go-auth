@@ -1,0 +1,651 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>go-auth complete example</title>
+    <style>
+      body {
+        font:
+          16px/1.5 system-ui,
+          sans-serif;
+        max-width: 40rem;
+        margin: 2rem auto;
+        padding: 0 1rem;
+      }
+      .banner {
+        background: #fff3cd;
+        border: 1px solid #e0c36a;
+        padding: 0.75rem 1rem;
+        border-radius: 0.4rem;
+        color: #3d3000;
+      }
+      fieldset {
+        margin: 1.5rem 0;
+        border: 1px solid #ccc;
+        border-radius: 0.4rem;
+      }
+      input,
+      button {
+        font: inherit;
+        padding: 0.4rem 0.6rem;
+      }
+      input {
+        width: 100%;
+        box-sizing: border-box;
+        margin-bottom: 0.5rem;
+      }
+      button {
+        margin: 0 0.4rem 0.4rem 0;
+      }
+      #status {
+        min-height: 1.5rem;
+        font-weight: 600;
+      }
+      #status.error {
+        color: #a00;
+      }
+      code {
+        overflow-wrap: anywhere;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Complete example</h1>
+    <p class="banner">
+      A demonstration, not production code. Mail is printed where the program
+      runs: copy the links from there.
+    </p>
+    <p id="status" role="status"></p>
+
+    <section id="link" hidden>
+      <fieldset>
+        <legend id="link-title"></legend>
+        <form id="link-form">
+          <label id="link-label" for="link-next">New password</label>
+          <input id="link-next" type="password" autocomplete="new-password" />
+          <button type="submit">Continue</button>
+        </form>
+      </fieldset>
+    </section>
+
+    <section id="signed-out" hidden>
+      <fieldset>
+        <legend>Sign in</legend>
+        <form id="signin-form">
+          <label for="signin-address">Address</label>
+          <input
+            id="signin-address"
+            type="email"
+            autocomplete="username webauthn"
+            required
+          />
+          <label for="signin-typed">Password</label>
+          <input
+            id="signin-typed"
+            type="password"
+            autocomplete="current-password"
+            required
+          />
+          <button type="submit">Sign in</button>
+        </form>
+        <button id="signin-passkey" type="button">
+          Sign in with a passkey
+        </button>
+      </fieldset>
+      <fieldset id="second" hidden>
+        <legend>Second step</legend>
+        <form id="second-form">
+          <label for="second-code"
+            >Code of your authenticator app, or a recovery code</label
+          >
+          <input id="second-code" autocomplete="one-time-code" required />
+          <button type="submit">Continue</button>
+        </form>
+        <button id="second-passkey" type="button">
+          Use a passkey or a security key
+        </button>
+      </fieldset>
+      <fieldset>
+        <legend>No account, or no password?</legend>
+        <form id="signup-form">
+          <label for="signup-address">Address</label>
+          <input
+            id="signup-address"
+            type="email"
+            autocomplete="email"
+            required
+          />
+          <label for="signup-typed">Password, 15 characters or more</label>
+          <input
+            id="signup-typed"
+            type="password"
+            autocomplete="new-password"
+          />
+          <button type="submit">Sign up</button>
+          <button id="ask-verify" type="button">
+            Send the verification link again
+          </button>
+          <button id="ask-reset" type="button">Reset my password</button>
+        </form>
+      </fieldset>
+    </section>
+
+    <section id="signed-in" hidden>
+      <p>
+        Signed in as <strong id="who"></strong> with <span id="methods"></span>.
+        <button id="signout" type="button">Sign out</button>
+        <button id="signout-everywhere" type="button">
+          Sign out everywhere
+        </button>
+      </p>
+      <p id="review" class="banner" hidden>
+        Your password was reset. Look at everything below that can sign in to
+        your account, and remove what is not yours.
+        <button id="reviewed" type="button">I have looked</button>
+      </p>
+      <p id="unverifiable" class="banner" hidden>
+        Your account has a second factor from another system that cannot be
+        checked here. An operator can help you.
+      </p>
+      <fieldset>
+        <legend>Prove that this is you</legend>
+        <p>Every change below asks for this. A sign-in is no proof.</p>
+        <label for="proof-typed">Password</label>
+        <input
+          id="proof-typed"
+          type="password"
+          autocomplete="current-password"
+        />
+        <label for="proof-code"
+          >Code of your authenticator app, or a recovery code</label
+        >
+        <input id="proof-code" autocomplete="one-time-code" />
+        <label
+          ><input id="proof-passkey" type="checkbox" /> Use a passkey or a
+          security key</label
+        >
+      </fieldset>
+      <fieldset>
+        <legend>Authenticator app</legend>
+        <p id="authenticator"></p>
+        <button id="totp-begin" type="button">Set up</button>
+        <button id="totp-remove" type="button">Remove</button>
+        <form id="totp-form" hidden>
+          <p>Add this to your app: <code id="totp-shown"></code></p>
+          <label for="totp-code">The code it shows</label>
+          <input id="totp-code" autocomplete="one-time-code" required />
+          <button type="submit">Confirm</button>
+        </form>
+      </fieldset>
+      <fieldset>
+        <legend>Passkeys</legend>
+        <ul id="passkeys"></ul>
+        <button id="passkey-add" type="button">Add a passkey</button>
+        <button id="key-add" type="button">Add a security key</button>
+      </fieldset>
+      <fieldset>
+        <legend>Recovery codes</legend>
+        <p id="codes-left"></p>
+        <button id="codes-new" type="button">Make new codes</button>
+        <button id="codes-remove" type="button">Remove them</button>
+        <pre id="codes" hidden></pre>
+      </fieldset>
+      <fieldset>
+        <legend>Password</legend>
+        <form id="next-form">
+          <label for="next-typed">New password</label>
+          <input
+            id="next-typed"
+            type="password"
+            autocomplete="new-password"
+            required
+          />
+          <button type="submit">Set the password</button>
+          <button id="next-remove" type="button">Remove the password</button>
+        </form>
+      </fieldset>
+      <fieldset>
+        <legend>Account</legend>
+        <button id="delete" type="button">Delete my account</button>
+      </fieldset>
+    </section>
+
+    <script>
+      "use strict";
+
+      const $ = (id) => document.getElementById(id);
+      let challenge = ""; // of the second step under way
+      let account = null; // what /me answered last
+
+      function say(text, isError) {
+        $("status").textContent = text;
+        $("status").className = isError ? "error" : "";
+      }
+
+      // Dismissing a prompt is nothing to report.
+      const isQuiet = (e) =>
+        e.name === "AbortError" || e.name === "NotAllowedError";
+
+      async function send(path, body) {
+        const res = await fetch(
+          path,
+          body === undefined
+            ? {}
+            : {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body),
+              },
+        );
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) return data;
+        const unknown = data.unknown_credential;
+        if (unknown && PublicKeyCredential.signalUnknownCredential) {
+          await PublicKeyCredential.signalUnknownCredential(unknown).catch(
+            () => {},
+          );
+        }
+        const failure = new Error(data.error || "The request failed.");
+        failure.code = data.code;
+        throw failure;
+      }
+
+      // act runs one step of the visitor's and says how it went.
+      function act(step) {
+        return async (event) => {
+          if (event) event.preventDefault();
+          say("");
+          try {
+            say((await step()) || "Done.");
+          } catch (e) {
+            if (!isQuiet(e)) say(e.message, true);
+          }
+        };
+      }
+
+      async function get(options) {
+        const publicKey =
+          PublicKeyCredential.parseRequestOptionsFromJSON(options);
+        return (await navigator.credentials.get({ publicKey })).toJSON();
+      }
+
+      async function create(options, mediation) {
+        const publicKey =
+          PublicKeyCredential.parseCreationOptionsFromJSON(options);
+        return (
+          await navigator.credentials.create({
+            publicKey,
+            ...(mediation && { mediation }),
+          })
+        ).toJSON();
+      }
+
+      const dashed = (code) => code.replace(/[\s-]/g, "").length > 6;
+
+      // --- signing in
+
+      async function signedIn(answer) {
+        $("signin-typed").value = "";
+        if (answer.check_mail) return answer.check_mail;
+        challenge = answer.challenge || "";
+        $("second").hidden = !challenge;
+        if (challenge) return "Now your second factor.";
+        await refresh();
+        savePasskey();
+        return answer.longer_password_advised
+          ? "Signed in. Your password is short for the only thing that protects your account: set one of at least 15 characters, or add a second factor."
+          : "Signed in.";
+      }
+
+      async function passkeySignIn() {
+        const begun = await send("/signin/passkey/begin", { autofill: false });
+        const response = await get(begun.options);
+        return signedIn(
+          await send("/signin/passkey/finish", {
+            flow_id: begun.flow_id,
+            response,
+          }),
+        );
+      }
+
+      $("signin-form").onsubmit = act(async () =>
+        signedIn(
+          await send("/signin", {
+            address: $("signin-address").value,
+            password: $("signin-typed").value,
+          }),
+        ),
+      );
+      $("signin-passkey").onclick = act(passkeySignIn);
+      $("second-form").onsubmit = act(async () => {
+        const code = $("second-code").value;
+        $("second-code").value = "";
+        const path = dashed(code) ? "/signin/recovery" : "/signin/totp";
+        return signedIn(await send(path, { challenge, code }));
+      });
+      $("second-passkey").onclick = act(async () => {
+        const begun = await send("/signin/factor/begin", { challenge });
+        const response = await get(begun.options);
+        return signedIn(
+          await send("/signin/factor/finish", {
+            challenge,
+            flow_id: begun.flow_id,
+            response,
+          }),
+        );
+      });
+      $("signup-form").onsubmit = act(async () => {
+        const answer = await send("/signup", {
+          address: $("signup-address").value,
+          password: $("signup-typed").value,
+        });
+        return answer.text;
+      });
+      const ask = (path) =>
+        act(
+          async () =>
+            (await send(path, { address: $("signup-address").value })).text,
+        );
+      $("ask-verify").onclick = ask("/verify-address/request");
+      $("ask-reset").onclick = ask("/reset/request");
+      $("signout").onclick = act(async () => {
+        await send("/signout", {});
+        await refresh();
+        return "Signed out.";
+      });
+      $("signout-everywhere").onclick = act(async () => {
+        await send("/signout/everywhere", {});
+        await refresh();
+        return "Signed out everywhere.";
+      });
+
+      // --- the link of a message. Opening the page spends nothing: the button does.
+
+      const links = {
+        verify: ["Verify your address", "The password you signed up with"],
+        "step-up": ["Finish signing in", ""],
+        reset: ["Set a new password", "New password"],
+        factor: ["Confirm the change to your account", ""],
+      };
+
+      function showLink() {
+        const fragment = new URLSearchParams(location.hash.slice(1));
+        const name = Object.keys(links).find((n) => fragment.has(n));
+        $("link").hidden = !name;
+        if (!name) return;
+        const [title, label] = links[name];
+        $("link-title").textContent = title;
+        $("link-label").textContent = label;
+        $("link-next").hidden = $("link-label").hidden = !label;
+        $("link-next").autocomplete =
+          name === "reset" ? "new-password" : "current-password";
+        $("link-form").onsubmit = act(async () => {
+          const text = await follow(name, fragment);
+          history.replaceState(null, "", location.pathname);
+          $("link").hidden = true;
+          return text;
+        });
+      }
+
+      async function follow(name, fragment) {
+        const link = fragment.get(name);
+        switch (name) {
+          case "verify":
+            await send("/verify-address", {
+              link,
+              password: $("link-next").value,
+            });
+            $("link-next").value = "";
+            return "Your address is verified. Sign in.";
+          case "reset":
+            await send("/reset", { link, next: $("link-next").value });
+            $("link-next").value = "";
+            await refresh();
+            return "Your password is set. Sign in.";
+          case "step-up":
+            return signedIn(await send("/signin/step-up", { link }));
+          default:
+            return enrolled(
+              await send("/account/mailbox", {
+                link,
+                action: fragment.get("action"),
+              }),
+            );
+        }
+      }
+
+      // --- the account
+
+      async function refresh() {
+        try {
+          account = await send("/me");
+        } catch (e) {
+          if (e.code !== "signed_out") throw e;
+          account = null;
+        }
+        $("signed-in").hidden = !account;
+        $("signed-out").hidden = Boolean(account);
+        $("second").hidden = true;
+        if (!account) {
+          challenge = "";
+          $("codes").hidden = $("totp-form").hidden = true;
+          return;
+        }
+        $("who").textContent = account.address;
+        $("methods").textContent = account.methods.join(", ");
+        $("review").hidden = !account.review;
+        $("unverifiable").hidden = !account.unverifiable;
+        $("authenticator").textContent =
+          {
+            enabled: "Set up.",
+            disabled: "Off: too many wrong codes were tried. Set it up again.",
+          }[account.authenticator] || "None.";
+        $("codes-left").textContent =
+          account.codes_left === undefined
+            ? "None."
+            : account.codes_left + " left.";
+        $("passkeys").replaceChildren(...account.passkeys.map(passkeyRow));
+      }
+
+      function passkeyRow(key) {
+        const row = document.createElement("li");
+        const notes = [
+          key.synced ? "synced" : "on one device",
+          key.marked && "may have been copied, and does not sign in",
+          key.needs_confirm && "saved by your browser, not confirmed yet",
+          key.after_password && "after your password only",
+        ].filter(Boolean);
+        row.append(
+          new Date(key.created_at).toLocaleString() + ": " + notes.join(", "),
+          " ",
+        );
+        const button = (text, step) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.textContent = text;
+          b.onclick = act(step);
+          row.append(b);
+        };
+        button("Remove", () =>
+          change("/account/passkeys/remove", "remove-passkey", key.id),
+        );
+        if (key.marked)
+          button("It is mine alone", () =>
+            change("/account/passkeys/clear-mark", "clear-mark", key.id),
+          );
+        if (key.needs_confirm) button("Confirm", () => confirmSaved(key.id));
+        return row;
+      }
+
+      // proofs collects what the visitor brings to a step-up for one action.
+      async function proofs(action, key) {
+        const typed = $("proof-typed").value;
+        const code = $("proof-code").value;
+        $("proof-code").value = "";
+        const out = { password: typed };
+        if (code) out[dashed(code) ? "recovery" : "code"] = code;
+        if ($("proof-passkey").checked) {
+          const begun = await send("/step-up/passkey/begin", {
+            action,
+            key: key || "",
+          });
+          out.flow_id = begun.flow_id;
+          out.passkey = await get(begun.options);
+        }
+        return out;
+      }
+
+      async function change(path, action, key, more) {
+        const body = { ...more, proofs: await proofs(action, key) };
+        if (key) body.key = key;
+        return changed(await send(path, body));
+      }
+
+      async function changed(answer) {
+        if (answer.mailed) return answer.text;
+        if (answer.recovery_codes) {
+          $("codes").textContent = answer.recovery_codes.join("\n");
+          $("codes").hidden = false;
+        }
+        if (answer.confirm) {
+          // The key is stored. The session goes on once it has been used.
+          const response = await get(answer.confirm.options);
+          await send("/account/passkeys/confirm", { response });
+        }
+        await refresh();
+        const codes = answer.recovery_codes
+          ? " Write your recovery codes down: they are shown once."
+          : "";
+        return (
+          (answer.sign_in_again ? "Done. Sign in again." : "Done.") + codes
+        );
+      }
+
+      // enrolled goes on with what the server has begun.
+      async function enrolled(answer) {
+        if (answer.mailed) return answer.text;
+        if (answer.authenticator) {
+          $("totp-shown").textContent = answer.authenticator.secret;
+          $("totp-form").hidden = false;
+          return "Add the account to your app, then type the code it shows.";
+        }
+        if (answer.passkey) {
+          const response = await create(answer.passkey.options);
+          return changed(
+            await send("/account/passkeys/finish", {
+              flow_id: answer.passkey.flow_id,
+              response,
+            }),
+          );
+        }
+        return changed(answer);
+      }
+
+      $("reviewed").onclick = act(async () => {
+        await send("/account/review", {});
+        await refresh();
+      });
+      $("totp-begin").onclick = act(async () =>
+        enrolled(
+          await send("/account/totp/begin", {
+            proofs: await proofs("add-authenticator"),
+          }),
+        ),
+      );
+      $("totp-form").onsubmit = act(async () => {
+        const answer = await send("/account/totp/confirm", {
+          code: $("totp-code").value,
+        });
+        $("totp-code").value = $("totp-shown").textContent = "";
+        $("totp-form").hidden = true;
+        return changed(answer);
+      });
+      $("totp-remove").onclick = act(() =>
+        change("/account/totp/remove", "remove-authenticator"),
+      );
+      const addKey = (securityKey) =>
+        act(async () =>
+          enrolled(
+            await send("/account/passkeys/begin", {
+              security_key: securityKey,
+              proofs: await proofs(
+                securityKey ? "add-security-key" : "add-passkey",
+              ),
+            }),
+          ),
+        );
+      $("passkey-add").onclick = addKey(false);
+      $("key-add").onclick = addKey(true);
+      $("codes-new").onclick = act(() =>
+        change("/account/recovery/generate", "new-sheet"),
+      );
+      $("codes-remove").onclick = act(() =>
+        change("/account/recovery/remove", "remove-sheet"),
+      );
+      $("next-form").onsubmit = act(async () => {
+        const next = $("next-typed").value;
+        const text = await change(
+          "/account/password",
+          "set-password",
+          undefined,
+          { next },
+        );
+        $("next-typed").value = $("proof-typed").value = "";
+        return text;
+      });
+      $("next-remove").onclick = act(() =>
+        change("/account/password/remove", "remove-password"),
+      );
+      $("delete").onclick = act(async () => {
+        await change("/account/delete", "delete-account");
+        return "Your account is deleted.";
+      });
+
+      // savePasskey lets the browser save a passkey by itself after a sign-in with two
+      // factors. It shows nothing, and the passkey signs nobody in until it is confirmed.
+      async function savePasskey() {
+        if (!account || !account.offer_upgrade || account.passkeys.length)
+          return;
+        try {
+          const can = await PublicKeyCredential.getClientCapabilities();
+          if (!can.conditionalCreate) return;
+          const { passkey } = await send(
+            "/account/passkeys/conditional/begin",
+            {},
+          );
+          const response = await create(passkey.options, passkey.mediation);
+          await send("/account/passkeys/conditional/finish", {
+            flow_id: passkey.flow_id,
+            response,
+          });
+          await refresh();
+        } catch (e) {
+          if (!isQuiet(e)) console.log("no passkey was saved:", e.message);
+        }
+      }
+
+      async function confirmSaved(key) {
+        const begun = await send(
+          "/account/passkeys/conditional/confirm/begin",
+          { key, proofs: await proofs("confirm-passkey", key) },
+        );
+        const response = await get(begun.options);
+        return changed(
+          await send("/account/passkeys/conditional/confirm", {
+            key,
+            flow_id: begun.flow_id,
+            response,
+          }),
+        );
+      }
+
+      window.onhashchange = showLink;
+      if (!window.PublicKeyCredential?.parseRequestOptionsFromJSON) {
+        say("This browser cannot use passkeys. Everything else works.", true);
+      }
+      showLink();
+      refresh().catch((e) => say(e.message, true));
+    </script>
+  </body>
+</html>
