@@ -53,6 +53,7 @@ var subtests = []subtest{
 	{"FindSpendsNothing", findSpendsNothing},
 	{"ReplaceDropsTheOldCodes", replaceDropsTheOldCodes},
 	{"ReplaceStartsUnused", replaceStartsUnused},
+	{"ReplaceRefusesADigestTwice", replaceRefusesADigestTwice},
 	{"OtherSubjectUntouched", otherSubjectUntouched},
 	{"SubjectsCompareAsBytes", subjectsCompareAsBytes},
 	{"DeleteLeavesNothing", deleteLeavesNothing},
@@ -477,6 +478,31 @@ func replaceStartsUnused(t *testing.T, s probe) {
 	s.replace(t, "the same codes on a new sheet", sheet)
 	s.whole(t, "the same codes on a new sheet", sheet)
 	s.spend(t, "the same codes on a new sheet", sheet, 7, sheet.Digests[1])
+}
+
+// The attack: a code that is on the sheet twice opens two sessions (reuse of a
+// one-time code, CWE-294). The sheet is refused, for a subject without one and for
+// one whose sheet then stays as it was.
+func replaceRefusesADigestTwice(t *testing.T, s probe) {
+	for why, at := range map[string][2]int{"side by side": {3, 4}, "first and last": {0, 7}} {
+		subject := s.newSubject(t)
+		twice := s.sheetOf(t, subject, 8)
+		twice.Digests[at[1]] = bytes.Clone(twice.Digests[at[0]])
+		refuse := func(why string) {
+			require(t, why+": Replace", refusal(recovery.Status{}, s.store.Replace(s.ctx, twice, future)))
+			for range 2 {
+				s.notSpent(t, why+": the code that is on it twice", subject, twice.Digests[at[0]])
+			}
+			s.none(t, why, twice)
+		}
+		refuse("a first sheet that names a digest twice, " + why)
+		s.noStatus(t, "after a first sheet that was refused, "+why, subject)
+
+		sheet := s.stored(t, subject, 8)
+		s.spend(t, "a code", sheet, 7, sheet.Digests[2])
+		refuse("a sheet that names a digest twice in place of another, " + why)
+		s.whole(t, "the sheet before the one that was refused, "+why, sheet, 2)
+	}
 }
 
 // The attack: name another subject and use a code of one's own (CWE-639).

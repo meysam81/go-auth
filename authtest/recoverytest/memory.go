@@ -65,10 +65,28 @@ func (s sheet) match(digests []keyring.Digest) *code {
 // NewMemoryStore returns an empty [MemoryStore].
 func NewMemoryStore() *MemoryStore { return &MemoryStore{} }
 
-// Replace leaves the subject with exactly the sheet s, every code unused.
+var errTwice = errors.New("recoverytest: replace: a digest is on the sheet twice")
+
+// namesTwice reports whether two of the digests are the same bytes.
+func namesTwice(digests []keyring.Digest) bool {
+	seen := make(map[string]bool, len(digests))
+	for _, d := range digests {
+		if seen[string(d)] {
+			return true
+		}
+		seen[string(d)] = true
+	}
+	return false
+}
+
+// Replace leaves the subject with exactly the sheet s, every code unused. It
+// refuses a sheet that names a digest twice.
 func (m *MemoryStore) Replace(_ context.Context, s recovery.Sheet, now time.Time) error {
 	if err := refuse("replace", s.Subject, now); err != nil {
 		return err
+	}
+	if namesTwice(s.Digests) {
+		return errTwice
 	}
 	held := sheet{id: s.ID, createdAt: s.CreatedAt, codes: make([]code, len(s.Digests))}
 	for i, d := range s.Digests {

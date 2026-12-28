@@ -49,7 +49,8 @@ type Record struct {
 }
 
 // Store holds, per subject, at most one pending record and one current
-// (enabled or disabled) record: the key is subject and slot.
+// (enabled or disabled) record: the key is subject and slot. The two never have
+// the same id, so that an id names one of them in every method that takes it.
 //
 // It never reads a clock: every method that depends on the time is given now,
 // and refuses a zero one before it touches storage, because against the zero
