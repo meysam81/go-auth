@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -54,6 +55,7 @@ var subtests = []subtest{
 	{"ReplaceDropsTheOldCodes", replaceDropsTheOldCodes},
 	{"ReplaceStartsUnused", replaceStartsUnused},
 	{"ReplaceRefusesADigestTwice", replaceRefusesADigestTwice},
+	{"ReplaceRefusesAnEmptyDigest", replaceRefusesAnEmptyDigest},
 	{"OtherSubjectUntouched", otherSubjectUntouched},
 	{"SubjectsCompareAsBytes", subjectsCompareAsBytes},
 	{"DeleteLeavesNothing", deleteLeavesNothing},
@@ -502,6 +504,31 @@ func replaceRefusesADigestTwice(t *testing.T, s probe) {
 		s.spend(t, "a code", sheet, 7, sheet.Digests[2])
 		refuse("a sheet that names a digest twice in place of another, " + why)
 		s.whole(t, "the sheet before the one that was refused, "+why, sheet, 2)
+	}
+}
+
+// No code has an empty digest, so a sheet with one counts a code that nobody can spend.
+// Such a sheet is refused, for a subject without one and for one whose sheet then stays
+// as it was.
+func replaceRefusesAnEmptyDigest(t *testing.T, s probe) {
+	for name, empty := range map[string]keyring.Digest{"nil": nil, "no bytes": {}} {
+		for _, at := range []int{0, 7} {
+			why := name + " at " + strconv.Itoa(at)
+			subject := s.newSubject(t)
+			hollow := s.sheetOf(t, subject, 8)
+			hollow.Digests[at] = empty
+			refuse := func(why string) {
+				require(t, why+": Replace", refusal(recovery.Status{}, s.store.Replace(s.ctx, hollow, future)))
+				s.notSpent(t, why+": a code that is on it", subject, hollow.Digests[3])
+			}
+			refuse("a first sheet that holds an empty digest, " + why)
+			s.noStatus(t, "after a first sheet that was refused, "+why, subject)
+
+			sheet := s.stored(t, subject, 8)
+			s.spend(t, "a code", sheet, 7, sheet.Digests[2])
+			refuse("a sheet that holds an empty digest in place of another, " + why)
+			s.whole(t, "the sheet before the one that was refused, "+why, sheet, 2)
+		}
 	}
 }
 

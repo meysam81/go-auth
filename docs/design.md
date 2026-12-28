@@ -3535,13 +3535,13 @@ is to go on. An empty sheet id leaves the kind unanswered.
 
 #### Atomic store methods
 
-| Method    | Guarantee                                                                                               |
-| --------- | ------------------------------------------------------------------------------------------------------- |
-| `Replace` | the subject ends with exactly the given sheet, however many callers race (subject lock, then sheet row) |
-| `Find`    | status if an unused code of the current sheet matches; writes nothing                                   |
-| `Spend`   | marks one matching unused code; one winner per code (subject lock, then sheet row)                      |
-| `Status`  | the sheet, else not-found                                                                               |
-| `Delete`  | removes sheet and codes                                                                                 |
+| Method    | Guarantee                                                                                                                                                       |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Replace` | the subject ends with exactly the given sheet, however many callers race (subject lock, then sheet row); a sheet with an empty digest, or one twice, is refused |
+| `Find`    | status if an unused code of the current sheet matches; writes nothing                                                                                           |
+| `Spend`   | marks one matching unused code; one winner per code (subject lock, then sheet row)                                                                              |
+| `Status`  | the sheet, else not-found                                                                                                                                       |
+| `Delete`  | removes sheet and codes                                                                                                                                         |
 
 Without the subject's lock, two overlapping `Replace` transactions leave both sheets valid only when the
 codes are deleted before the sheet row is written. Writing the row first does not replace the lock: a

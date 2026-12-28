@@ -58,7 +58,8 @@ type Store interface {
 	// Replace leaves the subject with exactly the sheet s, every code of it
 	// unused, however many callers race. A sheet that names a digest twice is
 	// refused and changes nothing, with an error that matches neither
-	// store.ErrNotFound nor store.ErrDuplicate: its code could be spent twice.
+	// store.ErrNotFound nor store.ErrDuplicate: its code could be spent twice. So
+	// is one that holds an empty digest, which would count a code that no one has.
 	//
 	// The SQL shape is one transaction: take the subject's lock; upsert the
 	// subject's sheet row, which locks it against Spend; DELETE the subject's

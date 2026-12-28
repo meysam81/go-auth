@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -65,7 +66,23 @@ func (s sheet) match(digests []keyring.Digest) *code {
 // NewMemoryStore returns an empty [MemoryStore].
 func NewMemoryStore() *MemoryStore { return &MemoryStore{} }
 
-var errTwice = errors.New("recoverytest: replace: a digest is on the sheet twice")
+var (
+	errTwice = errors.New("recoverytest: replace: a digest is on the sheet twice")
+	errEmpty = errors.New("recoverytest: replace: a digest of the sheet is empty")
+)
+
+// misprinted returns why no sheet has these digests, or nil.
+func misprinted(digests []keyring.Digest) error {
+	switch {
+	case slices.ContainsFunc(digests, empty):
+		return errEmpty
+	case namesTwice(digests):
+		return errTwice
+	}
+	return nil
+}
+
+func empty(d keyring.Digest) bool { return len(d) == 0 }
 
 // namesTwice reports whether two of the digests are the same bytes.
 func namesTwice(digests []keyring.Digest) bool {
@@ -80,13 +97,13 @@ func namesTwice(digests []keyring.Digest) bool {
 }
 
 // Replace leaves the subject with exactly the sheet s, every code unused. It
-// refuses a sheet that names a digest twice.
+// refuses a sheet that names a digest twice or holds an empty one.
 func (m *MemoryStore) Replace(_ context.Context, s recovery.Sheet, now time.Time) error {
 	if err := refuse("replace", s.Subject, now); err != nil {
 		return err
 	}
-	if namesTwice(s.Digests) {
-		return errTwice
+	if err := misprinted(s.Digests); err != nil {
+		return err
 	}
 	held := sheet{id: s.ID, createdAt: s.CreatedAt, codes: make([]code, len(s.Digests))}
 	for i, d := range s.Digests {

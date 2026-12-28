@@ -220,8 +220,8 @@ func (s *statementStore) Replace(_ context.Context, sheet recovery.Sheet, now ti
 		first, second = second, first
 	}
 	return s.run("Replace", s.lock(sheet.Subject), first, second, func(tx *transaction) error {
-		if namesTwice(sheet.Digests) { // the key is the subject and the digest
-			return errTwice
+		if err := misprinted(sheet.Digests); err != nil { // the key is the subject and the digest, which is not empty
+			return err
 		}
 		for _, d := range sheet.Digests {
 			tx.insert(&s.codes, values{subject: sheet.Subject, code: code{digest: bytes.Clone(d)}})
