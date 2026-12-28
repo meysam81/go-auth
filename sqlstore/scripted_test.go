@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,7 +61,10 @@ type scripted struct {
 	ran     []ran
 	units   []string
 	begun   string // how the last unit began
-	closed  int    // connections that were not kept
+
+	// closed counts the connections that were not kept. Where a context ends, database/sql
+	// closes one on a goroutine of its own, beside the Close of the pool.
+	closed atomic.Int64
 
 	failing string // what begins or ends a unit and fails: COMMIT or ROLLBACK
 
@@ -86,7 +90,7 @@ func soon(t *testing.T) context.Context {
 
 func (s *scripted) Connect(context.Context) (driver.Conn, error) { return s, nil }
 func (*scripted) Driver() driver.Driver                          { return nil }
-func (s *scripted) Close() error                                 { s.closed++; return nil }
+func (s *scripted) Close() error                                 { s.closed.Add(1); return nil }
 func (*scripted) IsValid() bool                                  { return true }
 
 func (s *scripted) next(query string, args []driver.NamedValue) (reply, error) {
@@ -292,7 +296,7 @@ func requireStatements(t *testing.T, cases []statements) {
 			if begun := map[sqlstore.Dialect]string{sqlstore.SQLite: "BEGIN IMMEDIATE", sqlstore.Postgres: "Read Committed"}[d]; !tc.bound && tc.units != "" && s.begun != begun {
 				t.Errorf("dialect %d, %s: the unit begins with %q, want %q", d, tc.name, s.begun, begun)
 			}
-			if s.closed != 0 {
+			if s.closed.Load() != 0 {
 				t.Errorf("dialect %d, %s: a unit that ended well closed its connection", d, tc.name)
 			}
 			if len(s.replies) != 0 || len(s.ran) != len(tc.want) {
@@ -381,7 +385,7 @@ func requireFaults(t *testing.T, name string, faults []fault, call func(h sqlsto
 			if units := strings.Join(s.units, " "); units != "" && units != "BEGIN ROLLBACK" {
 				t.Errorf("dialect %d, %s, %s: the unit is %q, want it rolled back", d, name, f.name, units)
 			}
-			if s.closed != 0 {
+			if s.closed.Load() != 0 {
 				t.Errorf("dialect %d, %s, %s: a unit that was rolled back closed its connection", d, name, f.name)
 			}
 		}
@@ -428,13 +432,13 @@ func TestAtomic_KeepsOnlyAConnectionWithoutAUnit(t *testing.T) {
 		fn      func(context.Context, sqlstore.DBTX) error
 		failing string
 		want    error
-		closed  map[sqlstore.Dialect]int
+		closed  map[sqlstore.Dialect]int64
 	}{
 		{"committed", good, "", nil, nil},
 		{"rolled back", bad, "", errReached, nil},
-		{"rolled back, and the rollback fails", bad, "ROLLBACK", errReached, map[sqlstore.Dialect]int{sqlstore.SQLite: 1, sqlstore.Postgres: 1}},
+		{"rolled back, and the rollback fails", bad, "ROLLBACK", errReached, map[sqlstore.Dialect]int64{sqlstore.SQLite: 1, sqlstore.Postgres: 1}},
 		// database/sql lets nobody roll back a transaction whose commit failed.
-		{"the commit fails", good, "COMMIT", errScripted, map[sqlstore.Dialect]int{sqlstore.Postgres: 1}},
+		{"the commit fails", good, "COMMIT", errScripted, map[sqlstore.Dialect]int64{sqlstore.Postgres: 1}},
 	} {
 		for _, d := range dialects {
 			s := &scripted{failing: tc.failing}
@@ -442,8 +446,8 @@ func TestAtomic_KeepsOnlyAConnectionWithoutAUnit(t *testing.T) {
 			if err := h.Atomic(ctx, tc.fn); !errors.Is(err, tc.want) || tc.want == nil && err != nil {
 				t.Errorf("dialect %d, %s: %v, want %v", d, tc.name, err, tc.want)
 			}
-			if s.closed != tc.closed[d] {
-				t.Errorf("dialect %d, %s: %d connections are closed, want %d", d, tc.name, s.closed, tc.closed[d])
+			if got := s.closed.Load(); got != tc.closed[d] {
+				t.Errorf("dialect %d, %s: %d connections are closed, want %d", d, tc.name, got, tc.closed[d])
 			}
 			if ctx.Err() != nil {
 				t.Errorf("dialect %d, %s: the call returned only when its context ended", d, tc.name)
@@ -489,8 +493,8 @@ func TestAtomic_PanicClosesTheConnection(t *testing.T) {
 			}()
 			h.Atomic(ctx, func(context.Context, sqlstore.DBTX) error { panic(errReached) }) //nolint:errcheck,gosec // it panics
 		}()
-		if s.closed != 1 || ctx.Err() != nil {
-			t.Errorf("dialect %d: %d connections are closed, and the context is %v, want 1 and still open", d, s.closed, ctx.Err())
+		if got := s.closed.Load(); got != 1 || ctx.Err() != nil {
+			t.Errorf("dialect %d: %d connections are closed, and the context is %v, want 1 and still open", d, got, ctx.Err())
 		}
 	}
 }
