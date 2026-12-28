@@ -468,13 +468,13 @@ func sessionManagerWithin(t *testing.T, deadline time.Duration) *session.Manager
 // signIn mints a session after a password and a code. A disk that stands still for longer
 // than the deadline of the manager says nothing about the store, so the sign-in is made
 // again, as a person would. The one that was cut short can leave a session of its own.
+// One that is cut short for as long as overlapLimit fails.
 func signIn(ctx context.Context, m *session.Manager, s session.Store, a *sessionAccount, subject string, at time.Time) (session.Issued, error) {
-	for {
+	for began := time.Now(); ; {
 		issued, err := signInOnce(ctx, m, s, a, subject, at)
-		if cutShort(err) && ctx.Err() == nil {
-			continue
+		if !cutShort(err) || ctx.Err() != nil || time.Since(began) > overlapLimit {
+			return issued, err
 		}
-		return issued, err
 	}
 }
 
@@ -643,6 +643,8 @@ func TestRevoke_WinsAgainstARotationLoop(t *testing.T) {
 				case <-begun:
 				case loopErr := <-loop.done:
 					t.Fatalf("the holder stopped by itself: %v", loopErr)
+				case <-time.After(2 * overlapLimit):
+					t.Fatal("the holder never rotated")
 				}
 				if err = end(ctx, m, owner, first); err != nil {
 					t.Errorf("the call that ends the session: %v", err)
