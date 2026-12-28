@@ -606,8 +606,8 @@ func TestChallengeStore_FaultsOfTheStoredRow(t *testing.T) {
 		// A count beyond every limit stays what it is: full, and never a number that a
 		// comparison takes for a small one.
 		full := seed(t, s, n+1).held
-		p.spoil(t, "goauth_challenges", "attempts", math.MaxInt64-1, "id = ?", full.challengeID())
-		p.spoil(t, "goauth_challenge_counters", "used", math.MaxInt64-1, "subject = ?", full.subject)
+		p.spoil(t, "goauth_challenges", "attempts", int64(math.MaxInt64-1), "id = ?", full.challengeID())
+		p.spoil(t, "goauth_challenge_counters", "used", int64(math.MaxInt64-1), "subject = ?", full.subject)
 		if got, err := s.challenges.Spend(ctx, full.attempt(), t0); err != nil || got.Outcome != challenge.OutcomeExhausted {
 			t.Errorf("Spend with a huge count = (%+v, %v), want exhausted", got, err)
 		}
