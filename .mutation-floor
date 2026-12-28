@@ -25,12 +25,14 @@
 # Every package of `go list ./...` must appear; the gate refuses a package it
 # has no line for. `none` is for the test helpers (the authtest suites, which
 # their mutant stores prove, and the internal packages behind them) and the
-# examples.
+# examples. authtest/oidcrptest is a mock provider with no store to break, so it
+# has a floor.
 #
 # Format: <package path relative to the module root> <floor percent | none>
 amr 98
 attempt 96.2
 audit 98
+authtest/oidcrptest 96.8
 challenge 98
 hash 98
 httpmw 97
@@ -41,6 +43,7 @@ internal/verdicts 98
 jwtx 98
 keyring 92
 oauthrs 97.4
+oidcrp 97.5
 recovery 94.6
 session 97.3
 store 98

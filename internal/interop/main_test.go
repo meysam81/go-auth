@@ -1,6 +1,6 @@
 //go:build interop
 
-// Package interop_test runs hydra and oauthrs against a real Ory Hydra. The
+// Package interop_test runs hydra, oauthrs and oidcrp against a real Ory Hydra. The
 // tests are behind the build tag interop and never skip: without a server they
 // fail. docs/ci.md says how to start one.
 package interop_test
@@ -241,6 +241,7 @@ type registration struct {
 	RedirectURIs []string `json:"redirect_uris,omitempty"`
 	Scope        string   `json:"scope"`
 	Audience     []string `json:"audience,omitempty"` // what the client may request
+	LogoutURIs   []string `json:"post_logout_redirect_uris,omitempty"`
 }
 
 type registered struct {

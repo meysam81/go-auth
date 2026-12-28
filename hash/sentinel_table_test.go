@@ -17,6 +17,7 @@ import (
 	_ "github.com/meysam81/go-auth/v2/jwtx"
 	_ "github.com/meysam81/go-auth/v2/keyring"
 	_ "github.com/meysam81/go-auth/v2/oauthrs"
+	_ "github.com/meysam81/go-auth/v2/oidcrp"
 	_ "github.com/meysam81/go-auth/v2/recovery"
 	_ "github.com/meysam81/go-auth/v2/session"
 	"github.com/meysam81/go-auth/v2/store"
