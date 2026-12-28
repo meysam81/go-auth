@@ -47,7 +47,7 @@ second-factor or step-up exchange. Keeps server-side sessions, with refresh rota
 the credentials the subject held when it was made. Classifies a set of methods: multi-factor,
 phishing-resistant, fresh. Budgets failed attempts and holds the hit order of password sign-in. Makes
 keyed digests and sealed values. Writes and reads credentials on HTTP, guards origins, and makes
-outbound requests. Emits audit events.
+outbound requests that refuse non-public addresses. Emits audit events.
 
 ### 1.2 What the application does
 
@@ -93,7 +93,7 @@ guessing is budgeted per account and per network, and past a ceiling every attem
 answered alike; login CSRF is refused by the origin guards and by the browser binding of federated
 flows. Guessing below the ceiling is bounded per window, not for ever.
 
-What answers the second: every token is bound to the issuer, audience and
+What answers the second: every endpoint is checked, every token is bound to the issuer, audience and
 flow, and an address is proven only by the rule its provider profile names (`oidcrp`).
 
 What answers the fifth: adding or removing a credential asks for a fresh proof (the application's rule,
@@ -126,7 +126,7 @@ what its row lists, beside the standard library.
 | `store`                                                                 | built                   | the single-use `FlowStore`, shared sentinels, flow ids                                                                                                                | none                                                                                      | none                                                                      |
 | `audit`                                                                 | built                   | the closed event vocabulary, a required `Logger`, `Discard`, a `log/slog` adapter                                                                                     | `amr`                                                                                     | none                                                                      |
 | `keyring`                                                               | built                   | key ids and states, per-purpose subkeys, self-describing digests and sealed values, two-phase rotation, the `Secret` type                                             | none                                                                                      | `golang.org/x/crypto`                                                     |
-| `httpx`                                                                 | designed                | outbound clients                                                                                                                                                      | none                                                                                      | none                                                                      |
+| `httpx`                                                                 | built                   | outbound clients: public addresses only at connect time, or pinned to one internal address                                                                            | none                                                                                      | none                                                                      |
 | `hash`                                                                  | built                   | password hashing: argon2id written, bcrypt imported, parameter bounds, a concurrency limiter, equal-cost verification                                                 | none                                                                                      | `golang.org/x/crypto` (`argon2`, `bcrypt`)                                |
 | `token`                                                                 | built                   | one-time secrets: mint, keyed digest, check, single-winner consume, invalidation per subject                                                                          | `keyring`, `audit`, `store`                                                               | none                                                                      |
 | `attempt`                                                               | built                   | attempt budgets: fixed-window counters, keyed budget keys, the password sign-in guard, its step-up marks, client network buckets                                      | `keyring`, `audit`                                                                        | none                                                                      |
@@ -370,6 +370,7 @@ no sentinel.
 | `store`     | `ErrNotFound` (returned by stores, never by an authentication function), `ErrDuplicate` |
 | `audit`     | `ErrNotRecorded`                                                                        |
 | `keyring`   | `ErrOpen`                                                                               |
+| `httpx`     | `ErrBlockedAddress`                                                                     |
 | `hash`      | `ErrMismatch`, `ErrRejected`, `ErrUnsupported`                                          |
 | `token`     | `ErrInvalidToken`                                                                       |
 | `attempt`   | `ErrExceeded`                                                                           |
@@ -400,7 +401,8 @@ no sentinel.
   `audit.ErrNotRecorded`.
 - `hydra` treats a 404 as an answer about a challenge or a client only when Hydra's own error for that
   call says so.
-- `keyring.ErrOpen` is not an authentication sentinel.
+- `keyring.ErrOpen` is not an authentication sentinel; `httpx.ErrBlockedAddress` serves logs, tests and
+  the choice whether to retry, never a decision to allow.
 
 `FinishRegistration` passes `store.ErrDuplicate` on when the credential id is already held, by any
 subject. The application must not resolve it by re-binding the credential.
@@ -1808,7 +1810,160 @@ back requests keep hits; refused accounts not rewritten; redemption binding).
 
 ### 6.8 `httpx`: outbound clients
 
-Designed; not yet built. Its contract is published with the package.
+`httpx` builds the clients for requests to servers that someone names: one that connects
+only to public addresses, decided at connect time, and one that connects only to a single
+host and port the deployment configures. It never follows a redirect, never uses a proxy
+and never offers a way to skip TLS verification.
+
+```go
+package httpx
+
+type Config struct {
+	Timeout          time.Duration  // required, more than 0, at most 60s
+	MaxResponseBytes int64          // required, 1 to 32 MiB
+	RootCAs          *x509.CertPool // nil = the system roots
+}
+
+type PinnedConfig struct {
+	Config
+	Address string // required, host:port in ASCII
+}
+
+type Client struct{ /* the dial rule cannot be removed */ }
+
+func New(cfg Config) (*Client, error)             // https, public unicast only
+func NewPinned(cfg PinnedConfig) (*Client, error) // dials Address and nothing else
+
+func (c *Client) HTTP() *http.Client // for code that takes one; every rule applies
+func (c *Client) Do(req *http.Request) (*http.Response, error) // reads the body in full
+
+func PublicAddr(a netip.Addr) bool
+// DialControl is a net.Dialer Control hook for an application with its own transport.
+func DialControl(network, address string, c syscall.RawConn) error
+// ParseHTTPSURL accepts an absolute https URL with a host, no user info, no fragment.
+func ParseHTTPSURL(raw string) (*url.URL, error)
+
+var ErrBlockedAddress = errors.New("httpx: blocked address")
+```
+
+An out-of-range bound, or an `Address` without a host and a port from 1 to 65535, is a
+constructor error. A nil or zero `Client` refuses: `Do` errors and `HTTP` returns a client
+whose every request fails.
+
+#### Rules of both clients
+
+1. **The transport is built from an empty `http.Transport`**, not cloned from the default,
+   so a program that changed the default (another TLS dialer, `InsecureSkipVerify`, a
+   proxy) changes nothing here.
+2. **No proxy**, the environment's included: the address check would vet the proxy, which
+   then reaches the target on the client's behalf.
+3. **No redirect is followed**; a 3xx is the response. A redirect would send a token or
+   client secret to a host nobody configured. Through `HTTP()` a 3xx whose `Location` does
+   not parse is an error and not a response: `net/http` parses the header before it asks the
+   redirect rule (measured with Go 1.26.12 and 1.27.5).
+4. TLS 1.2 or later, verified. `Timeout` covers the whole exchange, body included.
+5. `Do` returns the body in memory; a status outside 2xx is not an error; a body over the
+   cap is an error and no response. Its error names method, scheme and host, never path,
+   query or user info. Through `Do` and `HTTP()` alike, an error of the request body and the
+   cause that ended the context come from the caller: one that carries a sentinel of this
+   module, `store.ErrNotFound` apart, is kept as text only, so a shared context that ended because one request was
+   refused does not make another read as refused.
+6. **Connection bounds are fixed**, because `net/http` dials on a context that outlives the
+   request, so `Timeout` alone lets a stalled handshake keep a socket for ever: dial and
+   TLS handshake the smaller of `Timeout` and 10s; idle timeout 90s; 100 idle connections,
+   8 per host; response headers 64 KiB; `Expect` continue 1s. HTTP/2 stays on. There a
+   request that times out ends its stream, not the connection (measured with Go 1.26.12 and
+   1.27.5). A connection that has been silent for 15 seconds is pinged; when no answer
+   arrives within 10 seconds it is closed and not reused.
+   `MaxConnsPerHost` is unlimited, since a fixed cap would queue calls behind a number
+   nobody chose. The caller limits how often a stranger can make it call.
+7. **The rules live in an unexported round tripper** used by `Do` and `HTTP()`. It refuses a
+   disallowed scheme before sending, refuses a request that follows a redirect, strips
+   `Accept-Encoding` so the cap counts decompressed bytes, and fails the read past the cap.
+   The exception is a request with a `Range` header: the transport does not ask for gzip then,
+   the body arrives as the server sent it, and the cap counts those bytes.
+   `HTTP()` returns a fresh client with `Timeout` set whose transport is never an
+   `*http.Transport`, so no type assertion reaches the dialer or TLS settings. A caller that
+   replaces `CheckRedirect` still sends nothing to the new location.
+
+#### The public client and `PublicAddr`
+
+`New` sends `https` only. **The address rule runs in the dialer's `Control` hook**, per
+candidate address, after resolution and before connect: a check on the URL or a lookup
+before the dial loses to DNS rebinding. Refusing one candidate leaves the next.
+`ErrBlockedAddress` serves logs, tests and the choice whether to retry; nothing is allowed
+because it is absent. A pooled connection was checked when dialled and serves only the same
+host and port.
+
+`PublicAddr` is a deny-list for IPv4 and an allow-list for IPv6, from the IANA
+special-purpose registries. The zero address and a zoned one are refused; an IPv4-mapped
+address is judged as IPv4.
+
+- IPv4 refused: `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`,
+  `192.0.0/24`, `192.0.2/24`, `192.88.99/24`, `192.168/16`, `198.18/15`, `198.51.100/24`,
+  `203.0.113/24`, `224/4`, `240/4`, and `168.63.129.16` (a cloud host service on a
+  public-range address).
+- In `64:ff9b::/96` the last 32 bits are judged as IPv4.
+- Otherwise IPv6 must be inside `2000::/3` and outside `2001::/23`, `2001:db8::/32` and
+  `3fff::/20`. Everything else is refused without a list that goes stale.
+- The IPv4 address embedded in a 6to4 or ISATAP form must **also** pass. It never replaces
+  the IPv6 check, or a private address whose last bits spell a public IPv4 passes.
+
+#### The pinned client, and applications with their own client
+
+A pinned client dials `Address` (compared ignoring case) and nothing else, with no
+public-address rule: it reaches a private identity provider or authorization server, and a
+mock on loopback. It accepts `https`, and `http` only when the connected address is
+loopback, private or in `100.64.0.0/10`, since a bearer token in clear over a public network
+is readable. Other cleartext is refused at connect with `ErrBlockedAddress`, and the two
+schemes use separate transports, so a connection checked for one never serves the other.
+`Address` is what the transport dials:
+the ASCII host, IPv6 in brackets, the port written out.
+
+`DialControl` refuses what `PublicAddr` refuses, an unparsable or zoned address and a
+network other than TCP. It works only if it is the `Control` of the dialer used as
+`DialContext`, with `ControlContext`, `Dial`, `DialTLS`, `DialTLSContext` and `Proxy` all
+nil. Scheme rule and body cap are then the application's.
+
+`ParseHTTPSURL` accepts a query and refuses an opaque form, an empty host, a bad or empty
+port, user info, an empty query (what is added to a URL that ends in a question mark becomes
+its query) and any `#`. It refuses every host that is neither an IP literal nor made
+only of ASCII letters, digits, hyphens and dots, because a host name is written into pages,
+headers and commands; an internationalised name is passed in its ASCII form. The zone of an
+IPv6 address holds only ASCII letters, digits, dots, underscores and hyphens, and anything
+else is refused: `net/url` takes nearly any other text there and decodes it into the host
+(measured with Go 1.26.12 and 1.27.5). Its error is one fixed message, because `net/url`
+errors quote their input.
+
+#### Invariants an application keeps
+
+1. **A URL whose host comes from a user, a tenant or a discovery document goes through
+   `New`.** The one exception is a provider the deployment configures on a private network,
+   which gets its own `NewPinned` client; one chosen by a request or tenant never does.
+2. `Address` comes from deployment configuration, never a request or stored record: a
+   pinned client trusts whatever that name resolves to.
+3. `ParseHTTPSURL` is not an address check. It refuses a URL that must not be stored or
+   handed to a browser; the dial decides where a request goes.
+
+No store, persisted format or audit event. **Dependencies:** the standard library and
+`internal/verdicts`.
+
+**Out:** switches that disable the address check, follow redirects or skip TLS
+verification; an extra deny-list or resolver setting (additive later); retries, rate limits,
+metrics and logging (wrap `HTTP()`).
+
+**Residuals:** a network that translates its own IPv6 prefix to IPv4 cannot be recognised
+from the address; an application's own public addresses are reachable from it; errors from
+`HTTP()` are the standard library's and include the full URL, so a caller with secrets in a
+URL redacts before logging.
+
+**Proof.** Named attack tests dial private, loopback and metadata addresses against a live
+listener, rebind a name between lookup and dial, send cleartext, set proxy variables, change
+the default transport, redirect with every 3xx code, exceed body and header caps, stall a
+handshake and dial past a pinned address. A table covers each refused block and embedded
+form. Two unexported seams (resolver, post-check hook) keep the tests off the network. Fuzz
+targets: `ParseHTTPSURL` and `PublicAddr` (an accepted address is never non-public, nor is
+any IPv4 address it embeds).
 
 ### 6.9 `jwtx`: typed JSON Web Tokens
 
@@ -4141,6 +4296,9 @@ type AcceptConsent struct {
 
 `New` refuses a nil client, one without a `Timeout`, and an `AdminURL` with a query, an empty one included;
 a nil or zero `Client` returns a plain error.
+`httpx.NewPinned` with the admin host and a response cap is the recommended client. That cap must be above
+16 MiB: a client with a lower one, or with exactly that, ends the call at the first page over its cap, after
+one request and with the error of the cap, so no smaller page is asked for and no record is named.
 
 #### Behaviour
 
@@ -5113,7 +5271,7 @@ are used where a standard has them (RFC 4226, RFC 6238, the argon2 and bcrypt ve
 vectors); known-answer vectors pin the `keyring` formats.
 
 **Fuzz targets** cover, beyond the `store` grammar: `keyring`'s two parsers, `token`'s presented-string
-check, `httpx.ParseHTTPSURL`, the trusted-origin parser, the forwarded-header walk,
+check, `httpx.ParseHTTPSURL` and `httpx.PublicAddr`, the trusted-origin parser, the forwarded-header walk,
 the credential extractors, attempt key framing, the `challenge` hand-off token and codes, the TOTP secret
 import and code normalisation.
 
@@ -5290,7 +5448,9 @@ Numbers are never reused.
     tokens, concurrency, refusal cache, leeway) are required for the same reason: a default would answer a
     security question nobody asked.
 32. **No passwordless email first factor.** It makes the mailbox the whole account.
-33. Reserved.
+33. **Outbound requests to named servers are checked at connect time.** The address rule runs in the dialer,
+    IPv6 is allow-listed to global unicast, the public client sends https only, and a private server is
+    reached by pinning one address, never by switching the check off.
 34. **Password sign-in has one guard and one hit order.** Sources are peeked, the pair and the identifier are
     hit before the compare, and past the ceiling every attempt is answered alike. The step-up mark is
     durable and kept by identifier, so it neither expires with a window nor says whether an account exists.
@@ -5387,6 +5547,10 @@ by a sweep after the window.
 action that grants nothing and can be repeated may keep its link until expiry; anything that signs in or
 changes a credential spends it.
 
+**Why can the pinned client reach private addresses?** An authorization server's admin API and a company's
+own identity provider live there. Naming one address in configuration is narrower than any switch that
+turns the public-address rule off.
+
 **Why can a failing log sink stop sign-ins?** An event that may be lost is one an attacker can arrange to
 lose. A revocation still stands, a refusal still refuses, and a grant that cannot be recorded is not handed
 out.
@@ -5447,7 +5611,7 @@ branch](https://github.com/meysam81/go-auth/blob/v1/docs/security-hardening.md).
 | F-13, F-14             | credential changes revoked nothing; session identifiers never rotated                                     | the application raises the credential epoch and revokes on a credential change, and the fingerprint refuses a session whose revoke is late; each sign-in makes a new family |
 | F-15                   | HTTP Basic middleware ran bcrypt on every request with no path to a second factor                         | removed (§3)                                                                                                                                                                |
 | F-16, F-17, F-18, F-19 | OIDC state unbound to the browser; no PKCE; no nonce; `azp` unchecked on multi-audience tokens            | `oidcrp`: the browser binding, PKCE, nonce and `azp` are all mandatory                                                                                                      |
-| F-20                   | discovery and token exchange on an unbounded default client                                               | `httpx` bounds every request (a timeout and a response cap) and follows no redirect                                                                                         |
+| F-20                   | discovery and token exchange on an unbounded default client                                               | `httpx` bounds every request (a timeout and a response cap), follows no redirect and connects only to public addresses or to one configured one                             |
 | F-21                   | identity provider claims copied into the application's own JWT                                            | verified facts only; an upstream `amr` never enters the method set                                                                                                          |
 | F-22, F-34             | hand-mirrored audit decorators missed new methods, then recorded every refresh and revocation anonymously | primitives emit their own events; no wrappers                                                                                                                               |
 | F-23                   | untested code in the paths that mattered; the linter ran on defaults                                      | `.golangci.yml`; coverage floors that only rise and refuse an unlisted package; fuzz targets; revert-the-fix tests                                                          |

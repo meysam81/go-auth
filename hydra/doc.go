@@ -100,6 +100,12 @@
 // a redirect and never reads more than 1 MiB of an answer, or 16 MiB of a page
 // of a list.
 //
+// The recommended client is that of httpx.NewPinned with the host and port of the
+// admin API: it dials nothing else, uses no proxy and follows no redirect. Give it a
+// MaxResponseBytes above 16 MiB. A client with a cap of its own at 16 MiB or below ends
+// the call at the first page over that cap, after one request and with the error of the
+// cap: no smaller page is asked for, and no record is named.
+//
 // [Client.DeleteClient] is the only method that puts a caller's id into a
 // request path. It refuses an empty id, a dot segment ("." or "..") and an id
 // that ends in a slash before it sends anything: such an id does not survive as
