@@ -5,7 +5,7 @@
 <h1 align="center">go-auth</h1>
 
 <p align="center">
-  <strong>Authentication primitives for Go. Each package verifies one kind of credential and returns a verified fact; your application owns users, sessions and every identity decision.</strong>
+  <strong>Authentication primitives for Go. Each package verifies one kind of credential and returns a verified fact; your application owns its users and every identity decision.</strong>
 </p>
 
 <p align="center">
@@ -23,26 +23,30 @@
 once the library is feature-complete, then release candidates, and `v2.0.0` after a period in use. This is the `v2`
 branch. `main` keeps v1 (`github.com/meysam81/go-auth`) until `v2.0.0`, when `v2` merges into it.
 
-A full auth framework brings its own user table, sessions and HTTP routes, and a hosted identity
-provider holds your users for you. go-auth does neither. It checks a credential (a passkey
-assertion, an OAuth 2.0 bearer token) and hands back what it proved. It never creates, changes or
-owns an identity: there is no user store, account lookup, provisioning, account linking or
-ceremony HTTP handler in it. You keep your own tables, sessions and routes, and decide what a
-verified fact means for your user (the reasoning is in [`docs/design.md`](docs/design.md)).
+A full auth framework brings its own user table and HTTP routes, and a hosted identity provider
+holds your users for you. go-auth does neither. It checks a credential (a password, a passkey
+assertion, a code, a bearer token), hands back what that proved, and keeps the session that follows
+from it. It never creates, changes or owns an identity: there is no user store, account lookup,
+provisioning, account linking or ceremony HTTP handler in it. You keep your users and your routes,
+and decide what a verified fact means for a user (the reasoning is in
+[`docs/design.md`](docs/design.md)).
 
 What that means in practice:
 
-- Stores are narrow interfaces you implement over your own tables, passed on every call and never
-  held, so a credential and your own writes can commit in one transaction.
+- Stores are narrow interfaces, passed on every call and never held, so a credential and your own
+  writes can commit in one transaction. Implement them over your own tables, or take
+  [`sqlstore`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/sqlstore) for SQLite and PostgreSQL.
 - It fails closed: unknown is never a pass, and a missing dependency is a constructor error.
 - A verification failure matches exactly one sentinel error, and an error that matches none is an
   infrastructure failure to answer as a server error.
-- The cost is that you write the stores and the HTTP handlers yourself.
+- The cost is that you write the HTTP handlers yourself and call the packages in the right order. The
+  documentation of the packages states that order, and [`examples/complete`](examples/complete) is an
+  application that keeps it.
 
 ## Packages
 
-The module is `github.com/meysam81/go-auth/v2`. This is what it contains today; more packages
-are planned and described in [`docs/design.md`](docs/design.md).
+The module is `github.com/meysam81/go-auth/v2`. The rules of each package are in its documentation,
+the reasons for them in [`docs/design.md`](docs/design.md).
 
 | Package                                                                    | What it does                                                                                                                                                                                     |
 | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -89,8 +93,9 @@ Go 1.26.12 or newer.
 go get github.com/meysam81/go-auth/v2@latest
 ```
 
-There is no stable v2 release yet, so `@latest` resolves to the newest alpha tag: today,
-`v2.0.0-alpha.3`. To pin one, ask for `@v<version>`. Unreleased work sits on the `v2` branch.
+Until v2 has a stable release, `@latest` resolves to its newest prerelease; the
+[releases](https://github.com/meysam81/go-auth/releases) list them all. To pin one, ask for
+`@v<version>`. Unreleased work sits on the `v2` branch.
 
 ## Example
 
@@ -203,6 +208,22 @@ longer one. Run it with `cd examples/complete && go run .`, then open `http://lo
 printed to the terminal. It is not production code: it speaks plain HTTP on your own machine, and sends no
 mail.
 
+## Where to start
+
+The file names are those of [`examples/complete`](examples/complete).
+
+| To build                                  | Take                                   | See                                                           |
+| ----------------------------------------- | -------------------------------------- | ------------------------------------------------------------- |
+| password sign-in                          | `hash`, `attempt`, `session`, `httpmw` | `signin.go`                                                   |
+| sign-up, address verification, resets     | `token`, `hash`                        | `signup.go`, `account.go`                                     |
+| a second factor, a proof before a change  | `challenge`, `totp`, `recovery`        | `signin.go`, `stepup.go`, `account.go`                        |
+| passkeys                                  | `webauthn`                             | [WebAuthn in detail](#webauthn-in-detail)                     |
+| sign-in through an identity provider      | `oidcrp`, `httpx`                      | the examples of `oidcrp`                                      |
+| an API that takes your own access tokens  | `jwtx`, `httpmw`                       | the examples of `httpmw`                                      |
+| an API that takes another server's tokens | `oauthrs`                              | [A protected resource](#a-protected-resource)                 |
+| stores of your own                        | `authtest`                             | [Implement the stores](#implement-the-stores-then-prove-them) |
+| a move from v1                            |                                        | [the migration guide](docs/migration.md#from-v1-to-v2)        |
+
 ## WebAuthn in detail
 
 Configure the relying party once. The RP ID is fixed for the life of every
@@ -295,7 +316,8 @@ enrolled whose `Begin` fails, for any reason, is refused, not let through.
 If you import subjects from v1, seed their user handles through your
 `HandleStore` before the first `BeginRegistration` or `BeginSecondFactor`:
 both call `Ensure`, which creates a handle for a subject that has none.
-`BeginPasskey` takes no `HandleStore`.
+`BeginPasskey` takes no `HandleStore`. The
+[migration guide](docs/migration.md#passkeys-and-security-keys) maps the other fields.
 
 ### Implement the stores, then prove them
 
@@ -419,7 +441,9 @@ v1 is on `main` until `v2.0.0`, then on the `v1` branch. Its import path is unch
 import "github.com/meysam81/go-auth"
 ```
 
-v1 receives security fixes as described in [`SECURITY.md`](SECURITY.md).
+v1 receives security fixes as described in [`SECURITY.md`](SECURITY.md). The
+[migration guide](docs/migration.md#from-v1-to-v2) says in which order to move, what becomes of stored
+data, and where each identifier of v1 went.
 
 ## Contributing and security
 
