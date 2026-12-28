@@ -135,9 +135,9 @@ func keepsDeadlines(c redis.UniversalClient) (err error) {
 			err = errNoOptions
 		}
 	}()
-	// A client has rewritten its timeouts when it shows them: the -2 it was given reads
-	// -1, and the -1 reads 0, while WithTimeout keeps what it is given. A cluster client
-	// and a ring show both as they were given.
+	// What a client shows is not what it was given (go-redis 9.24.1). A client shows -2,
+	// which sets no deadline on the socket, as -1, and -1 as 0; WithTimeout keeps the number.
+	// A cluster client shows -2 as it is and -1 as 0. A ring shows both as they are.
 	var kept, armed bool
 	switch c := c.(type) {
 	case interface{ Options() *redis.Options }:
@@ -145,7 +145,7 @@ func keepsDeadlines(c redis.UniversalClient) (err error) {
 		kept, armed = o.ContextTimeoutEnabled, min(o.ReadTimeout, o.WriteTimeout) >= 0
 	case interface{ Options() *redis.ClusterOptions }:
 		o := c.Options()
-		kept, armed = o.ContextTimeoutEnabled, min(o.ReadTimeout, o.WriteTimeout) >= -1
+		kept, armed = o.ContextTimeoutEnabled, min(o.ReadTimeout, o.WriteTimeout) >= 0
 	case interface{ Options() *redis.RingOptions }:
 		o := c.Options()
 		kept, armed = o.ContextTimeoutEnabled, min(o.ReadTimeout, o.WriteTimeout) >= -1
