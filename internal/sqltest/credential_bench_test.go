@@ -65,7 +65,7 @@ func BenchmarkCountAttempt(b *testing.B) {
 			b.Fatal(err)
 		}
 		for b.Loop() {
-			if _, ok, err := s.totps.CountAttempt(b.Context(), current.Subject, current.ID, 1<<40, t0); err != nil || !ok {
+			if _, ok, err := s.totps.CountAttempt(b.Context(), current.Subject, current.ID, 1<<30, t0); err != nil || !ok {
 				b.Fatal(ok, err)
 			}
 		}

@@ -519,11 +519,13 @@ func (s *stores) expire(t testing.TB, keys ...string) {
 	}
 }
 
-// This is the residual that the package documentation states second. A server whose
+// This is what the package documentation says a step of the clock leaves. A server whose
 // clock steps forward and back can have dropped some keys of a session and not the
 // others, and a session whose subject set is gone escapes a revoke and a purge
-// (CWE-613). The clock of the server cannot be moved here, so the test drops the keys
-// that were seen to go. It pins what an application must expect, and the remedy.
+// (CWE-613). That takes a step past the end of the set, a day after the last session of
+// the subject; TestServerClock_AStepShorterThanADayHidesNoSession_CWE613 has the shorter
+// ones. The clock of the server cannot be moved here, so the test drops the keys that
+// were seen to go. It pins what an application must expect, and the remedy.
 func TestServerClock_StepIsTheStatedResidual(t *testing.T) {
 	t.Parallel()
 	s := newStores(t)
@@ -533,10 +535,18 @@ func TestServerClock_StepIsTheStatedResidual(t *testing.T) {
 		return s.get(t, f.rec.Family).State == session.StateActive && s.held(t, f.head())
 	}
 
-	// The set of the subject went, and the index of a rotated token.
+	// The step ends where the set does, and then a millisecond later.
 	f, byID := s.active(t, subject, at), s.active(t, subject, at)
 	s.rotate(t, f, at)
-	s.expire(t, s.sessions.subjectKey(subject), s.sessions.indexKey(digestText(f.digests[0])))
+	end := s.expiry(t, s.sessions.subjectKey(subject))
+	s.step(t, end)
+	if l, err := s.sessions.List(ctx, subject, at); err != nil || len(l) != 2 {
+		t.Errorf("after a step to the end of the set List = %d sessions, %v, want both", len(l), err)
+	}
+	s.step(t, end+time.Millisecond)
+
+	// The set of the subject went, and the index of a rotated token.
+	s.expire(t, s.sessions.indexKey(digestText(f.digests[0])))
 	if l, err := s.sessions.List(ctx, subject, at); err != nil || len(l) != 0 {
 		t.Errorf("List = %d sessions, %v; the documentation says it finds none", len(l), err)
 	}

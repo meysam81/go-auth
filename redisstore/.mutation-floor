@@ -1,0 +1,14 @@
+# Mutation-efficacy floor of this module, in percent; .mutation-floor at the root explains
+# the format and the rule. Measured with the command CI runs, on a single node:
+#
+#   .github/mutation-floor.sh redis-check .
+#
+# 165 mutants count. The runs measured, none of them in CI, killed 164 (99.39) or 163
+# (98.79); no mutant survived. Two mutants make a loop without an end. The decoder that
+# forgets that a record is malformed, in value.go, collects errors until the limit on
+# memory ends it, and never got a verdict. The scan that does not stop at its last page,
+# in rotate.go, is killed or runs into the time limit. Tests fail on both, and a mutant
+# without a verdict counts against the floor. Not counted are the mutants in the constants
+# and in the declarations of the scripts, for which Go measures no coverage.
+# The floor needs 161.
+. 97.3

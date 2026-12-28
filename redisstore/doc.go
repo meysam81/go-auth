@@ -44,11 +44,13 @@
 //   - A step forward drops early what it passes. Sessions and flows are then refused,
 //     which fails closed. Counts are forgotten, which does not: the limits on attempts
 //     are weaker until the counts have built up again.
-//   - A step forward past what is left of a session and a minute, and back before the
-//     server has reclaimed the expired keys, can leave a session that List,
-//     RevokeSubject and Purge do not find. It can be used until it expires, or until
-//     Revoke ends it by its id. A session that comes back can also have lost a token
-//     it had before: one that is used again is refused and no longer ends the session.
+//   - A step forward past the end of a session, and back before the server has reclaimed
+//     the expired keys, brings the session back. It can have lost a token it had before:
+//     one that is used again is refused and no longer ends the session.
+//   - A step forward of a day or more, and back in the same way, can also leave a session
+//     that List, RevokeSubject and Purge do not find. It can be used until it expires, or
+//     until Revoke ends it by its id. A shorter step hides none, and neither do several
+//     that add up to less than a day: see "The margin of a subject's set".
 //   - A step back while a RevokeSubject keeps the sign-ins of its subject waiting makes
 //     them wait for longer, by the step, which fails closed: the subject cannot sign in
 //     for that long. Measured on Redis 7.4.12 and 8.12.2, an hour after a step of an
@@ -68,6 +70,30 @@
 // under a second to more than 20 seconds here. A clock that is wrong by a constant, 400
 // days either way, passed every suite. Steps in one direction only, forward or back, hid
 // no session.
+//
+// # The margin of a subject's set
+//
+// List, RevokeSubject and Purge find the sessions of a subject in one set. The set ends 24
+// hours after the key of the session of the subject that lasts longest. This is a constant,
+// not a setting.
+//
+//   - It buys that a step of the server's clock that is shorter than those 24 hours cannot
+//     drop the set of a session that comes back with the clock.
+//   - It costs that the set, and the subject's id in the name of its key, stay for up to 24
+//     hours, and the minute under "Time", after the last session of the subject would have
+//     expired, also when it was ended before. Purge removes the set at once.
+//
+// A set that a build without this margin wrote ends with its sessions. A sign-in of the
+// subject extends it, to 24 hours after the session that begins if that is later, so a
+// session that ends more than 24 hours before the set leaves it as it is. Until the set
+// ends 24 hours after a session that the older build opened, a shorter step can still hide
+// that session.
+//
+// Measured on the same two servers with 3,000 sessions of an hour, in one run on each,
+// with the clock back at once and after up to 0.5 seconds, with and without sign-ins while
+// it was ahead: after steps of 2, 20 and 23 hours RevokeSubject and Purge missed none in 60
+// rounds. After a step of 30 hours, past the end of the sets, they missed up to 752 in a
+// round.
 //
 // # What the application keeps
 //
@@ -129,8 +155,8 @@
 //     the server says it. The clock of the instance that calls them has no part in it,
 //     so the store still knows the token when it is used again after it was replaced,
 //     which is what ends the session, unless a re-key has dropped its row since.
-//   - The set of a subject is given the lifetime of a session that joins it, if that is
-//     longer than its own.
+//   - The set of a subject is given what a session that joins it has left, as the server
+//     says it, and 24 hours, if that is longer than its own.
 //   - A flow and a count take what is left of them at the now of the call that begins
 //     them, and a minute.
 //
@@ -193,8 +219,10 @@
 // and the server runs nothing else meanwhile, for any user. An ended session counts
 // until it would have expired, and a minute more: with 1,300 sign-ins in that time the
 // store kept 1,301 (measured on both servers below). One by a clock that is wrong counts
-// for as much longer. This store sets no limit, and session has none: limit the
-// sign-ins of one subject in the lifetime of a session, also the successful ones.
+// for as much longer. After a pause in the sign-ins the set can still name sessions that
+// are gone, and they cost these calls time of the same order as live ones: each sign-in
+// forgets 100 of them. This store sets no limit, and session has none: limit the sign-ins
+// of one subject in the lifetime of a session, also the successful ones.
 // The longest script, the higher of two runs on Redis 7.4.12, a single node, and
 // 8.12.2, a cluster of one node, on a busy machine:
 //
@@ -252,7 +280,7 @@
 //	p attempt:<key>         hash    a count and its close           the window
 //	p {s}:fam:<family>      hash    a session and its tokens        the session
 //	p {s}:tok:<d>           string  the family of a token           the session
-//	p {s}:sub:<subject>     zset    the subject's families          its last session
+//	p {s}:sub:<subject>     zset    the subject's families          a day after its last session
 //	p {s}:hold:<subject>    string  that Create is to wait          five seconds
 //	p {s}:purged:<subject>  string  the tombstone                   never
 //	p {s}:purging           set     subjects of an unfinished purge never
