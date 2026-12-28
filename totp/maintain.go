@@ -38,42 +38,54 @@ func (m *Manager) Remove(ctx context.Context, st Store, subject string, now time
 //
 // A secret that changed while it ran is left alone and is an error that asks to
 // run it again: nil means that no secret of the subject needs an older key.
+//
+// It stops at the first store call that fails or answers with a record that breaks
+// the contract, since the caller's transaction may be over by then, and the error
+// says which secret is left. A secret that does not open, or that changed, does not
+// stop it: the other one is still rewritten.
 func (m *Manager) Reseal(ctx context.Context, st Store, subject string, now time.Time) error {
 	const op = "reseal"
 	now, err := m.ready(op, st != nil, subject, now)
 	if err != nil {
 		return err
 	}
-	return errors.Join(
-		m.resealSlot(ctx, op+" the pending secret", st, subject, now, Pending),
-		m.resealSlot(ctx, op+" the current secret", st, subject, now, Enabled),
-	)
+	stopped, pending := m.resealSlot(ctx, op+" the pending secret", st, subject, now, Pending)
+	if stopped {
+		return fmt.Errorf("%w; the current secret was not tried", pending)
+	}
+	stopped, current := m.resealSlot(ctx, op+" the current secret", st, subject, now, Enabled)
+	if stopped && pending == nil {
+		return fmt.Errorf("%w; no pending secret needs an older key", current)
+	}
+	return errors.Join(pending, current)
 }
 
-func (m *Manager) resealSlot(ctx context.Context, op string, st Store, subject string, now time.Time, in State) error {
+// resealSlot rewrites the secret in the slot, Pending or Enabled. stopped reports that
+// err is a failure of the store, after which no other call is made.
+func (m *Manager) resealSlot(ctx context.Context, op string, st Store, subject string, now time.Time, in State) (stopped bool, err error) {
 	r, err := read(ctx, st, subject, now, in)
 	if verdicts.Is(err, store.ErrNotFound) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return broken(op, "read the record", err)
+		return true, broken(op, "read the record", err)
 	}
 	secret, err := m.open(&r)
 	if err != nil {
-		return broken(op, "read the record", err)
+		return false, broken(op, "read the record", err)
 	}
 	sealed, err := m.seal(subject, r.ID, in, secret)
 	if err != nil {
-		return broken(op, "seal the secret", err)
+		return false, broken(op, "seal the secret", err)
 	}
 	replaced, err := st.Reseal(ctx, subject, r.ID, r.Secret, sealed, now)
 	if err != nil {
-		return broken(op, "store the secret", err)
+		return true, broken(op, "store the secret", err)
 	}
 	if !replaced {
-		return fmt.Errorf("totp: %s: it changed in the meantime; run Reseal again", op)
+		return false, fmt.Errorf("totp: %s: it changed in the meantime; run Reseal again", op)
 	}
-	return nil
+	return false, nil
 }
 
 // Import seals a secret that another system enrolled and inserts it as the

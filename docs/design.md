@@ -3411,7 +3411,8 @@ are accepted. `LastStep` is Unix seconds divided by 30. The URI is
 `otpauth://totp/{issuer}:{account}?secret=...&issuer={issuer}&algorithm=SHA1&digits=6&period=30`,
 percent-encoded. A secret copied to another subject or record does
 not open. Dropping a ring key loses the enrolments under it, so `Reseal` first; a new key reaches every
-instance before it becomes active.
+instance before it becomes active. `Reseal` does the pending secret and then the current one, and stops at
+the first store call that fails, because on a store bound to a transaction a later write could outlive it.
 
 #### Order of operations
 

@@ -122,7 +122,8 @@
 // cannot open what another one sealed. Removing a key loses the secrets sealed
 // under it, so run [Manager.Reseal] over every subject first. It answers nil only
 // when no secret of the subject needs an older key. A secret that changed while
-// it ran is an error that asks to run it again.
+// it ran is an error that asks to run it again. A store that fails ends it: the
+// secret after that one is not tried.
 //
 // # Events
 //
