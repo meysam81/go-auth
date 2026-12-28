@@ -53,16 +53,23 @@ func wantAlreadyMoved(tb testing.TB, what string, err error) {
 	}
 }
 
-// The answer that a secret was moved before is one answer, whatever else the error
-// of the store carries (CWE-755).
+// The answer that a secret was moved before is one answer, with what the store said as
+// text. Beside a sentinel of another meaning it is no answer: an error that carries both
+// is an outage (CWE-755).
 func TestImport_AlreadyMovedMatchesNothingElse(t *testing.T) {
 	t.Parallel()
 	m, st := newManager(t, config(t)), newSpy()
-	st.answers = map[string]answer{"Import": {err: fmt.Errorf("unique index: %w", errors.Join(store.ErrDuplicate, token.ErrInvalidToken, audit.ErrNotRecorded))}}
-	err := methods(keyring.NewSecret("rst_" + printable(t, 43)))["Import"](t, m, st, now)
-	wantAlreadyMoved(t, "Import", err)
-	if errors.Is(err, audit.ErrNotRecorded) || !strings.Contains(err.Error(), "unique index") {
-		t.Errorf("error = %v, want one that says what the store said and matches store.ErrDuplicate alone", err)
+	run := func(beside error) error {
+		st.answers = map[string]answer{"Import": {err: fmt.Errorf("unique index: %w", errors.Join(store.ErrDuplicate, beside))}}
+		err := methods(keyring.NewSecret("rst_" + printable(t, 43)))["Import"](t, m, st, now)
+		if err == nil || !strings.Contains(err.Error(), "unique index") {
+			t.Errorf("error = %v, want one that says what the store said", err)
+		}
+		return err
+	}
+	wantAlreadyMoved(t, "Import", run(store.ErrNotFound))
+	for _, other := range []error{token.ErrInvalidToken, audit.ErrNotRecorded} {
+		plainError(t, "Import, and the answer comes with "+other.Error(), run(other))
 	}
 }
 

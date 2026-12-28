@@ -7,13 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 )
 
 // ErrNotRecorded marks an error caused by an event that could not be recorded.
 // It is not a verification sentinel. It is joined to the one sentinel of a
 // refusal and to no other; an error that matches only ErrNotRecorded is an
 // infrastructure failure.
-var ErrNotRecorded = errors.New("audit: event not recorded")
+var ErrNotRecorded = verdicts.Register(errors.New("audit: event not recorded"))
 
 // Logger records an event. It is safe for concurrent use. An error fails the
 // call that emitted the event.

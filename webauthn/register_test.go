@@ -936,21 +936,24 @@ func TestFinishRegistration_StoreError(t *testing.T) {
 	}
 }
 
-// The duplicate keeps the store's own words for the log, and a sentinel in
-// the store's error chain never leaks into the result.
+// The duplicate keeps the store's own words for the log, and nothing else of the
+// store's error leaks into the result. Beside a sentinel of another meaning it is no
+// answer: an error that carries both is an outage (CWE-755).
 func TestFinishRegistration_DuplicateKeepsStoreContext(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, nil)
-	storeErr := fmt.Errorf("unique index credentials_id: %w", errors.Join(store.ErrDuplicate, webauthn.ErrCloneSuspected))
-	creds := insertOverride{CredentialStore: h.creds, insert: func(webauthn.Credential) error { return storeErr }}
-	b := h.begin(t, alice, passkey)
+	for beside, held := range map[error]bool{store.ErrNotFound: true, webauthn.ErrCloneSuspected: false} {
+		h := newHarness(t, nil)
+		storeErr := fmt.Errorf("unique index credentials_id: %w", errors.Join(store.ErrDuplicate, beside))
+		creds := insertOverride{CredentialStore: h.creds, insert: func(webauthn.Credential) error { return storeErr }}
+		b := h.begin(t, alice, passkey)
 
-	_, err := h.rp.FinishRegistration(t.Context(), h.flows, creds, expectFor(alice, b), respond(t, passkeyAuthenticator(t), b))
-	if !errors.Is(err, store.ErrDuplicate) || isSentinel(err) {
-		t.Fatalf("err = %v, want store.ErrDuplicate and no webauthn sentinel", err)
-	}
-	if !strings.Contains(err.Error(), "unique index credentials_id") {
-		t.Fatalf("err = %q, want the store's context", err)
+		_, err := h.rp.FinishRegistration(t.Context(), h.flows, creds, expectFor(alice, b), respond(t, passkeyAuthenticator(t), b))
+		if err == nil || errors.Is(err, store.ErrDuplicate) != held || errors.Is(err, store.ErrNotFound) || isSentinel(err) {
+			t.Fatalf("beside %v: err = %v, want store.ErrDuplicate: %v, and no other sentinel", beside, err, held)
+		}
+		if !strings.Contains(err.Error(), "unique index credentials_id") {
+			t.Fatalf("beside %v: err = %q, want the store's context", beside, err)
+		}
 	}
 }
 

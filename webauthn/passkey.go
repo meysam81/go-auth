@@ -11,6 +11,7 @@ import (
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -212,7 +213,7 @@ func (rp *RP) verifyUnkeyed(s *gowebauthn.SessionData, parsed *protocol.ParsedCr
 func (rp *RP) discover(ctx context.Context, creds CredentialStore, handles HandleStore, rawID, handle []byte, c *ceremony) (Credential, error) {
 	subject, err := handles.Subject(ctx, handle)
 	switch {
-	case errors.Is(err, store.ErrNotFound):
+	case verdicts.Is(err, store.ErrNotFound):
 		return Credential{}, fail(ErrUnknownCredential, audit.ReasonUnknown, "user handle held by no subject", nil)
 	case err != nil:
 		return Credential{}, infra("resolve user handle", err)

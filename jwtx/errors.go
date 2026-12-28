@@ -1,9 +1,13 @@
 package jwtx
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
+)
 
 // ErrInvalidToken answers every refused token alike.
-var ErrInvalidToken = errors.New("jwtx: invalid token")
+var ErrInvalidToken = verdicts.Register(errors.New("jwtx: invalid token"))
 
 // failure matches ErrInvalidToken and carries the check that refused, for logs
 // only. A reason is a fixed word: it never holds a part of the token.

@@ -125,6 +125,7 @@ type fault struct {
 	skip   int
 	mode   mode
 	fired  bool
+	err    error // nil for that of the tape
 }
 
 type ctxKey struct{}
@@ -236,6 +237,7 @@ func (tp *tape) step(ctx context.Context, method string, now time.Time, args []a
 		}
 	}
 	var m mode
+	err := tp.err
 	for _, f := range tp.faults {
 		if f.fired || f.method != "" && f.method != method {
 			continue
@@ -243,9 +245,12 @@ func (tp *tape) step(ctx context.Context, method string, now time.Time, args []a
 		f.skip--
 		if f.skip < 0 {
 			f.fired, m = true, f.mode
+			if f.err != nil {
+				err = f.err
+			}
 		}
 	}
-	err, cancel := tp.err, tp.cancel
+	cancel := tp.cancel
 	tp.mu.Unlock()
 	if err == nil {
 		err = errInjected

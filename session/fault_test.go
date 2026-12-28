@@ -271,7 +271,7 @@ func aroundRekey(w *world, i session.Issued, again func() error) func(string, mo
 		revokes := len(w.tape.of("Revoke"))
 		w.forget()
 		switch {
-		case calls == 0 || failed == "Rekey" && m != after:
+		case calls == 0:
 			if revokes != 0 {
 				w.Fatalf("a family that did not move was revoked")
 			}
@@ -283,12 +283,15 @@ func aroundRekey(w *world, i session.Issued, again func() error) func(string, mo
 				w.Fatalf("the same request again: %v", err)
 			}
 		case failed == "Rekey":
-			if revokes != 0 {
-				w.Fatalf("a re-key whose outcome is unknown was followed by a revoke")
+			if revokes != 1 {
+				w.Fatalf("%d revokes after a re-key whose outcome is unknown, want 1", revokes)
 			}
-			w.requireState("a re-key that was written", i.Session.Family, session.StateActive)
-			if _, ok := w.row(i.Token); ok {
-				w.Fatalf("the old token is still there")
+			w.requireState("after a re-key that failed", i.Session.Family, session.StateRevoked)
+			if _, ok := w.row(i.Token); ok != (m != after) {
+				w.Fatalf("the old token is still there: %v", ok)
+			}
+			if err := again(); !errors.Is(err, session.ErrRefused) {
+				w.Fatalf("the same request again: %v, want a refusal", err)
 			}
 		default:
 			w.requireState("after the re-key", i.Session.Family, session.StateRevoked)

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/store"
 )
@@ -51,7 +52,7 @@ func (m *Manager) Reseal(ctx context.Context, st Store, subject string, now time
 
 func (m *Manager) resealSlot(ctx context.Context, op string, st Store, subject string, now time.Time, in State) error {
 	r, err := read(ctx, st, subject, now, in)
-	if errors.Is(err, store.ErrNotFound) {
+	if verdicts.Is(err, store.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
@@ -114,7 +115,7 @@ func (m *Manager) Import(ctx context.Context, st Importer, subject string, secre
 		CreatedAt:   now,
 		ConfirmedAt: now,
 	}
-	if err := st.Insert(ctx, r, now); errors.Is(err, store.ErrDuplicate) {
+	if err := st.Insert(ctx, r, now); verdicts.Is(err, store.ErrDuplicate) {
 		return Record{}, fmt.Errorf("totp: %s: %w (store: %s)", op, store.ErrDuplicate, fmt.Sprint(err))
 	} else if err != nil {
 		return Record{}, broken(op, "store the secret", err)

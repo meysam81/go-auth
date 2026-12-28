@@ -487,6 +487,12 @@ func (p *challengePlay) refunds(n byte) []challenge.Receipt {
 	return append([]challenge.Receipt{}, p.receipts[at:]...)
 }
 
+// Whom an Advance names instead of the one who has the challenge.
+const (
+	ofAnotherSubject = 1
+	ofAnotherSession = 2
+)
+
 func (p *challengePlay) challenge(c call) (name string, asked audience, on func(ctx context.Context, s challenge.Store) reply) {
 	at, note := agreeAt(c.at), pick(agreeTexts, c.y)
 	common := func(ok bool) audience {
@@ -538,6 +544,12 @@ func (p *challengePlay) challenge(c call) (name string, asked audience, on func(
 		a := challenge.Advance{
 			ID: r.ID, Subject: r.Subject, Session: r.Session, Class: challenge.Class(c.x%4 + 1), Token: p.presented(c.digest), Next: p.digest(), Stage: note,
 			ExpiresAt: t0.Add(pick([]time.Duration{time.Minute, time.Hour, time.Hour + time.Microsecond}, c.z)), ResetAttempts: c.z > 100, Refund: p.refunds(c.subject),
+		}
+		switch c.subject >> 2 % 4 { // the lowest two bits are the receipts
+		case ofAnotherSubject:
+			a.Subject = pick(agreeSubjects, c.subject>>4)
+		case ofAnotherSession:
+			a.Session = pick(agreeTexts, c.subject>>4)
 		}
 		return "Advance", common(storable(note, a.Session)), func(ctx context.Context, s challenge.Store) reply {
 			ok, err := s.Advance(ctx, a, at)
@@ -629,25 +641,27 @@ func challengeSeeds() map[string]struct {
 			ID: "challenge-000", Token: keyring.Digest("digest-000"), Subject: "s", Class: challenge.SignIn, Methods: []amr.Method{"pwd"}, Proofs: []amr.Proof{{ID: []byte{0}}}, Attempts: 1,
 			CreatedAt: t0, ExpiresAt: ends, HardExpiresAt: t0.Add(time.Hour),
 		}})},
-		"exhausted":              {then(open, call{op: spending}, call{op: spending}, call{op: spending}, call{op: spending}), replied(nil, challenge.SpendResult{Outcome: challenge.OutcomeExhausted})},
-		"locked":                 {then(open, charge, call{op: spending, x: 1, z: limitOne}), replied(nil, challenge.SpendResult{Outcome: challenge.OutcomeLocked, RetryAt: ends})},
-		"refused":                {then(open, call{op: spending, at: minute}), replied(nil, challenge.SpendResult{})},
-		"a stale digest":         {then(open, call{op: moving, x: 3}, call{op: spending}), replied(nil, challenge.SpendResult{})},
-		"charged":                {[]call{charge}, replied(nil, challenge.SpendResult{Outcome: challenge.OutcomeSpent, Receipts: taken})},
-		"charged, locked":        {[]call{charge, charge}, replied(nil, challenge.SpendResult{Outcome: challenge.OutcomeLocked, RetryAt: ends})},
-		"charged, a new window":  {[]call{charge, {op: charging, x: 1, z: limitOne, at: minute}}, replied(nil, challenge.SpendResult{Outcome: challenge.OutcomeSpent, Receipts: []challenge.Receipt{{Counter: counter, WindowEnds: ends.Add(time.Minute)}}})},
-		"charged, given back":    {[]call{charge, {op: refunding, subject: 1}, charge}, replied(nil, challenge.SpendResult{Outcome: challenge.OutcomeSpent, Receipts: taken})},
-		"of three, one is full":  {[]call{charge, {op: charging, x: 3, z: limitOne}}, replied(nil, challenge.SpendResult{Outcome: challenge.OutcomeLocked, RetryAt: ends})},
-		"a held slot":            {then(open, call{op: creating, family: 3}, call{op: moving, x: 3}), replied(nil, true)},
-		"a move that is refused": {then(open, call{op: creating, family: 3}, call{op: moving, digest: 99, x: 3}), replied(nil, false)},
-		"past the hard limit":    {then(open, call{op: moving, z: 2}), replied(nil, false)},
-		"a refund on the way":    {then(open, charge, call{op: moving, subject: 1}, charge), replied(nil, challenge.SpendResult{Outcome: challenge.OutcomeSpent, Receipts: taken})},
-		"consumed":               {then(open, call{op: ending}), replied(nil, true)},
-		"consumed twice":         {then(open, call{op: ending}, call{op: ending}), replied(nil, false)},
-		"discarded":              {then(open, call{op: discarding}, call{op: finding}), replied(store.ErrNotFound, challenge.Record{})},
-		"another is discarded":   {then(open, call{op: discarding, subject: 1}, call{op: ending}), replied(nil, true)},
-		"a zero instant":         {then(open, call{op: ending, at: zeroAt}), refused},
-		"a bad subject":          {then(open, call{op: charging, subject: 6, x: 1, z: limitTwo}), refused},
+		"exhausted":                 {then(open, call{op: spending}, call{op: spending}, call{op: spending}, call{op: spending}), replied(nil, challenge.SpendResult{Outcome: challenge.OutcomeExhausted})},
+		"locked":                    {then(open, charge, call{op: spending, x: 1, z: limitOne}), replied(nil, challenge.SpendResult{Outcome: challenge.OutcomeLocked, RetryAt: ends})},
+		"refused":                   {then(open, call{op: spending, at: minute}), replied(nil, challenge.SpendResult{})},
+		"a stale digest":            {then(open, call{op: moving, x: 3}, call{op: spending}), replied(nil, challenge.SpendResult{})},
+		"charged":                   {[]call{charge}, replied(nil, challenge.SpendResult{Outcome: challenge.OutcomeSpent, Receipts: taken})},
+		"charged, locked":           {[]call{charge, charge}, replied(nil, challenge.SpendResult{Outcome: challenge.OutcomeLocked, RetryAt: ends})},
+		"charged, a new window":     {[]call{charge, {op: charging, x: 1, z: limitOne, at: minute}}, replied(nil, challenge.SpendResult{Outcome: challenge.OutcomeSpent, Receipts: []challenge.Receipt{{Counter: counter, WindowEnds: ends.Add(time.Minute)}}})},
+		"charged, given back":       {[]call{charge, {op: refunding, subject: 1}, charge}, replied(nil, challenge.SpendResult{Outcome: challenge.OutcomeSpent, Receipts: taken})},
+		"of three, one is full":     {[]call{charge, {op: charging, x: 3, z: limitOne}}, replied(nil, challenge.SpendResult{Outcome: challenge.OutcomeLocked, RetryAt: ends})},
+		"a held slot":               {then(open, call{op: creating, family: 3}, call{op: moving, x: 3}), replied(nil, true)},
+		"a move that is refused":    {then(open, call{op: creating, family: 3}, call{op: moving, digest: 99, x: 3}), replied(nil, false)},
+		"a move of another subject": {then(open, call{op: creating, subject: 3, family: 3}, call{op: moving, x: 3, subject: 3<<4 | ofAnotherSubject<<2}), replied(nil, false)},
+		"a move of another session": {then(open, call{op: creating, x: 1, family: 3}, call{op: moving, x: 3, subject: 1<<4 | ofAnotherSession<<2}), replied(nil, false)},
+		"past the hard limit":       {then(open, call{op: moving, z: 2}), replied(nil, false)},
+		"a refund on the way":       {then(open, charge, call{op: moving, subject: 1}, charge), replied(nil, challenge.SpendResult{Outcome: challenge.OutcomeSpent, Receipts: taken})},
+		"consumed":                  {then(open, call{op: ending}), replied(nil, true)},
+		"consumed twice":            {then(open, call{op: ending}, call{op: ending}), replied(nil, false)},
+		"discarded":                 {then(open, call{op: discarding}, call{op: finding}), replied(store.ErrNotFound, challenge.Record{})},
+		"another is discarded":      {then(open, call{op: discarding, subject: 1}, call{op: ending}), replied(nil, true)},
+		"a zero instant":            {then(open, call{op: ending, at: zeroAt}), refused},
+		"a bad subject":             {then(open, call{op: charging, subject: 6, x: 1, z: limitTwo}), refused},
 	}
 	_ = hour
 	for name, c := range map[string]call{

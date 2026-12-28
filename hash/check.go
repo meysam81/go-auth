@@ -3,11 +3,12 @@ package hash
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"unicode/utf8"
+
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 )
 
 // Blocklist answers whether a password is one the application refuses.
@@ -89,14 +90,8 @@ func (p *Policy) judge(ctx context.Context, np NewPassword) (Rejection, error) {
 	return RejectionUnset, nil
 }
 
-// listFailure is an infrastructure failure. One that itself matches a sentinel
-// of this package is kept as text, so that an outage never reads as a refusal.
+// listFailure is an infrastructure failure. One that itself matches a sentinel of any
+// package is kept as text, so that an outage never reads as a refusal.
 func listFailure(err error) error {
-	for _, sentinel := range []error{ErrMismatch, ErrRejected, ErrUnsupported} {
-		if errors.Is(err, sentinel) {
-			// Sprint, unlike err.Error(), survives a nil pointer inside err.
-			return errors.New("hash: the blocklist failed: " + fmt.Sprint(err))
-		}
-	}
-	return fmt.Errorf("hash: the blocklist failed: %w", err)
+	return fmt.Errorf("hash: the blocklist failed: %w", verdicts.Outage(err))
 }

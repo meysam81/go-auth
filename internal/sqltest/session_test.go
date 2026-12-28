@@ -1294,3 +1294,101 @@ func TestSessionStore_ExpiryAtStoredPrecision(t *testing.T) {
 		}
 	})
 }
+
+// losingRekey is a store whose Rekey answers an error: once it has committed, or
+// without a write.
+type losingRekey struct {
+	*sqlstore.SessionStore
+	commits bool
+}
+
+var errLostRekey = errors.New("the connection is gone")
+
+func (s losingRekey) Rekey(ctx context.Context, k session.Rekey, now time.Time) (bool, error) {
+	if s.commits {
+		if moved, err := s.SessionStore.Rekey(ctx, k, now); err != nil || !moved {
+			return moved, err
+		}
+	}
+	return false, errLostRekey
+}
+
+// again is the request of the same person with a proof made now.
+func again(ctx context.Context, m *session.Manager, a *sessionAccount, i *session.Issued, at time.Time) (session.ReauthRequest, error) {
+	since, err := m.Fingerprint(ctx, a, i.Session.Subject)
+	return session.ReauthRequest{
+		Family: i.Session.Family, Subject: i.Session.Subject, Methods: i.Session.Methods, Proofs: i.Session.Proofs, Since: since, AuthTime: at,
+	}, err
+}
+
+// Nobody holds the token of a re-key whose answer was lost, so the family ends, whether
+// it was written or not (CWE-613).
+func TestReauthenticate_LostRekeyEndsTheFamily(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, d db) {
+		p := d.migrated(t, options{conns: 2})
+		s, m, a, ctx := newStores(t, p.handle(t)).sessions, sessionManager(t), newSessionAccount(), t.Context()
+		at := t0.Add(time.Minute)
+		for i, commits := range []bool{false, true} {
+			held, err := signIn(ctx, m, s, a, fmt.Sprintf("owner-%d", i), t0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := again(ctx, m, a, &held, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := m.Reauthenticate(ctx, losingRekey{s, commits}, a, session.AdmitAll(), req, at)
+			if !errors.Is(err, errLostRekey) || !got.Token.IsZero() || strings.Contains(err.Error(), "may still be live") {
+				t.Fatalf("written %v: Reauthenticate = (%+v, %v), want the lost answer alone", commits, got.Session, err)
+			}
+			r, err := s.Get(ctx, held.Session.Family)
+			if err != nil || r.State != session.StateRevoked || (r.Generation == held.Session.Generation+1) != commits {
+				t.Errorf("written %v: the store holds state %d and generation %d, %v", commits, r.State, r.Generation, err)
+			}
+			if _, err = m.Verify(ctx, s, a, held.Token, at); !errors.Is(err, session.ErrInvalidSession) {
+				t.Errorf("written %v: the old token: %v", commits, err)
+			}
+			if _, err = m.VerifyFamily(ctx, s, a, held.Session.Family, held.Session.Subject, at); !errors.Is(err, session.ErrInvalidSession) {
+				t.Errorf("written %v: the family: %v", commits, err)
+			}
+		}
+	})
+}
+
+// A store that is bound to a transaction refuses the re-key, and the revoke that follows
+// stands or falls with that transaction.
+func TestReauthenticate_OnABoundStoreRevokesInTheTransaction(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, d db) {
+		p := d.migrated(t, options{conns: 2})
+		s, m, a, ctx := newStores(t, p.handle(t)).sessions, sessionManager(t), newSessionAccount(), t.Context()
+		at := t0.Add(time.Minute)
+		held, err := signIn(ctx, m, s, a, "owner-1", t0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := again(ctx, m, a, &held, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, commits := range []bool{false, true} {
+			tx, h := newBound(t, p, ctx)
+			got, err := m.Reauthenticate(ctx, newStores(t, h).sessions, a, session.AdmitAll(), req, at)
+			if err == nil || errors.Is(err, session.ErrRefused) || errors.Is(err, session.ErrRetry) || !got.Token.IsZero() || strings.Contains(err.Error(), "may still be live") {
+				t.Fatalf("Reauthenticate = (%+v, %v), want the refusal of the store", got.Session, err)
+			}
+			end := tx.Rollback
+			if commits {
+				end = tx.Commit
+			}
+			if err = end(); err != nil {
+				t.Fatal(err)
+			}
+			_, err = m.Verify(ctx, s, a, held.Token, at)
+			if live := err == nil; live == commits || err != nil && !errors.Is(err, session.ErrInvalidSession) {
+				t.Errorf("after the end of the transaction, committed %v: %v", commits, err)
+			}
+		}
+	})
+}

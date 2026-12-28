@@ -86,6 +86,57 @@ func TestAdvance_WritesTheWholeStep(t *testing.T) {
 	}
 }
 
+// A store answers a wrong subject or session as a challenge that is not there, so
+// the manager names those of the record it found, and never what the caller expects
+// or what another challenge has.
+func TestAdvance_NamesTheSubjectAndSessionOfTheRecord(t *testing.T) {
+	t.Parallel()
+	for _, class := range classes {
+		for name, step := range map[string]func(w *world) challenge.Step{
+			"a proof": func(w *world) challenge.Step { p := w.person(alice).code(); return challenge.Step{Proven: &p} },
+			"a stage": func(*world) challenge.Step { return challenge.Step{Stage: "next"} },
+			"facts":   func(*world) challenge.Step { return challenge.Step{Facts: []byte("new")} },
+			"all": func(w *world) challenge.Step {
+				p := w.person(alice).code()
+				return challenge.Step{Proven: &p, Stage: "next", Facts: []byte("new")}
+			},
+		} {
+			t.Run(class.String()+" "+name, func(t *testing.T) {
+				t.Parallel()
+				w := newWorld(t)
+				h, e := w.begin(alice, class)
+				w.begin(bob, class)
+				if class == challenge.StepUp {
+					w.of = other
+					w.start(alice, class)
+				}
+				found, ok := w.stored(h.Token)
+				if !ok || found.Subject != alice || (found.Session == session) != (class == challenge.StepUp) {
+					t.Fatalf("the store holds %+v, %v", found, ok)
+				}
+				a, err := w.spend(class, h.Token, e)
+				if err != nil {
+					t.Fatal(err)
+				}
+				w.st.take()
+				next := w.advance(a, step(w))
+				given := argument[challenge.Advance](w, "Advance")
+				if given.ID != found.ID || given.Subject != found.Subject || given.Session != found.Session {
+					t.Errorf("Advance names challenge %q of %q and session %q, the store holds %q of %q and %q",
+						given.ID, given.Subject, given.Session, found.ID, found.Subject, found.Session)
+				}
+				moved, ok := w.stored(next.Token)
+				if !ok || moved.ID != found.ID || moved.Subject != found.Subject || moved.Session != found.Session {
+					t.Fatalf("the hand-off finds %+v, %v", moved, ok)
+				}
+				if _, err = w.spend(class, next.Token, e.At(moved.Stage)); err != nil {
+					t.Errorf("the hand-off does not open: %v", err)
+				}
+			})
+		}
+	}
+}
+
 func TestAdvancedTokenIsDead(t *testing.T) {
 	t.Parallel()
 	for _, class := range classes {

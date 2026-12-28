@@ -10,6 +10,7 @@ import (
 
 	"github.com/meysam81/go-auth/v2/amr"
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/store"
 )
@@ -129,7 +130,7 @@ func (m *Manager) live(ctx context.Context, st Store, token keyring.Secret, e Ex
 // of the store and refuses nobody.
 func (m *Manager) find(ctx context.Context, st Store, digests []keyring.Digest, subject string, c Class, now time.Time) (Record, error) {
 	r, err := st.Find(ctx, digests, now)
-	if errors.Is(err, store.ErrNotFound) {
+	if verdicts.Is(err, store.ErrNotFound) {
 		return Record{}, m.refuse(ctx, ErrInvalidChallenge, subject, c, audit.ReasonUnknown)
 	}
 	if err != nil {

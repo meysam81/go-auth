@@ -1,11 +1,15 @@
 package oauthrs
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
+)
 
 // ErrInvalidToken is every extraction and verification failure: no bearer
 // token, a malformed or repeated Authorization header, a token in the URI
 // query, and a token whose introspection answer breaks a rule of the config.
-var ErrInvalidToken = errors.New("oauthrs: invalid token")
+var ErrInvalidToken = verdicts.Register(errors.New("oauthrs: invalid token"))
 
 // failure matches ErrInvalidToken and carries a reason for logs only.
 type failure struct{ reason string }

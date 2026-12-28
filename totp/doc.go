@@ -94,10 +94,10 @@
 // transaction.
 //
 // A store that fails is never "not enrolled". Its error comes back wrapped and
-// matches neither sentinel, nor audit.ErrNotRecorded or keyring.ErrOpen, nor,
-// except from Import, store.ErrDuplicate, whatever it carries: a removal that
-// failed does not read as one that stands. A record that breaks a
-// rule of the contract is a fault of the same kind.
+// matches no sentinel of any package of this module but store.ErrNotFound, whatever
+// it carries: a removal that failed does not read as one that stands. From Import,
+// store.ErrDuplicate is an answer, unless another sentinel is beside it. A record
+// that breaks a rule of the contract is a fault of the same kind.
 //
 // # Persisted formats
 //

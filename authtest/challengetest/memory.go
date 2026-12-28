@@ -100,7 +100,7 @@ func (m *MemoryStore) Advance(_ context.Context, a challenge.Advance, now time.T
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rec, ok := m.live(a.ID, a.Token, now)
-	if !ok || a.ExpiresAt.After(rec.HardExpiresAt) {
+	if !ok || rec.Subject != a.Subject || rec.Session != a.Session || a.ExpiresAt.After(rec.HardExpiresAt) {
 		return false, nil
 	}
 	delete(m.records, slotOf(&rec))

@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -81,19 +82,41 @@ func (r *RestampRequest) check() error {
 // proves nothing. AuthTime moves only when this request verified a credential the
 // subject held before its own change; otherwise pass the session's.
 //
-// A refusal is a [RefusedError] and, before the new token is written, changes
-// nothing. [ErrRetry] means a refresh won: call again with the same proof. A
-// failure after the store reported the new token written revokes the session,
-// because that token was never delivered.
+// A refusal is a [RefusedError]. [ErrRetry] means a refresh won: call again with the
+// same proof. Any other error is a fault. What is left of the session depends on where
+// the call failed:
 //
-// Two failures leave the session live although the caller got no token: the
-// store wrote the new token and its answer was lost, or that revoke failed. The
-// old token is then unknown, the record holds the new methods, AuthTime and
-// stamp, no event says so, and an access token that names the family passes
-// [Manager.VerifyFamily] again, also where the credential change before this call
-// had refused it. That lasts until a revoke, another credential change or a limit
-// of the session. On an error that is neither a refusal nor ErrRetry, make the
-// call again or end the session with [Manager.Revoke].
+//   - Before [Store.Rekey], by a refusal or a fault: this call changed nothing.
+//   - Rekey answered false: this call changed nothing. The answer is ErrRetry, or a
+//     refusal when the session has ended, or the fault of the read that tells the two
+//     apart.
+//   - Rekey returned an error: whether it wrote the new token is not known, and nobody
+//     holds that token. The call revokes the session and returns the error of Rekey.
+//     When the revoke fails too, the error says that the family may still be live and
+//     carries both causes; if it is live, it is so under the old token or under the one
+//     nobody holds.
+//   - Rekey wrote the new token, and the second reading refused it or a later step
+//     failed: the call revokes the session and returns the refusal or the fault. When
+//     that revoke fails, the session may still be live, under a token nobody holds.
+//     After a refusal the error is then the one of the revoke alone, after a fault it
+//     is both; neither says that the session may still be live.
+//
+// Each of these revokes runs without the cancellation of the caller's context, with its
+// values, and under a new Config.Deadline. No event records the revoke. A cause that carries a
+// sentinel of any package of this module but store.ErrNotFound is in the error as text
+// only.
+//
+// While such a session is live, an access token that names its family passes
+// [Manager.VerifyFamily], and once the new token was written also where the credential
+// change before this call had refused it. That lasts until a revoke succeeds, the
+// credentials change again or a limit of the session ends it. An error that is neither
+// a refusal nor ErrRetry does not tell which case it is: do not make the call again,
+// end the session with [Manager.Revoke], and have the person sign in again once that
+// has succeeded.
+//
+// A store that is bound to a caller's transaction refuses Rekey. That is an error of
+// Rekey like any other, and the revoke is then part of that transaction: the session
+// ends if it commits.
 func (m *Manager) Reauthenticate(ctx context.Context, st Store, cr CredentialReader, ad Admitter, req ReauthRequest, now time.Time) (Issued, error) {
 	ctx, c, cancel, err := m.begin(ctx, now)
 	if err != nil {
@@ -275,11 +298,10 @@ func (m *Manager) rekey(ctx context.Context, c *call, st Store, cr CredentialRea
 		DropRotatedSince: m.cfg.Rotation.closed(c.now),
 	}, c.now)
 	if err != nil {
-		// Whether it was written is not known, and nothing is revoked. If it was
-		// not, the presented token is judged as before. If it was, that token and
-		// every one rotated inside the window are gone, older ones are reuse, and
-		// nobody holds the new one.
-		return Issued{}, infra("write the new token", err)
+		// Whether it was written is not known, and nobody holds the new token. If it
+		// was, the record has the new stamp too, and an access token that names the
+		// family would pass by it.
+		return Issued{}, c.lost(ctx, st, r.Subject, r.Family, infra("write the new token", err))
 	}
 	if !moved {
 		return Issued{}, m.overtaken(ctx, c, st, r)
@@ -308,6 +330,16 @@ func (m *Manager) rekey(ctx context.Context, c *call, st Store, cr CredentialRea
 	}
 	r.Generation, r.Methods, r.Proofs, r.AuthTime, r.LastSeenAt = next.Generation, b.methods, b.proofs, b.authTime, c.now
 	return Issued{Token: keyring.NewSecret(token), Session: m.session(r, attrs)}, nil
+}
+
+// lost revokes a family whose re-key was answered with an error, which is cause, and
+// returns that error. When the revoke fails too, nobody knows whether the family is
+// live, and the error says so.
+func (c *call) lost(ctx context.Context, st Store, subject, family string, cause error) error {
+	if _, err := c.revoke(ctx, st, subject, family); err != nil {
+		return fmt.Errorf("%w; the family may still be live: %w", cause, err)
+	}
+	return cause
 }
 
 // overtaken answers a re-key that lost its compare-and-set.

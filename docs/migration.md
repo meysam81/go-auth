@@ -6,6 +6,23 @@ What an application that uses this library changes when it moves to a newer vers
 
 Newest first.
 
+### Foreign advances, lost re-keys, and sentinels inside store errors
+
+No signature changes.
+
+- A `challenge.Store` of your own adds `AND subject = ? AND session = ?` to the UPDATE of `Advance`, or
+  `challengetest` fails it: an `Advance` that names another subject or session than the record's is answered like
+  one for a record that is not there, and changes nothing. `challenge.Manager` always named those of the record.
+- An error of the store's `Rekey` now revokes the session; before, it stayed. So an error of `Reauthenticate` or
+  `Restamp` that is neither a refusal nor `ErrRetry` may have ended the session, and does not tell you whether it
+  did: one from before the re-key leaves the session as it was, and one from the re-key or after it leaves it ended,
+  or still live if the revoke failed too. Do not repeat the call: call `Revoke` to be sure, and have the person sign
+  in again once it succeeds.
+- A sentinel of any package inside a store's error no longer matches in what the library returns, `store.ErrNotFound`
+  aside: such an error is kept as text, the whole of it, with whatever else it wrapped. That holds beside an answer
+  too: `store.ErrDuplicate` joined with another sentinel, from `Import` or a passkey's `Insert`, is an outage and no
+  longer that answer. An error that carries none stays reachable.
+
 ### `hydra`: what the consent list leaves out, and large records
 
 No signature changes.

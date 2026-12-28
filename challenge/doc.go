@@ -104,16 +104,17 @@
 // that grants nothing and refuses nobody. So is a spend whose record is not the
 // one found, does not count the attempt or is past the limit of the budget, and a
 // record with a proof of a kind this release does not know. An error of a store
-// that carries one of the three, audit.ErrNotRecorded, store.ErrDuplicate or
-// keyring.ErrOpen is kept as text only. A programming error reaches no store
-// and records no event: a missing or oversized field (Subject and Session 1 to
-// 255 bytes, Action 128, Stage 64, Facts 2 KiB), Action or Session on a sign-in or
-// missing on a StepUp, a [Proven] without a method, without a credential or with a
-// method the policy does not classify with the kind of its proof, mfa without hwk
-// or swk, a federated method on a SignIn or a StepUp or none on a FederatedSignIn,
-// a recovery code at Start or, for a sign-in, on an attempt of Open, any other
-// proof on an attempt of OpenRecovery before a recovery code is spent, a step that
-// changes nothing, a credential state that is not complete.
+// that carries a sentinel of any package of this module but store.ErrNotFound is
+// kept as text only, also where it comes beside that one from Find. A programming
+// error reaches no store and records no event: a missing or oversized field
+// (Subject and Session 1 to 255 bytes, Action 128, Stage 64, Facts 2 KiB), Action
+// or Session on a sign-in or missing on a StepUp, a [Proven] without a method,
+// without a credential or with a method the policy does not classify with the
+// kind of its proof, mfa without hwk or swk, a federated method on a SignIn or a
+// StepUp or none on a FederatedSignIn, a recovery code at Start or, for a
+// sign-in, on an attempt of Open, any other proof on an attempt of OpenRecovery
+// before a recovery code is spent, a step that changes nothing, a credential
+// state that is not complete.
 //
 // Three of these keep a budget or a factor honest. A recovery code that opened a
 // challenge would never have met the Recovery budget. A one-time code taken on
