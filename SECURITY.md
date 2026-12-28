@@ -4,7 +4,7 @@
 
 | Version             | Supported                                                  |
 | ------------------- | ---------------------------------------------------------- |
-| 2.0.0 (prereleases) | best effort; a fix ships in the next prerelease            |
+| 2.0.0 (prereleases) | best effort                                                |
 | 1.x                 | security fixes for twelve months from the `v2.0.0` release |
 | < 1.0               | no                                                         |
 
@@ -37,8 +37,9 @@ These are known, and the documentation of the packages says more about each:
 - **A stolen session or access token works from anywhere** until it expires or is
   revoked: no token is bound to a key that the client holds.
 - **An access token that is trusted without reading its session** outlives a
-  revocation until it expires. `session.Stateless` allows at most 15 minutes, and a
-  verifier's leeway adds at most 60 seconds.
+  revocation until it expires. `session.Stateless` allows at most 15 minutes. A
+  `jwtx.Verifier` that you call yourself takes a `Lifetime` of up to 24 hours. The
+  leeway of a verifier adds at most 60 seconds.
 - **A script that runs in the application's own page** acts as the user while it
   runs.
 - **Whoever can write the tables behind the stores** can enrol a credential or relax
