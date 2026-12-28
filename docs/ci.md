@@ -13,9 +13,10 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
 One change of a pull request makes one complete run. A push, a new title and a new
 base each start one, and it takes the place of the run before it. A new description
 starts a run too, because GitHub offers no filter for it, but no job reads the
-description: that run is in a concurrency group of its own, starts none of the jobs
-and leaves one check, `description only, nothing to test`, which the ruleset does not
-know. So it neither cancels the complete run nor stands in for its `ci-gate`.
+description: that run is in a concurrency group of its own and starts no job but the
+last one, under another name, `description only, nothing to test`, which the ruleset
+does not know. The other jobs show as skipped beside it. So it neither cancels the
+complete run nor stands in for its `ci-gate`.
 release-please needs this: it pushes the release branch and writes the description a
 second later, and the second run used to cancel the first, whose fuzz and mutation
 jobs then stayed on the pull request as cancelled. When it changes the title as well,
