@@ -2564,7 +2564,8 @@ A store without transactions does each method as one atomic script under the sam
 may take two, when no session of the subject is usable after the first and a repeat completes it.
 
 The Redis layout is `redisstore`'s. Whatever the layout, what a revoke must
-write does not grow with rotations, so a rotating holder cannot starve it.
+write does not grow with rotations, so a rotating holder cannot starve it. How long it waits for its turn is
+up to the database: on SQLite one holder on a second connection can keep it waiting for seconds (§6.19).
 
 #### Persisted formats
 
@@ -4563,7 +4564,10 @@ tables stand, owns the upgrade and rollback rule, and tests its copy against `Sc
    that waits for it. Every store call has a deadline.
 6. On SQLite: a file, one connection, a busy timeout for the other processes on the file, immediate locks
    for its own write transactions and `synchronous=FULL`, or a power cut undoes a revocation. SQLite does not
-   serve waiting connections in turn, so with many of them one can wait out any timeout (measured on 3.54.1).
+   serve waiting connections in turn. One second writer, another process included, can keep any call waiting
+   for many seconds, a revoke too (up to 21 beside one holder who refreshed without a pause), and nothing but
+   the busy timeout bounds it. With many of them one can wait out any timeout (measured on 3.54.1). So the
+   handle that writes has one connection, and several instances that write use PostgreSQL.
 7. A bound handle serves one goroutine at a time. After an error of a store that is neither a duplicate nor a
    not-found, no further call is made on it and the transaction is ended.
 
