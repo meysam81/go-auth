@@ -8,13 +8,14 @@ script=$(cd "$(dirname "$0")" && pwd)/floor-changes.sh
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-mkdir -p "$tmp/.github" "$tmp/internal/sqltest"
+mkdir -p "$tmp/.github" "$tmp/internal/sqltest" "$tmp/redisstore"
 cp "$script" "$tmp/.github/"
 cd "$tmp"
 git init -q
 printf '# comment\none 97\ntwo 90.5\nthree 0\n' >.coverage-floor
 printf 'one 98\nhelper none\n' >.mutation-floor
 printf 'one 92\n' >internal/sqltest/.coverage-floor
+printf '. 97\n' | tee redisstore/.coverage-floor >redisstore/.mutation-floor
 git add .
 git -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false commit -qm base
 
@@ -33,7 +34,7 @@ t() {
   else
     echo "FAIL $name: exit $rc"
     # Changed, so that an expected ::warning is not read as an annotation.
-    diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed 's/^/  | /; s/::warning/warning/'
+    diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed 's/^/  | /; s/::warning/warning/' || true # diff exits 1
     failed=1
   fi
 }
@@ -51,6 +52,8 @@ t 'none becomes a floor' 'sed -i "s/^helper .*/helper 5/" .mutation-floor'
 t 'a line without a floor is gone' 'sed -i "/^helper /d" .mutation-floor'
 t 'a file is gone' 'rm internal/sqltest/.coverage-floor' '::warning file=internal/sqltest/.coverage-floor::one: the floor of 92 is gone'
 t 'a file is empty' ': >internal/sqltest/.coverage-floor' '::warning file=internal/sqltest/.coverage-floor::one: the floor of 92 is gone'
+t 'a floor of redisstore falls' 'echo ". 96" >redisstore/.coverage-floor' '::warning file=redisstore/.coverage-floor::.: the floor falls from 97 to 96'
+t 'a floor of redisstore is gone' 'rm redisstore/.mutation-floor' '::warning file=redisstore/.mutation-floor::.: the floor of 97 is gone'
 t 'a file is new' 'echo "one 1" >internal/sqltest/.mutation-floor'
 t 'two files change' 'sed -i "s/^one .*/one 9/" .coverage-floor .mutation-floor' \
   "${coverage}one: the floor falls from 97 to 9" '::warning file=.mutation-floor::one: the floor falls from 98 to 9'

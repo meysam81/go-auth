@@ -582,6 +582,29 @@ func TestLeft_NothingIsLeftOfAKeyInItsLastMillisecond(t *testing.T) {
 	}
 }
 
+// The set of a subject takes what the server says the new family has left, and not what
+// the caller asked for. Create has just set that lifetime, so on a real server the two are
+// the same: the calls are answered by the test, which says two hours where one was asked.
+func TestCreate_TheSetTakesWhatTheServerSaysTheFamilyHasLeft(t *testing.T) {
+	t.Parallel()
+	s := newStores(t)
+	hour, extra := time.Hour.Milliseconds(), int64(5)
+	got := s.eval(t, `
+local given
+local redis = {call = function(command, key, value)
+  if command == 'PTTL' then return key == KEYS[1] and 7200000 or -1 end
+  if command == 'PEXPIRE' and key == KEYS[3] then given = value end
+  return 0
+end}
+local function create() `+createScript.body+` end
+return {create(), given}`,
+		[]string{s.sessions.familyKey("f"), s.sessions.indexKey("d"), s.sessions.subjectKey("u"), s.sessions.purgedKey("u"), s.sessions.holdKey("u")},
+		0, 0, hour, "f", extra, 0, "field", "value")
+	if want := []any{"ok", strconv.FormatInt(2*hour+extra, 10)}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Create gives the set %v, want %v", got, want)
+	}
+}
+
 // A key of another type, left by something else on the server, stops a script before
 // its first write.
 func TestWrongType_FailsBeforeTheFirstWrite(t *testing.T) {

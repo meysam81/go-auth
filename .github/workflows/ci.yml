@@ -196,6 +196,10 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            internal/sqltest/go.sum
+            redisstore/go.sum
       - name: Build library
         run: go build -v ./...
       # An int holds 32 bits there, so a constant or a conversion that fits it here may
@@ -208,6 +212,8 @@ jobs:
             echo "::group::$arch"
             GOARCH=$arch go vet ./...
             GOARCH=$arch go vet -tags interop ./...
+            (cd internal/sqltest && GOARCH=$arch go vet ./...)
+            (cd redisstore && GOARCH=$arch go vet ./...)
             echo "::endgroup::"
           done
 
@@ -258,6 +264,7 @@ jobs:
       fuzz: ${{ steps.fuzz.outputs.packages }}
       mutation: ${{ steps.mutation.outputs.packages }}
       sql-mutation: ${{ steps.sql-mutation.outputs.packages }}
+      redis-mutation: ${{ steps.redis-mutation.outputs.packages }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -313,6 +320,13 @@ jobs:
         run: |
           set -euo pipefail
           packages=$(.github/mutation-floor.sh sql-list)
+          printf 'packages=%s\n' "$(jq -cnR '[inputs]' <<<"$packages")" | tee -a "$GITHUB_OUTPUT"
+      # Also fails when a package of redisstore has no line in redisstore/.mutation-floor.
+      - name: List the packages with a mutation floor on Redis
+        id: redis-mutation
+        run: |
+          set -euo pipefail
+          packages=$(.github/mutation-floor.sh redis-list)
           printf 'packages=%s\n' "$(jq -cnR '[inputs]' <<<"$packages")" | tee -a "$GITHUB_OUTPUT"
 
   # Every parser reachable with attacker-controlled bytes has a fuzz target.
@@ -397,13 +411,15 @@ jobs:
   # The mutation job has no database, so there no mutant of what a statement of
   # sqlstore answers is tested. This job adds the tests of internal/sqltest, on
   # SQLite; .github/mutation-floor.sh says why not on PostgreSQL. Its floors are in
-  # internal/sqltest/.mutation-floor.
+  # internal/sqltest/.mutation-floor. sqlstore took 32 and 35 minutes here with all its
+  # stores in; the limit leaves room for a runner of less than half that speed. The
+  # package is not split over jobs, because its floor is a share of all its mutants.
   sql-mutation:
     needs: packages
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -431,6 +447,45 @@ jobs:
         env:
           PACKAGE: ${{ matrix.package }}
         run: .github/mutation-floor.sh sql-check "$PACKAGE"
+
+  # The mutants of redisstore, on a real server. A single node: the mutants are of the Go
+  # code, which is the same for a cluster. The server is the one of the redis-store job.
+  redis-mutation:
+    needs: packages
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.packages.outputs.redis-mutation) }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: redisstore/go.mod
+          cache-dependency-path: |
+            go.sum
+            redisstore/go.sum
+      # GOTOOLCHAIN for the reason given in the mutation job, which has the same pin.
+      - name: Install gremlins
+        env:
+          # renovate: go=github.com/go-gremlins/gremlins
+          GREMLINS_VERSION: v0.8.0
+          GOTOOLCHAIN: auto
+        run: go install "github.com/go-gremlins/gremlins/cmd/gremlins@${GREMLINS_VERSION}"
+      - name: Start the server
+        run: .github/redis-server.sh single redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+      - name: Hold the package to its mutation floor on Redis
+        env:
+          GOAUTH_TEST_REDIS_ADDR: 127.0.0.1:6379
+          PACKAGE: ${{ matrix.package }}
+        run: .github/mutation-floor.sh redis-check "$PACKAGE"
 
   # F-23: the runnable examples are `main` packages with no tests, so the root
   # build covers them only if they live in this module.
@@ -613,7 +668,8 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
           version: v2.15
-          args: --timeout=5m
+          # Named, or golangci-lint would take a configuration beside the module instead.
+          args: --timeout=5m --config=../../.golangci.yml
           working-directory: internal/sqltest
       # -parallel 4: the tests count their connections, and four broken variants at
       # a time are what the server has room for (docs/ci.md).
@@ -747,7 +803,8 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
           version: v2.15
-          args: --timeout=5m
+          # Named, or golangci-lint would take a configuration beside the module instead.
+          args: --timeout=5m --config=../.golangci.yml
           working-directory: redisstore
       - name: Upload coverage to Codecov
         if: matrix.topology == 'cluster'
@@ -1002,6 +1059,33 @@ jobs:
           manifest-file: .release-please-manifest.json
           # The release PR and its tag belong to the branch that was pushed.
           target-branch: ${{ github.ref_name }}
+          skip-github-pull-request: true
+      # The release PR is opened with the App's token: a PR opened with the
+      # workflow's own token starts no workflows, so the required ci-gate never
+      # reports on it. Tags and releases stay on the workflow's token, so
+      # nothing that listens for them starts twice. Like the PR step, it may
+      # fail without failing the job: the tag above already happened, and the
+      # next push to the branch refreshes the PR.
+      - id: app
+        name: Token for the release PR
+        continue-on-error: true
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+      - name: Release please (update the release PR)
+        continue-on-error: true
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          # The release PR and its tag belong to the branch that was pushed.
+          target-branch: ${{ github.ref_name }}
+          skip-github-release: true
+          token: ${{ steps.app.outputs.token || github.token }}
 
   # The one check the branch ruleset requires. Requiring each job by name meant
   # every new job was an edit to the ruleset as well as to this file, and a job
@@ -1027,6 +1111,7 @@ jobs:
       - hydra-interop
       - sql-store
       - sql-mutation
+      - redis-mutation
       - redis-store
       - redis-release
     permissions:
