@@ -276,6 +276,21 @@ linters:
             - github.com/meysam81/go-auth/v2/store$
             - github.com/meysam81/go-auth/v2/internal/verdicts$
 
+        oidcrp:
+          files:
+            - "${base-path}/oidcrp/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/meysam81/go-auth/v2/audit$
+            - github.com/meysam81/go-auth/v2/store$
+            - github.com/meysam81/go-auth/v2/httpx$
+            - github.com/meysam81/go-auth/v2/internal/verdicts$
+            - github.com/coreos/go-oidc/v3/oidc$
+            - github.com/go-jose/go-jose/v4$
+
         recovery:
           files:
             - "${base-path}/recovery/*.go"
@@ -507,6 +522,20 @@ linters:
             - github.com/meysam81/go-auth/v2/internal/mutant$
             - github.com/meysam81/go-auth/v2/internal/roundtrip$
 
+        # Not a store suite: the mock identity provider imports the package it
+        # attacks and what the type of a Provider needs.
+        authtest/oidcrptest:
+          files:
+            - "${base-path}/authtest/oidcrptest/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/oidcrp$
+            - github.com/meysam81/go-auth/v2/httpx$
+            - github.com/meysam81/go-auth/v2/keyring$
+            - github.com/go-jose/go-jose/v4$
+
         # An example shows how the packages fit together, so it may import any of
         # them. No package may import an example.
         examples:
@@ -545,6 +574,10 @@ linters:
             - $gostd
             - github.com/meysam81/go-auth/v2/
             - github.com/go-webauthn/webauthn/
+            # What the tests of oidcrp sign and pin with, and the second JOSE
+            # implementation that reads the tokens of jwtx.
+            - github.com/coreos/go-oidc/v3/oidc$
+            - github.com/go-jose/go-jose/v4$
 
         # A package without a rule above may import nothing but the standard
         # library, so forgetting to add one fails instead of lifting the limit.
@@ -570,6 +603,7 @@ linters:
             - "!${base-path}/challenge/*.go"
             - "!${base-path}/recovery/*.go"
             - "!${base-path}/httpmw/*.go"
+            - "!${base-path}/oidcrp/*.go"
             - "!${base-path}/oauthrs/*.go"
             - "!${base-path}/hydra/*.go"
             - "!${base-path}/hash/*.go"
@@ -588,6 +622,7 @@ linters:
             - "!${base-path}/authtest/tokentest/*.go"
             - "!${base-path}/authtest/challengetest/*.go"
             - "!${base-path}/authtest/sessiontest/*.go"
+            - "!${base-path}/authtest/oidcrptest/*.go"
             - "!${base-path}/examples/**/*.go"
           list-mode: strict
           allow:

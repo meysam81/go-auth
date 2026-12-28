@@ -145,8 +145,8 @@ func (e nilInside) Error() string   { return e.first.Error() + e.second.Error() 
 func (e nilInside) Unwrap() []error { return []error{e.first, e.second} }
 
 // The types that stand for a sentinel are not in the list, and are found through it.
-// This table is by hand: a new such type needs a row. That of webauthn is in the tests of
-// that package.
+// This table is by hand: a new such type needs a row. Those of webauthn and oidcrp are in
+// the tests of those packages.
 func TestOutage_TypedErrorsThatMatchASentinel_CWE755(t *testing.T) {
 	t.Parallel()
 	for name, err := range map[string]error{
