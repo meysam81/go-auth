@@ -21,9 +21,9 @@ type Config struct {
 	// it send again a command that a server may have run, whatever its MaxRetries.
 	//
 	// Make it with ContextTimeoutEnabled: without that option go-redis ignores the
-	// deadline of a context, and Config.Deadline of session bounds nothing. The same
-	// holds for a ReadTimeout or WriteTimeout of -2, whatever that option says. A
-	// constructor refuses a client whose options show either.
+	// deadline of a context, and Config.Deadline of session bounds nothing. A
+	// ReadTimeout or WriteTimeout of -2 keeps that deadline from the socket all the
+	// same. A constructor refuses a client whose options show either.
 	Client redis.UniversalClient
 
 	// Prefix begins every key: 1 to 64 letters, digits, '.', '_', '-' or ':'. It is
@@ -136,7 +136,8 @@ func keepsDeadlines(c redis.UniversalClient) (err error) {
 		}
 	}()
 	// A client has rewritten its timeouts when it shows them: the -2 it was given reads
-	// -1, and the -1 reads 0, while WithTimeout keeps what it is given. A cluster client and a ring show both as they were given.
+	// -1, and the -1 reads 0, while WithTimeout keeps what it is given. A cluster client
+	// and a ring show both as they were given.
 	var kept, armed bool
 	switch c := c.(type) {
 	case interface{ Options() *redis.Options }:

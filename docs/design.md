@@ -4837,7 +4837,7 @@ and every shard of a ring.
 8. A script error or timeout is an infrastructure failure; after a timeout the request counts as failed.
    A constructor refuses a client that ignores the deadline of a context where its options show it:
    without `ContextTimeoutEnabled`, go-redis's default, or with a read or write timeout of -2, which
-   puts no deadline on the socket. `session.Config.Deadline` would bound nothing.
+   puts no deadline on the socket. `session.Config.Deadline` would not bound a call to a server that hangs.
 
 #### Atomic store methods
 

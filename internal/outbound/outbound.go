@@ -28,10 +28,9 @@ func Client(c *http.Client) (*http.Client, error) {
 }
 
 // ParseURL parses raw as an absolute http or https URL with a host and no
-// user info, query or fragment. A port alone is no host: a dial of it reaches this
-// machine. An empty query or fragment is one too: net/url
-// keeps the first in ForceQuery and drops the second, so both are looked for in
-// raw.
+// user info, query or fragment. A port alone is no host: a dial of it reaches
+// this machine. An empty query or fragment is one too: net/url keeps the first in
+// ForceQuery and drops the second, so both are looked for in raw.
 func ParseURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
