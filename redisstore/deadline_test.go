@@ -110,6 +110,10 @@ func TestNew_RefusesAClientThatSetsNoDeadlineOnTheSocket(t *testing.T) {
 		for how, client := range opened {
 			refuses(how+", ReadTimeout -2", client("127.0.0.1:1", timing{keeps: true, read: -2}))
 			refuses(how+", WriteTimeout -2", client("127.0.0.1:1", timing{keeps: true, write: -2}))
+			// A write timeout that is not set follows the read timeout, so each half also
+			// stands alone here, beside a timeout of its own for the other.
+			refuses(how+", ReadTimeout -2 beside a WriteTimeout", client("127.0.0.1:1", timing{keeps: true, read: -2, write: time.Second}))
+			refuses(how+", WriteTimeout -2 beside a ReadTimeout", client("127.0.0.1:1", timing{keeps: true, read: time.Second, write: -2}))
 			for _, given := range []time.Duration{-1, 0, 1, time.Second} {
 				if err := build(Config{Client: closing(t, client("127.0.0.1:1", timing{keeps: true, read: given, write: given})), Prefix: "app"}); err != nil {
 					t.Errorf("%s with %s and timeouts of %d: %v", what, how, given, err)
