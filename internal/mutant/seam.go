@@ -13,6 +13,25 @@ type Seam struct {
 	grace  time.Duration // how long the competitor may still take once the first call returned
 }
 
+// patience is how long the seams of this process wait, in place of their window.
+type patience struct {
+	limit   time.Duration
+	expired func()
+}
+
+var patient atomic.Pointer[patience]
+
+// Patience makes every seam of this process wait for the competing call up to limit, and
+// call expired when it is not back by then. A test binary that runs one broken store
+// knows whether the competitor can wait for a lock there. Where it cannot, one that has
+// not finished is only slow, and Between waits for it: on a loaded machine both accesses
+// of the broken call would otherwise see the same data, and the store would pass for a
+// sound one. expired must then end the process, for it was wrong to say so, and a test
+// that merely fails would count as the catch.
+func Patience(limit time.Duration, expired func()) {
+	patient.Store(&patience{limit: limit, expired: expired})
+}
+
 // NewSeam returns a seam that nothing has armed.
 func NewSeam() *Seam { return &Seam{window: 2 * time.Second, grace: 30 * time.Second} }
 
@@ -27,7 +46,8 @@ func (s *Seam) Between() {
 
 // Race runs first and, inside the first call it makes to [Seam.Between],
 // second. Between returns when second has finished, or after two seconds: then
-// second waits for a lock that first holds, and it finishes once first has. When
+// second waits for a lock that first holds, and it finishes once first has. See
+// [Patience] for a store where it never does. When
 // first never calls Between, second runs after it, and ran is false.
 //
 // Both functions record their results in variables; neither may end its
@@ -42,7 +62,14 @@ func (s *Seam) Race(first, second func()) (ran bool, err error) {
 	}
 	compete := func() {
 		start()
-		wait(done, s.window)
+		p := patient.Load()
+		if p == nil {
+			wait(done, s.window)
+			return
+		}
+		if !wait(done, p.limit) {
+			p.expired()
+		}
 	}
 	s.armed.Store(&compete)
 	first()

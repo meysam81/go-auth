@@ -296,11 +296,24 @@ func (f *sessionFault) broken(t *testing.T, d db) []*rule {
 	return f.rules(t, d)
 }
 
+// conns is how many connections a subtest gets. In one of them a holder writes without a
+// pause until a revoke is through. Between two connections SQLite decides by luck who
+// writes next, so there the shipped store gets the one connection that its package comment
+// asks for: the pool hands it to the call that waits. A broken store keeps its pool: its
+// wrong revoke waits for the holder in the middle of its unit.
+func (f *sessionFault) conns(t *testing.T, d db) int {
+	t.Helper()
+	if d.dialect == sqlstore.SQLite && f.rules == nil && strings.HasSuffix(t.Name(), "/RevokeWinsAgainstARotationLoop") {
+		return 1
+	}
+	return suitePool
+}
+
 // open makes a pool for one subtest of a suite, whose 32 callers find their connections
 // open.
 func (f *sessionFault) open(t *testing.T, d db, rules []*rule, between func()) *pool {
 	t.Helper()
-	p := d.migrated(t, options{conns: suitePool, rules: rules})
+	p := d.migrated(t, options{conns: f.conns(t, d), rules: rules})
 	if f.opened != nil {
 		f.opened(p)
 	}
@@ -551,7 +564,13 @@ func TestRevoke_WinsAgainstARotationLoop(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				pools := d.migratedAll(t, options{conns: 2}, options{conns: 2})
+				var pools []*pool
+				if d.dialect == sqlstore.SQLite { // on one connection, for the reason that conns gives
+					p := d.migrated(t, options{conns: 1})
+					pools = []*pool{p, p}
+				} else {
+					pools = d.migratedAll(t, options{conns: 2}, options{conns: 2})
+				}
 				holder, owner := newStores(t, pools[0].handle(t)).sessions, newStores(t, pools[1].handle(t)).sessions
 				m, a, ctx := sessionManager(t), newSessionAccount(), t.Context()
 				first, err := signIn(ctx, m, owner, a, "s", t0)
@@ -569,18 +588,26 @@ func TestRevoke_WinsAgainstARotationLoop(t *testing.T) {
 					return nil
 				})
 				loop := started(func() error {
-					for token := first.Token; ; rotations.Add(1) {
+					token, at := first.Token, t0
+					for {
 						late := over.Load()
-						next, loopErr := m.Refresh(ctx, holder, a, session.AdmitAll(), token, t0)
+						next, loopErr := m.Refresh(ctx, holder, a, session.AdmitAll(), token, at)
 						switch {
 						case errors.Is(loopErr, session.ErrInvalidSession):
 							return nil
+						case errors.Is(loopErr, context.DeadlineExceeded), errors.Is(loopErr, session.ErrRetry):
+							// The disk stood still for longer than the deadline of the manager. The
+							// holder has its token still, and tries again once a rotation that this
+							// left half-way is given up.
+							at = at.Add(5 * time.Second)
+							continue
 						case loopErr != nil:
 							return loopErr
 						case late:
 							return errors.New("a rotation that began after the end had returned succeeded")
 						}
 						token = next.Token
+						rotations.Add(1)
 					}
 				})
 				select {

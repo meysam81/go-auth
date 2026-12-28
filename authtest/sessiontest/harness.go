@@ -36,6 +36,12 @@ type Harness struct {
 	// database/sql pool keeps two idle connections by default, so the callers may
 	// run one after another and a broken method can pass. Give each store a pool
 	// that already holds 32 open connections.
+	//
+	// RevokeWinsAgainstARotationLoop needs no more than two. In it a holder rotates
+	// without a pause until the family has ended, so on a database that does not let
+	// waiting writers in one after another, as SQLite does not, luck decides how long
+	// the revoke waits. Give that subtest, which t.Name() ends with, one connection
+	// there: the pool hands it to the call that waits.
 	New func(t *testing.T) session.Store
 
 	// NewSubject returns the id of a subject no other call has returned. It is
