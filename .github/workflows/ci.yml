@@ -172,7 +172,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
-          version: v2.15
+          version: v2.16
           args: --timeout=5m
       # The step above obeys a nolint comment. The boundaries between the packages are
       # checked once more so that none lifts one, with the golangci-lint that the
@@ -721,7 +721,7 @@ jobs:
         if: matrix.newest
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
-          version: v2.15
+          version: v2.16
           # Named, or golangci-lint would take a configuration beside the module instead.
           args: --timeout=5m --config=../../.golangci.yml
           working-directory: internal/sqltest
@@ -856,7 +856,7 @@ jobs:
         if: matrix.topology == 'cluster'
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
-          version: v2.15
+          version: v2.16
           # Named, or golangci-lint would take a configuration beside the module instead.
           args: --timeout=5m --config=../.golangci.yml
           working-directory: redisstore
