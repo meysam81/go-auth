@@ -31,12 +31,19 @@ type script struct {
 	calls []string
 	at    int // from 0; -1 for none
 	err   error
+	// undo is what Revoke answers after that call; nil lets it work.
+	undo   error
+	undone bool
 }
 
 func (s *script) call(method string) error {
 	s.calls = append(s.calls, method)
 	if len(s.calls)-1 == s.at {
 		return s.err
+	}
+	if s.undo != nil && len(s.calls)-1 > s.at && method == "Revoke" {
+		s.undone = true
+		return s.undo
 	}
 	return nil
 }
@@ -392,5 +399,37 @@ func TestOtherManagers_StoreErrorCarryingASentinelIsAnOutage_CWE755(t *testing.T
 				}
 			}
 		})
+	}
+}
+
+// The attack: a call of session fails, and so does the revoke that follows it, with an
+// error that carries a sentinel (CWE-755). No successful call makes that revoke, so the
+// test above does not reach it.
+func TestOtherManagers_FailedRevokeAfterAFailureIsAnOutage_CWE755(t *testing.T) {
+	t.Parallel()
+	reached := map[string]bool{}
+	for name, prepare := range sessionUses(t) {
+		whole := &script{at: -1}
+		if err := prepare(t)(t.Context(), whole); err != nil {
+			t.Fatalf("%s without a fault: %v", name, err)
+		}
+		for k, method := range whole.calls {
+			for _, sentinel := range verdicts.All() {
+				for _, fault := range faultsWith(sentinel) {
+					sc := &script{at: k, err: errors.New("lost"), undo: fault}
+					err := prepare(t)(t.Context(), sc)
+					if !sc.undone {
+						continue
+					}
+					reached[name+" "+method] = true
+					requireOutage(t, fmt.Sprintf("%s: call %d (%s) fails and Revoke answers %q", name, k+1, method, fault), err, fault)
+				}
+			}
+		}
+	}
+	for _, want := range []string{"Mint Activate", "Reauthenticate Rekey", "Reauthenticate Admit"} {
+		if !reached[want] {
+			t.Errorf("no revoke followed a failed %s", want)
+		}
 	}
 }
