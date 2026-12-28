@@ -10,6 +10,19 @@ job in `ci.yml` is missing from its `needs`, so adding a job means adding it
 there, and a job cannot land ungated. `release-please` runs only on a push to
 `main` or `v2` and releases from that branch.
 
+One change of a pull request makes one complete run. A push, a new title and a new
+base each start one, and it takes the place of the run before it. A new description
+starts a run too, because GitHub offers no filter for it, but no job reads the
+description: that run is in a concurrency group of its own, starts none of the jobs
+and leaves one check, `description only, nothing to test`, which the ruleset does not
+know. So it neither cancels the complete run nor stands in for its `ci-gate`.
+release-please needs this: it pushes the release branch and writes the description a
+second later, and the second run used to cancel the first, whose fuzz and mutation
+jobs then stayed on the pull request as cancelled. When it changes the title as well,
+which it does for a new version number, the second run is a complete one and still
+takes the place of the first. `.github/ci-runs-test.sh` evaluates the conditions of
+`ci.yml` for the payload of each event.
+
 ## What the gate guards beyond the tests
 
 - **The exported API.** `api-diff` writes the difference between the base and
@@ -107,7 +120,8 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
 - **The gates.** `packages` first feeds the scripts behind the gates what they
   must refuse or report: `.github/mutation-floor-test.sh`,
   `.github/coverage-floor-test.sh`, `.github/floor-changes-test.sh`,
-  `.github/dependency-footprint-test.sh` and `.github/scheduled-report-test.sh`.
+  `.github/dependency-footprint-test.sh`, `.github/scheduled-report-test.sh` and
+  `.github/ci-runs-test.sh`.
 - **The real server.** `hydra-interop` runs `internal/interop`, the tests of
   `hydra` and `oauthrs` against a real Ory Hydra, pinned by digest: the bodies
   and statuses the packages compare, whole authorization-code flows, and lists
