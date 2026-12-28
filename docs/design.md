@@ -152,7 +152,9 @@ it than the branch holds. The imports are those of the designed package.
 `internal/roundtrip` and `internal/mutant` serve the suites. `internal/verdicts` holds the list of the
 errors a caller acts on: beside what its row lists, each package with a sentinel other than
 `store.ErrNotFound` imports it to register its own, and a store error that carries one the method's
-contract does not name is an outage, kept as text only. `internal/sqltest` is a test module;
+contract does not name is an outage, kept as text only. `store.ErrNotFound` is left out on purpose: it is
+the store layer's own answer, the contract of each method says whether it is one there, and beside another
+sentinel it changes nothing (§5). `internal/sqltest` is a test module;
 `internal/interop` holds tests behind the `interop` build tag.
 
 **Order of work.** A wave starts when the one before it has merged; inside a wave the packages are
@@ -1419,9 +1421,9 @@ both instants: issued before expiry, expiry after now and at most 30 days after 
    a refusal, matching `ErrInvalidToken` and also `audit.ErrNotRecorded`, so a broken sink
    changes no answer. A transaction can still roll back after `token_consumed`: the event
    says the token was accepted, not that the action committed. An error of the store that
-   carries `ErrInvalidToken`, `audit.ErrNotRecorded`, `keyring.ErrOpen` or, except from
-   `Import`, `store.ErrDuplicate` is kept as text only, so a revocation that failed never
-   reads as one that stands.
+   carries a sentinel of any package but `store.ErrNotFound` is kept as text only, so a
+   revocation that failed never reads as one that stands. From `Import`,
+   `store.ErrDuplicate` is an answer, unless another sentinel is beside it.
 8. **`Import`** applies the presented-string rule, digests under every ring key and hands all
    the digests to the store, which refuses if any is held, spent or not. A digest names its
    key, so a second run after a rotation would otherwise revive a spent secret. It logs
@@ -1636,7 +1638,7 @@ invalid client resets no pair. The guard takes the address and buckets it itself
 leave out the /48 and give an attacker a budget per /64. A `Hit` answered with fewer than one hit or
 a close at or before `now`, a `Peek` with a non-zero count breaking either, and any store error are
 infrastructure failures: password sign-in is then unavailable, never unthrottled. A store error that
-carries `ErrExceeded`, `audit.ErrNotRecorded` or `keyring.ErrOpen` is kept as text only, so a `Lift` that
+carries a sentinel of any package but `store.ErrNotFound` is kept as text only, so a `Lift` that
 failed never reads as one that stands. The upper bounds
 keep a typing error from turning a budget off. `ChargeSources` refuses `DecisionUnset`, `Blocked`,
 a match at `Proceed`, `Friction` or `Closed`; it records `PasswordRefused` and never returns
@@ -3448,8 +3450,8 @@ enrolment stands (undoing it would leave no factor or restore a replaced secret)
 transaction rolls back. A removal stands; in a caller's transaction the caller commits it.
 
 A store that fails is never an answer about a code: its error comes back wrapped. One that carries
-`ErrInvalidCode`, `ErrLocked`, `audit.ErrNotRecorded`, `keyring.ErrOpen` or, except from `Import`,
-`store.ErrDuplicate` is kept as text only, so a removal that failed never reads as one that stands.
+a sentinel of any package but `store.ErrNotFound` is kept as text only, so a removal that failed never reads
+as one that stands. From `Import`, `store.ErrDuplicate` is an answer, unless another sentinel is beside it.
 
 Dependencies: the standard library; `keyring`, `audit`, `store`, `amr`.
 
@@ -3584,9 +3586,9 @@ Events: `recovery_generated`, `recovery_used`, `recovery_refused` (`malformed`, 
 (the old ones are void, so generate again) and `Spend` no fact, the code staying spent unless the caller's
 transaction rolls it back.
 
-A store that fails is never an answer about a code: its error comes back wrapped. One that happens to match
-`ErrInvalidCode`, `audit.ErrNotRecorded`, `store.ErrDuplicate` or `keyring.ErrOpen` is kept as text only and
-matches none of them, nor anything else it wraps, so a store cannot forge a verification answer or pass its failure off as a lost event.
+A store that fails is never an answer about a code: its error comes back wrapped. One that carries a
+sentinel of any package but `store.ErrNotFound` is kept as text only and matches none of them, nor anything
+else it wraps, so a store cannot forge a verification answer or pass its failure off as a lost event.
 
 A sheet has 20 codes at most, so an answer with fewer than none left, more than 20, or more than 19 after
 a spend is a store fault. It becomes no fact and no event.
@@ -3906,9 +3908,9 @@ addition:
     An `Expect` without a subject is judged against the flow. A handle store that answers with a subject no
     store can hold is a store fault, which a `Finish` refuses with `ErrInvalidCredentials`.
 20. **A store that fails gives no verdict.** Its error comes back wrapped and matches no sentinel of the
-    package. One that carries a sentinel, `audit.ErrNotRecorded` or, except from `Insert`,
-    `store.ErrDuplicate` is kept as text only: read as
-    `ErrUnknownCredential`, an outage would have a browser delete a live passkey.
+    package. One that carries a sentinel of any package but `store.ErrNotFound` is kept as text only: read as
+    `ErrUnknownCredential`, an outage would have a browser delete a live passkey. From `Insert`,
+    `store.ErrDuplicate` is an answer, unless another sentinel is beside it.
 
 #### Store methods
 

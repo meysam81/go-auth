@@ -7,8 +7,10 @@
 // the packages whose errors these are.
 //
 // Each package registers its sentinels where it declares them. store.ErrNotFound is not
-// one of them: it is the answer of a store about a record, which every package turns
-// into its own.
+// one of them, on purpose: it is the store layer's own answer about a record, and the
+// contract of each method says whether it is one there. A package turns it into its own
+// answer where it is, and wraps it as a failure where it is not. Beside a registered
+// sentinel it changes nothing.
 //
 // The list is written while packages are initialized, which Go does on one goroutine
 // and before main, and never after. So reading it takes no lock. A package that is not
