@@ -4614,7 +4614,7 @@ library.
 package redisstore
 
 type Config struct {
-	Client redis.UniversalClient // required
+	Client redis.UniversalClient // required, with ContextTimeoutEnabled
 	Prefix string                // required: 1 to 64 of letters, digits, '.', '_', '-', ':'
 }
 
@@ -4674,6 +4674,8 @@ and every shard of a ring.
 7. Instants stay exact integers: Lua's text conversion loses microseconds, so a script never stringifies
    a computed instant with it.
 8. A script error or timeout is an infrastructure failure; after a timeout the request counts as failed.
+   A constructor refuses a client that ignores the deadline of a context, go-redis's default, where its
+   options show it: `session.Config.Deadline` would bound nothing.
 
 #### Atomic store methods
 

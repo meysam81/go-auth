@@ -19,6 +19,10 @@ type Config struct {
 	// Client reaches the server. It is required, and it stays the application's:
 	// its TLS, its credentials and its timeouts are set there. A store never lets
 	// it send again a command that a server may have run, whatever its MaxRetries.
+	//
+	// Make it with ContextTimeoutEnabled: without that option go-redis ignores the
+	// deadline of a context, and Config.Deadline of session bounds nothing. A
+	// constructor refuses a client whose options say so.
 	Client redis.UniversalClient
 
 	// Prefix begins every key: 1 to 64 letters, digits, '.', '_', '-' or ':'. It is
@@ -50,8 +54,8 @@ var (
 	_ attempt.PeekingCounter = (*Counter)(nil)
 )
 
-// NewFlowStore returns a FlowStore. It refuses a nil client and a bad prefix, and
-// sends nothing.
+// NewFlowStore returns a FlowStore. It refuses a nil client, one that ignores the
+// deadline of a context, and a bad prefix, and sends nothing.
 func NewFlowStore(cfg Config) (*FlowStore, error) {
 	sp, err := newSpace("NewFlowStore", cfg)
 	if err != nil {
@@ -60,8 +64,8 @@ func NewFlowStore(cfg Config) (*FlowStore, error) {
 	return &FlowStore{sp}, nil
 }
 
-// NewSessionStore returns a SessionStore. It refuses a nil client and a bad
-// prefix, and sends nothing.
+// NewSessionStore returns a SessionStore. It refuses a nil client, one that ignores
+// the deadline of a context, and a bad prefix, and sends nothing.
 func NewSessionStore(cfg Config) (*SessionStore, error) {
 	sp, err := newSpace("NewSessionStore", cfg)
 	if err != nil {
@@ -70,8 +74,8 @@ func NewSessionStore(cfg Config) (*SessionStore, error) {
 	return &SessionStore{sp}, nil
 }
 
-// NewCounter returns a Counter. It refuses a nil client and a bad prefix, and
-// sends nothing.
+// NewCounter returns a Counter. It refuses a nil client, one that ignores the deadline
+// of a context, and a bad prefix, and sends nothing.
 func NewCounter(cfg Config) (*Counter, error) {
 	sp, err := newSpace("NewCounter", cfg)
 	if err != nil {
@@ -96,6 +100,9 @@ func newSpace(what string, cfg Config) (space, error) {
 	if absent(cfg.Client) {
 		return space{}, fmt.Errorf("redisstore: %s: Config.Client is nil", what)
 	}
+	if err := keepsDeadlines(cfg.Client); err != nil {
+		return space{}, fmt.Errorf("redisstore: %s: Config.Client %w", what, err)
+	}
 	if !validPrefix.MatchString(cfg.Prefix) {
 		return space{}, fmt.Errorf("redisstore: %s: Config.Prefix is not 1 to 64 letters, digits, '.', '_', '-' or ':'", what)
 	}
@@ -109,6 +116,32 @@ func absent(c redis.UniversalClient) bool {
 	}
 	v := reflect.ValueOf(c)
 	return v.Kind() == reflect.Pointer && v.IsNil()
+}
+
+var (
+	errIgnoresDeadlines = errors.New("ignores the deadline of a context: set ContextTimeoutEnabled in its options")
+	errAutoPipeliner    = errors.New("is an AutoPipeliner, which ignores the deadline of a context: pass the client it was made from")
+)
+
+// keepsDeadlines refuses a client that is known to ignore the deadline of a context. It
+// asks for the method and not for the type, so it reads a type that embeds a client too.
+// Any other type says nothing about itself and passes.
+func keepsDeadlines(c redis.UniversalClient) error {
+	kept := true
+	switch c := c.(type) {
+	case interface{ Options() *redis.Options }:
+		kept = c.Options().ContextTimeoutEnabled
+	case interface{ Options() *redis.ClusterOptions }:
+		kept = c.Options().ContextTimeoutEnabled
+	case interface{ Options() *redis.RingOptions }:
+		kept = c.Options().ContextTimeoutEnabled
+	case *redis.AutoPipeliner:
+		return errAutoPipeliner
+	}
+	if !kept {
+		return errIgnoresDeadlines
+	}
+	return nil
 }
 
 var errUnready = errors.New("the store was not made by its constructor")

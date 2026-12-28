@@ -78,7 +78,7 @@ func (s *server) twoNames(t testing.TB) []string {
 func (s *server) twoMasters(t testing.TB, i *informant) *redis.ClusterClient {
 	t.Helper()
 	names := s.twoNames(t)
-	c := redis.NewClusterClient(&redis.ClusterOptions{ClusterSlots: func(context.Context) ([]redis.ClusterSlot, error) {
+	c := redis.NewClusterClient(&redis.ClusterOptions{ContextTimeoutEnabled: true, ClusterSlots: func(context.Context) ([]redis.ClusterSlot, error) {
 		return []redis.ClusterSlot{
 			{Start: 0, End: 8191, Nodes: []redis.ClusterNode{{Addr: names[0]}}},
 			{Start: 8192, End: 16383, Nodes: []redis.ClusterNode{{Addr: names[1]}}},
@@ -96,7 +96,7 @@ func ringOf(t testing.TB, i *informant, addrs ...string) *redis.Ring {
 		shards[string(rune('a'+n))] = addr
 	}
 	c := redis.NewRing(&redis.RingOptions{
-		Addrs: shards, HeartbeatFrequency: 10 * time.Millisecond, MaxRetries: -1, PoolSize: poolSize,
+		Addrs: shards, HeartbeatFrequency: 10 * time.Millisecond, MaxRetries: -1, PoolSize: poolSize, ContextTimeoutEnabled: true,
 		NewClient: func(o *redis.Options) *redis.Client { // OnNewNode would come too late for these shards
 			n := redis.NewClient(o)
 			n.AddHook(hook{})

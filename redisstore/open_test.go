@@ -111,14 +111,14 @@ func (s *server) client(edit func(*settings)) redis.UniversalClient {
 	if s.isCluster {
 		c := redis.NewClusterClient(&redis.ClusterOptions{
 			Addrs: []string{s.addr}, PoolSize: poolSize, MinIdleConns: set.idle, ReadOnly: set.readOnly, Protocol: set.protocol,
-			Dialer: set.dial, MaxRetries: set.retries, ReadTimeout: set.timeout, WriteTimeout: set.timeout,
+			Dialer: set.dial, MaxRetries: set.retries, ReadTimeout: set.timeout, WriteTimeout: set.timeout, ContextTimeoutEnabled: true,
 		})
 		c.OnNewNode(func(n *redis.Client) { n.AddHook(hook{}) })
 		return c
 	}
 	c := redis.NewClient(&redis.Options{
 		Addr: s.addr, PoolSize: poolSize, MinIdleConns: set.idle, Protocol: set.protocol,
-		Dialer: set.dial, MaxRetries: set.retries, ReadTimeout: set.timeout, WriteTimeout: set.timeout,
+		Dialer: set.dial, MaxRetries: set.retries, ReadTimeout: set.timeout, WriteTimeout: set.timeout, ContextTimeoutEnabled: true,
 	})
 	c.AddHook(hook{})
 	return c

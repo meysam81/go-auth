@@ -147,12 +147,15 @@ const (
 
 // Config of a Manager; every field is required.
 type Config struct {
-	Ring       *keyring.Ring
-	Audit      audit.Logger
-	Policy     amr.Policy
-	Lifetime   time.Duration // absolute: 1 minute to 366 days
-	Idle       time.Duration // 1 minute to Lifetime
-	Deadline   time.Duration // 100ms to 30s: the longest one Mint, Refresh, Reauthenticate or Restamp may take
+	Ring     *keyring.Ring
+	Audit    audit.Logger
+	Policy   amr.Policy
+	Lifetime time.Duration // absolute: 1 minute to 366 days
+	Idle     time.Duration // 1 minute to Lifetime
+	// Deadline is the longest one Mint, Refresh, Reauthenticate or Restamp may take, 100ms
+	// to 30s. It ends the context of each store call, so the store, or the client under it,
+	// must return when that ends.
+	Deadline   time.Duration
 	TouchEvery time.Duration // above 0 and at most Idle/2, or NoTouch
 	Revocation Revocation
 	Rotation   RotationPolicy

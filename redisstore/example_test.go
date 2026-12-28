@@ -20,9 +20,12 @@ import (
 )
 
 // connect stands for the application's own client: its address, its TLS and its
-// credentials.
+// credentials. Without ContextTimeoutEnabled the constructors refuse it.
 func connect() redis.UniversalClient {
-	return redis.NewUniversalClient(&redis.UniversalOptions{Addrs: []string{os.Getenv("GOAUTH_TEST_REDIS_ADDR")}})
+	return redis.NewUniversalClient(&redis.UniversalOptions{
+		Addrs:                 []string{os.Getenv("GOAUTH_TEST_REDIS_ADDR")},
+		ContextTimeoutEnabled: true,
+	})
 }
 
 // reader stands for the application's credential tables.
