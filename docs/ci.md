@@ -38,7 +38,7 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   section 2). golangci-lint drops an issue where a `nolint` comment says so, so
   `checks` runs depguard once more with `.github/boundaries.sh`, on a copy of the
   tree in which no comment has that effect and with the root's configuration alone.
-  It does so in the library's module, in `internal/sqltest` and in `redisstore`, for
+  It does so in every module of the repository, those below `examples/` too, for
   the files compiled on linux, with cgo and without, on darwin and on windows; the
   lint run sees those of linux/amd64 alone. Not seen are files for another processor or system, for darwin or windows
   with cgo, or behind a build tag such as `interop`. `.github/boundaries-test.sh`

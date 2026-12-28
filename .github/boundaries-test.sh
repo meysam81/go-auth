@@ -62,6 +62,7 @@ declare -A forbidden=(
   [amr]=github.com/meysam81/go-auth/v2/store
   [internal/sqltest]=github.com/google/uuid
   [redisstore]=github.com/meysam81/go-auth/v2/token
+  [examples/passkeys/e2e]=github.com/chromedp/chromedp
 )
 systems=(linux darwin windows)
 for module in "${!forbidden[@]}"; do
@@ -87,10 +88,10 @@ done
 # golangci-lint takes the configuration nearest to the module it runs in, so one beside
 # a module may not stand in for that of the repository.
 printf 'version: "2"\nlinters:\n  settings:\n    depguard:\n      rules:\n        all:\n          list-mode: lax\n          deny:\n            - pkg: example.invalid/none\n              desc: none\n' |
-  tee "$tmp/redisstore/.golangci.yml" >"$tmp/internal/sqltest/.golangci.yml"
+  tee "$tmp/redisstore/.golangci.yml" "$tmp/examples/passkeys/e2e/.golangci.yml" >"$tmp/internal/sqltest/.golangci.yml"
 rc=0
 out=$("$tmp/.github/boundaries.sh" 2>&1) || rc=$?
-for module in internal/sqltest redisstore; do
+for module in internal/sqltest redisstore examples/passkeys/e2e; do
   name="$module: a configuration of its own lifts no boundary"
   if [ "$rc" -ne 0 ] && grep -q "boundary_linux.go:.*'${forbidden[$module]}' is not allowed.*(depguard)" <<<"$out"; then
     echo "ok $name"
