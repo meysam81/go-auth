@@ -106,6 +106,10 @@ func TestParseURL(t *testing.T) {
 		"https://auth.example.test/x#":   false,
 		"https://auth.example.test/%3F":  true,
 		"https://":                       false,
+		"http://:4445":                   false, // a dial of it reaches this machine
+		"https://:443/":                  false,
+		"https://:/":                     false,
+		"https://[2001:db8::1]:443/":     true,
 	} {
 		if _, err := outbound.ParseURL(raw); (err == nil) != ok {
 			t.Errorf("ParseURL(%q) err = %v, want ok %v", raw, err, ok)

@@ -244,6 +244,7 @@ func TestNewIntrospector_Refuses(t *testing.T) {
 		"no client":            func(c *oauthrs.IntrospectorConfig) { c.HTTPClient = nil },
 		"client with no limit": func(c *oauthrs.IntrospectorConfig) { c.HTTPClient = &http.Client{} },
 		"no endpoint":          func(c *oauthrs.IntrospectorConfig) { c.Endpoint = "" },
+		"endpoint of a port":   func(c *oauthrs.IntrospectorConfig) { c.Endpoint = "http://:4445/admin/oauth2/introspect" },
 		"relative endpoint":    func(c *oauthrs.IntrospectorConfig) { c.Endpoint = "/admin/oauth2/introspect" },
 		"no issuer":            func(c *oauthrs.IntrospectorConfig) { c.Issuer = "" },
 		"negative cache TTL":   func(c *oauthrs.IntrospectorConfig) { c.CacheTTL = -time.Second },
