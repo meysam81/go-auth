@@ -20,8 +20,8 @@ No signature changes.
 - `oauthrs` and `hydra`: an error of your HTTP client that carries a sentinel of this module, `store.ErrNotFound`
   aside, is kept as text, so it no longer matches `ErrInvalidToken`, `ErrInvalidChallenge` or any other, that of `httpx`
   included. An error that carries none stays reachable.
-- `oauthrs` and `hydra` refuse an `Endpoint` or `AdminURL` that has a port and no host, such as `http://:4445`. A
-  request to it went to the machine itself: write `localhost`.
+- `oauthrs` and `hydra` refuse an `Endpoint` or `AdminURL` that has a port and no host, such as `http://:4445`, or a
+  host without a letter or a digit. A request to it could go to the machine itself: write `localhost`.
 - A `recovery.Store` of your own refuses a sheet that holds an empty digest, or `recoverytest` fails it.
   `recovery.Manager` makes no such sheet.
 

@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"github.com/meysam81/go-auth/v2/httpx"
+	"github.com/meysam81/go-auth/v2/hydra"
 	"github.com/meysam81/go-auth/v2/internal/outbound"
+	"github.com/meysam81/go-auth/v2/oauthrs"
 )
 
 func config() httpx.Config { return httpx.Config{Timeout: 30 * time.Second, MaxResponseBytes: 1 << 10} }
@@ -250,38 +252,53 @@ func TestHTTP_AgreesWithOutbound(t *testing.T) {
 	}
 }
 
-// Both parsers of a configured URL refuse the same forms, but for three: ParseHTTPSURL
-// takes only https and a plain host, takes no port that is empty or not from 1 to 65535,
-// and takes a query.
+// followsOutbound reports an error unless oauthrs and hydra, which take a URL from the
+// configuration of an application, answer raw as outbound.ParseURL did.
+func followsOutbound(t *testing.T, raw string, err error) {
+	t.Helper()
+	client := &http.Client{Timeout: time.Second}
+	_, introspector := oauthrs.NewIntrospector(oauthrs.IntrospectorConfig{
+		Endpoint: raw, Issuer: "https://issuer.example.test", HTTPClient: client,
+		Audience: oauthrs.AudienceCheckedByCaller(), Auth: oauthrs.NoIntrospectionAuth(),
+		TokenUse: oauthrs.RequireAccessTokenUse, ClientTokens: oauthrs.RefuseSubjectIsClientID, MaxConcurrent: 1,
+		RefusalCacheTTL: oauthrs.NoRefusalCache, Leeway: oauthrs.NoLeeway,
+	})
+	_, admin := hydra.New(hydra.Config{AdminURL: raw, HTTPClient: client})
+	if (introspector == nil) != (err == nil) || (admin == nil) != (err == nil) {
+		t.Errorf("%q: outbound %v, oauthrs %v, hydra %v; want one answer", raw, err, introspector, admin)
+	}
+}
+
+// CWE-20: every parser of a configured URL, those of oauthrs and hydra too, refuses the
+// same forms, but for three: ParseHTTPSURL takes only https and a plain host, takes no
+// port that is empty or not from 1 to 65535, and takes a query.
 func TestParseHTTPSURL_AgreesWithOutbound(t *testing.T) {
 	t.Parallel()
-	for _, raw := range []string{
-		"", "/path", "h", "https:h", "https://", "https:///p", "https://u@h/", "https://@h/", "https://h/#", "https://h/#f", "https://h/?",
-		"https://h?", "https://h/%zz", "https://h/\n", "https://:443/", "https://:/",
+	const both, onlyHTTPX, onlyOthers, neither = "both", "only ParseHTTPSURL", "only the others", "neither"
+	for raw, takes := range map[string]string{
+		"https://h": both, "https://h/": both, "https://h:8443/p": both, "https://[2001:db8::1]:1/": both, "https://127.0.0.1/": both,
+
+		"": neither, "/path": neither, "h": neither, "https:h": neither, "https://": neither, "https:///p": neither,
+		"https://u@h/": neither, "https://@h/": neither, "https://h/#": neither, "https://h/#f": neither,
+		"https://h/?": neither, "https://h?": neither, "https://h/%zz": neither, "https://h/\n": neither,
+		// A port alone: a dial of it reaches this machine.
+		"https://:443/": neither, "https://:/": neither, "http://:4445": neither,
+		// So does a host of characters that a name lookup drops: a soft hyphen, a zero
+		// width space, a byte order mark.
+		"https://%C2%AD:443/": neither, "https://%E2%80%8B:443/": neither, "https://%EF%BB%BF:443/": neither,
+
+		"https://h:/": onlyOthers, "https://h:0/": onlyOthers, "https://h:65536/": onlyOthers, "http://h/": onlyOthers, "https://h_/": onlyOthers,
+		"https://h/?a=b": onlyHTTPX,
 	} {
-		_, ours := httpx.ParseHTTPSURL(raw)
-		_, theirs := outbound.ParseURL(raw)
-		if ours == nil || theirs == nil {
-			t.Errorf("%q: ParseHTTPSURL %v, outbound %v; want both to refuse it", raw, ours, theirs)
-		}
-	}
-	for _, raw := range []string{"https://h", "https://h/", "https://h:8443/p", "https://[2001:db8::1]:1/"} {
 		ours, err := httpx.ParseHTTPSURL(raw)
 		theirs, otherErr := outbound.ParseURL(raw)
-		if err != nil || otherErr != nil || ours.String() != theirs.String() {
-			t.Errorf("%q: ParseHTTPSURL %v, %v; outbound %v, %v", raw, ours, err, theirs, otherErr)
+		followsOutbound(t, raw, otherErr)
+		if (err == nil) != (takes == both || takes == onlyHTTPX) || (otherErr == nil) != (takes == both || takes == onlyOthers) {
+			t.Errorf("%q: ParseHTTPSURL %v, the others %v; want it taken by %s", raw, err, otherErr, takes)
 		}
-	}
-	for _, raw := range []string{"https://h:/", "https://h:0/", "https://h:65536/", "http://h/", "https://h_/"} {
-		_, ours := httpx.ParseHTTPSURL(raw)
-		if _, theirs := outbound.ParseURL(raw); ours == nil || theirs != nil {
-			t.Errorf("%q: ParseHTTPSURL %v, outbound %v; want only the first to refuse it", raw, ours, theirs)
+		if takes == both && err == nil && otherErr == nil && ours.String() != theirs.String() {
+			t.Errorf("%q: ParseHTTPSURL reads %v, the others %v", raw, ours, theirs)
 		}
-	}
-	const query = "https://h/?a=b"
-	_, ours := httpx.ParseHTTPSURL(query)
-	if _, theirs := outbound.ParseURL(query); ours != nil || theirs == nil {
-		t.Errorf("%q: ParseHTTPSURL %v, outbound %v; want only the second to refuse it", query, ours, theirs)
 	}
 }
 

@@ -110,6 +110,9 @@ func TestParseURL(t *testing.T) {
 		"https://:443/":                  false,
 		"https://:/":                     false,
 		"https://[2001:db8::1]:443/":     true,
+		"http://%C2%AD:4445":             false, // a soft hyphen, which a lookup drops
+		"http://%E2%80%8B:4445":          false, // a zero width space
+		"http://%EF%BB%BF:4445":          false, // a byte order mark
 	} {
 		if _, err := outbound.ParseURL(raw); (err == nil) != ok {
 			t.Errorf("ParseURL(%q) err = %v, want ok %v", raw, err, ok)
