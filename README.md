@@ -191,6 +191,16 @@ real browser (`go run ./examples/passkeys`, then open `http://localhost:8080`). 
 code. Its stores are in memory; [`sqlstore`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/sqlstore)
 keeps them in SQLite or PostgreSQL, proven by the `authtest` suites on both.
 
+[`examples/complete`](examples/complete) is a runnable application on `sqlstore`: sign-up, password
+sign-in, an authenticator app, recovery codes, passkeys, step-ups before changes of the account, password
+resets and account deletion. It shows in code the orders that the packages ask of their caller, and has
+tests that fail when a step of one is left out. The link that verifies an address also takes the password of
+the sign-up, so a password that somebody else chose for your address is never a way in. Where a
+password is the only factor and is shorter than today's minimum, it still signs in, and the answer advises a
+longer one. Run it with `cd examples/complete && go run .`, then open `http://localhost:8080`; its mail is
+printed to the terminal. It is not production code: it speaks plain HTTP on your own machine, and sends no
+mail.
+
 ## WebAuthn in detail
 
 Configure the relying party once. The RP ID is fixed for the life of every

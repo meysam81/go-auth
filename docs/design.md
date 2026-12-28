@@ -1305,7 +1305,7 @@ parser and `Check` are fuzzed. The rehash order is a compiled sample raced in th
 The mutant stores of `authtest/hashtest` (read-then-write `Swap` or `Write`, a `Swap` ignoring the old
 string or raising the version, a restarting version) must fail it; `sqlstore` brings its run on SQLite
 and Postgres. The rules of the application (invalidation, check order, `Closed`, fresh proof, reset
-races, the decoy, the epoch) become named tests of the complete example.
+races, the decoy, the epoch) are named tests of the complete example.
 
 ### 6.6 `token`: one-time secrets
 
@@ -1558,8 +1558,7 @@ order, and a fuzz target the presented string.
 Built today: the package and `tokentest`. The tests on SQLite and PostgreSQL are in the SQL test module,
 `internal/sqltest`: `TestTokenStore_PassesSuite`, `TestTokenStore_ResetAgainstReplace_NoDeadlock`,
 `TestTokenStore_StrictIsolationNeverLeavesTwoLive` and `TestTokenStore_OneSecretForTwoSubjects_GrantsNeither`.
-`DeleteSubject` follows in `sqlstore`, and the tests of the application's order arrive with the complete
-example.
+`DeleteSubject` is in `sqlstore`, and the tests of the application's order are in the complete example.
 
 ### 6.7 `attempt`: budgets for failed attempts
 
@@ -3426,7 +3425,7 @@ to what PostgreSQL 17.12 answered for the same pairs of statements. Fuzz: `FuzzH
 `FuzzRule_NeverGrantsUnbacked`.
 
 Built today: the package and `challengetest`. The runs on SQLite and PostgreSQL are in the SQL test module,
-`internal/sqltest`: `TestChallengeStore_PassesSuite`. The handler orders arrive with the complete example.
+`internal/sqltest`: `TestChallengeStore_PassesSuite`. The handler orders are tested in the complete example.
 
 ### 6.14 `totp`: RFC 6238 with a durable replay guard
 
@@ -3766,7 +3765,7 @@ With a seam the suite also runs a new sheet inside the three methods that are no
 
 Built today: the package and `recoverytest`. The tests on SQLite and PostgreSQL are in the SQL test module,
 `internal/sqltest`: `TestRecoveryStore_PassesSuite`, `TestRecoverySpend_WithAdvanceNeverDeadlocks` and
-`TestCredentialRemoval_RacesEnrolment`. Those of the application's order arrive with the complete example.
+`TestCredentialRemoval_RacesEnrolment`. Those of the application's order are in the complete example.
 
 ### 6.16 `webauthn`: ceremonies
 
@@ -4124,7 +4123,7 @@ error. An infrastructure failure or a programming error emits nothing.
 #### Proof
 
 What an application does with a conditional passkey, and the enrolment order, need a session, so their tests
-come with the complete example (`examples/complete`), which is not yet built
+are in the complete example (`examples/complete`):
 (`TestStepUp_ConditionalKeyIsNotASecondFactor`, `TestSignIn_ConditionalKeyDoesNotCompletePassword`,
 `TestConditional_DoesNotRestartUpgradeWindow`, `TestConfirmConditional_NeedsStepUpAndItsOwnAssertion`,
 `TestEnrol_ConditionalFinishFromAnotherSessionRefused`,
@@ -5066,9 +5065,122 @@ Built today: `flowtest`, `webauthntest`, `tokentest`, `sessiontest`, `attempttes
 
 ### 6.22 Examples
 
-`examples/passkeys` is a runnable demonstration of the passkey ceremonies in a real browser. It is not
-production code.
-`examples/complete`, the runnable application of §2, is designed and not yet built.
+#### Purpose
+
+`examples/complete` is a runnable application, a module of its own, that wires password, TOTP, passkey
+and a federated sign-in against a mock provider and shows every order the primitives require of their
+caller. It is a demonstration, not an API and not production code. `examples/passkeys` stays as the
+one-package demo the browser test drives.
+
+#### Shape
+
+It runs `sqlstore` and `sqlstore/webauthnstore` on SQLite, with an optional second database for
+sessions to show split stores. It owns its user, identity-link, owed-revoke and mail-queue tables, its
+credential reader and admitter, and a minimal mock provider. The recovery-code method is classed as
+possession. The reader reads one snapshot of the writer, answers an unknown id as a subject holding
+nothing with a non-zero epoch, and answers an unconverted second factor from another system as held and
+suspended, so that the password alone cannot sign in and enrol a new factor. The marker is derived from the carried-over value and ends when that value is consumed: by the enrolment
+of an authenticator or a confirmed passkey, by its conversion, by a removal that would otherwise leave
+only suspended factors, or by the operator. Each consumes it in the one transaction that raises the
+epoch, so a conversion run again cannot bring it back.
+
+#### Orders it shows
+
+1. **Credential changes.** Every one (password set, change, reset, invalidation, removal; a passkey,
+   authenticator or sheet; a link or unlink; a clone mark set or cleared) raises the epoch in its
+   transaction; a rehash, a spent recovery code and a pending enrolment do not. A change behind a step-up
+   first locks the user row conditional on the epoch the step-up read, so a change that landed in between
+   refuses it (a change that completes in a later request records that epoch when it opens), and raises the epoch last, so that a wrong code commits its count and nothing else. Every
+   change that adds or removes a way in revokes the other sessions; where sessions are in another store
+   the revoke is recorded as owed, retried until acknowledged, and run before any further change.
+2. **Transactions.** No mint, refresh or re-authentication runs inside an application transaction.
+   Attempts, challenges, flows and the counts of codes for an authenticator in use are written outside it,
+   so a rollback never gives a guess back. One count is written inside the transaction of a change: that of
+   a wrong code at the confirmation of a pending authenticator. It is not lost, because the transaction then
+   commits it and nothing else (order 10). A passkey's assertion has a transaction of its own, which commits
+   the signature counter or the clone mark. Two other writes are inside a change's transaction on purpose,
+   and neither grants anything. The flow of a passkey registration commits with the record of the epoch it was opened at, since neither is of use
+   without the other. The `Discard` of open challenges commits with the change that calls for it: before
+   the change a second step could begin again on the old credential, and after it a crash would leave the
+   open ones.
+3. **Password sign-in** follows `attempt`'s numbered order; after a match: invalidation, account checks,
+   `Succeeded`, rehash, second factor, mint. The mailed step-up is redeemed by the same browser and
+   re-checks the stored password and the account, and a refusal lifts nothing. Where the password is
+   the only factor and is shorter than today's minimum (chosen beside a second factor that is gone, or kept
+   from an older system), the sign-in succeeds and the answer advises a longer one: the minimum binds when
+   a password is set (`hash`, `MinRunes`).
+4. **Second step.** Open the challenge, `Recheck` before anything is written, verify for the record's
+   subject, complete, mint. An old password therefore counts no failures and burns no codes. A passkey's
+   purpose is the challenge's binding; user verification is trusted only after a password.
+5. **Passkey sign-in** reads the fingerprint after the assertion; the mint closes the gap by requiring
+   the proved credential in the state it reads.
+6. **Federated sign-in.** Begin by a same-origin `POST`; the callback sets no session and hands off a
+   code; redeem by a same-origin `POST`. The link is found by provider, issuer and subject; a colliding
+   address is refused; a new account takes only a verified address. A provider stands in for a held
+   second factor only while its setting is on each time the account check is asked, at every phase; at
+   sign-in the callback must also have decided it, never the method set. Withdrawing it turns the setting
+   off first and then revokes every linked subject's sessions.
+7. **Step-up.** Decide before spending whether the account can finish. A sign-in is never a proof. The
+   first step is the password, under its own subject-keyed limiter; only then a held second factor, under
+   a limiter. One passkey assertion that verified the user answers the whole. A code is never verified
+   before the password, so a stolen session cannot disable the owner's authenticator. An account with no
+   password and no such passkey is answered "unavailable" with nothing spent, and first sets a password
+   through a mailed link, which creates and removes no factor. No step-up touches the sign-in budgets.
+8. **Mailbox proof** before an account's first second factor, bound to the session family, the action and
+   the epoch.
+9. **Keeping the session** after a change (a conditionally created passkey proves nothing until the
+   owner confirms it behind a step-up; 6.16): revoke the others, discard open challenges after a password
+   change, a replaced sheet, a removed factor or an unlink, then `Reauthenticate` after a proof, or
+   `Restamp` for a just-added credential with no proof, or end. `AuthTime` moves only when the request
+   verified a credential held before the change.
+10. **TOTP** is enrolled after a step-up and confirmed in one transaction that commits a wrong code's
+    count; the first factor generates a recovery sheet; removing the last factor removes the sheet.
+    **Recovery codes** are regenerated after a step-up, and the session drops the old sheet's proof.
+11. **Linking** needs a step-up before `Begin`, a callback bound to the live session, and the link
+    committed before any fingerprint is read. **Unlinking** never removes the only way in.
+12. **Password change** predicates its write on the version read before the proof. **Reset** checks the
+    token, reads the version and the address, hashes, then consumes and predicates on it (with split stores: consume,
+    invalidate, write, revoke); it revokes every session, mints none, lifts the attempt marks, flags the
+    account for review and mails the owner, and the next session is shown every passkey and linked
+    identity with a way to remove each.
+13. **Sign-out** is `session.End` with the cookie, which works on a stale one.
+14. **Sign-up, address verification and operator writes** follow `hash`'s and `token`'s rules: budget
+    before the key derivation, one answer for a taken address, a conditional verification write, and an
+    operator write that revokes every session. A verification link takes the password of the sign-up too,
+    where the account has one. Who signs up again with an address that waits for its verification, or asks
+    for a reset, is mailed a link that sets the password and verifies the address, so a password that
+    somebody else chose for it never becomes a way in. An unverified account without a password is mailed
+    the verification link in both cases, and that link verifies it alone. The same file recovers an account whose only second factor
+    nothing can prove: verify the person, then in one transaction consume the carried-over value, raise the
+    epoch, revoke every session, invalidate the password and the tokens, drop the challenges and queue the
+    owner's mail; the owner then enrols behind the mailbox proof.
+15. **Every added passkey, authenticator and link is mailed to the owner.**
+16. **Every mailed link** carries in its token a keyed digest of the address it is mailed to, and takes
+    effect only while that is still the account's address, so that the holder of a former mailbox cannot
+    act on the account.
+17. **Account deletion** needs a step-up. One change disables the account and revokes its sessions; then
+    `session.Manager.Purge` runs outside any transaction, and one transaction of `sqlstore.DeleteSubject`
+    and the application's rows. The account serves nobody from the first commit on, each step can be
+    repeated, and the worker repeats one that failed. A ceremony that had begun keeps the account's id in
+    its payload until it expires. **Signing out everywhere** revokes every session, the acting one
+    included, and leaves the epoch, since no credential changed.
+
+#### Out, and residuals
+
+Refresh rotation and JWTs, Redis and production concerns are not shown. A staged
+recovery exchange is stated and tested by `challenge`. There is no re-authentication request at a
+provider, so an account without a password proves a change with a user-verifying passkey, or first sets a
+password through a mailed link.
+
+#### Proof
+
+One end-to-end test drives the whole application over HTTP with the virtual authenticator, the TOTP test
+helper and the mock provider. It carries every application rule that `hash`, `token`, `attempt`,
+`challenge`, `amr` and `session` state and cannot test in the library, `hashtest` over the password
+writes, and the attack tests of the orders above, each failing when its step is removed. CI vets, checks
+the module is tidy and runs it under the race detector.
+
+Built today: everything but the federated sign-in, which arrives in a change of its own.
 
 ---
 

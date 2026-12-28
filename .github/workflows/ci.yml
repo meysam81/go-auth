@@ -172,7 +172,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
-          version: v2.15
+          version: v2.16
           args: --timeout=5m
       # The step above obeys a nolint comment. The boundaries between the packages are
       # checked once more so that none lifts one, with the golangci-lint that the
@@ -530,6 +530,7 @@ jobs:
           go-version-file: examples/passkeys/e2e/go.mod
           cache-dependency-path: |
             go.sum
+            examples/complete/go.sum
             examples/passkeys/e2e/go.sum
       # Google Chrome, not the image's /usr/bin/chromium: Ubuntu 24.04 lets only
       # a browser with an AppArmor profile use unprivileged user namespaces, and
@@ -537,7 +538,7 @@ jobs:
       # (/opt/google/chrome/chrome) but none for the image's Chromium snapshot,
       # which dies with "No usable sandbox!". The sandbox stays on. Without a browser under CI the test
       # fails rather than skips.
-      - name: Drive the example in Chrome
+      - name: Drive the examples in Chrome
         working-directory: examples/passkeys/e2e
         env:
           CHROME_PATH: /usr/bin/google-chrome
@@ -545,6 +546,59 @@ jobs:
           go vet ./...
           go mod tidy -diff || { echo "::error::run go mod tidy in examples/passkeys/e2e"; exit 1; }
           go test -count=1 -v ./...
+
+  # The complete example on SQLite: every order the packages ask of an application,
+  # driven over HTTP, each test failing when its step is removed. A module of its own,
+  # so its driver never enters the library's dependency graph.
+  example:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: examples/complete
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: examples/complete/go.mod
+          cache-dependency-path: |
+            go.sum
+            examples/complete/go.sum
+      # The module replaces the library with this tree, so a dependency change at the root
+      # changes its go.mod too, as in sql-store.
+      - name: go.mod and go.sum are tidy
+        run: go mod tidy -diff || { echo "::error::run go mod tidy in examples/complete after changing the root go.mod"; exit 1; }
+      - name: Run go vet
+        run: go vet ./...
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        with:
+          version: v2.15
+          # Named, or golangci-lint would take a configuration beside the module instead.
+          args: --timeout=5m --config=../../.golangci.yml
+          working-directory: examples/complete
+      - name: Run the tests
+        run: go test -race -shuffle=on -count=1 -timeout 10m ./...
+      # As in the govulncheck job, which does not see this module: a current
+      # toolchain, or every advisory fixed since is reported.
+      - name: Setup the newest Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: stable
+          cache: false
+      - name: Run govulncheck
+        env:
+          # renovate: go=golang.org/x/vuln
+          GOVULNCHECK_VERSION: v1.10.0
+        run: |
+          go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+          govulncheck -test ./...
 
   # hydra and oauthrs against the real server their doc comments name: what it
   # answers, byte for byte, where the packages compare a body, and whole
@@ -667,7 +721,7 @@ jobs:
         if: matrix.newest
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
-          version: v2.15
+          version: v2.16
           # Named, or golangci-lint would take a configuration beside the module instead.
           args: --timeout=5m --config=../../.golangci.yml
           working-directory: internal/sqltest
@@ -802,7 +856,7 @@ jobs:
         if: matrix.topology == 'cluster'
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
-          version: v2.15
+          version: v2.16
           # Named, or golangci-lint would take a configuration beside the module instead.
           args: --timeout=5m --config=../.golangci.yml
           working-directory: redisstore
@@ -1108,6 +1162,7 @@ jobs:
       - api-diff
       - workflows
       - browser
+      - example
       - hydra-interop
       - sql-store
       - sql-mutation

@@ -1,0 +1,42 @@
+-- The application's own tables. TEXT and BIGINT are all it needs, so one file serves
+-- SQLite and PostgreSQL alike. Instants are microseconds, digests base64url.
+CREATE TABLE IF NOT EXISTS users (
+  id                   TEXT   NOT NULL PRIMARY KEY,
+  address              TEXT   NOT NULL UNIQUE,
+  verified             BIGINT NOT NULL,
+  disabled             BIGINT NOT NULL, -- 0 no, 1 by the operator, 2 while the account is being erased
+  password             TEXT   NOT NULL, -- '' is none
+  password_version     BIGINT NOT NULL, -- never falls and never restarts
+  password_invalidated BIGINT NOT NULL,
+  credential_epoch     BIGINT NOT NULL, -- from 1; one up with every credential change
+  review               BIGINT NOT NULL, -- 1 after a reset, until the owner has looked at what signs in
+  carried_value        TEXT   NOT NULL, -- the second factor another system left, '' is none
+  carried_enabled      BIGINT NOT NULL,
+  carried_consumed     TEXT   NOT NULL  -- the id of the carried value that was consumed
+);
+-- The epoch at which a change was opened that a later request completes. The id is that
+-- of its flow or of the pending authenticator.
+CREATE TABLE IF NOT EXISTS opened (
+  id         TEXT   NOT NULL PRIMARY KEY,
+  subject    TEXT   NOT NULL,
+  family     TEXT   NOT NULL,
+  action     TEXT   NOT NULL,
+  epoch      BIGINT NOT NULL,
+  expires_at BIGINT NOT NULL
+);
+-- Written with the change where the sessions are in another database, and deleted once
+-- they are revoked. The epoch names the change, so nobody deletes the row of a later one.
+CREATE TABLE IF NOT EXISTS owed_revokes (
+  subject TEXT   NOT NULL PRIMARY KEY,
+  keep    TEXT   NOT NULL,
+  epoch   BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mail_queue (
+  id         TEXT   NOT NULL PRIMARY KEY,
+  kind       TEXT   NOT NULL,
+  address    TEXT   NOT NULL,
+  subject    TEXT   NOT NULL,
+  facts      TEXT   NOT NULL,
+  send       BIGINT NOT NULL,
+  created_at BIGINT NOT NULL
+);
