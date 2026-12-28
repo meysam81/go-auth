@@ -504,10 +504,24 @@ linters:
           files:
             - "${base-path}/examples/**/*.go"
             - "!$test"
+            - "!${base-path}/examples/complete/*.go"
           list-mode: strict
           allow:
             - $gostd
             - github.com/meysam81/go-auth/v2/
+
+        # A module of its own: it opens a database, so it imports a driver, and it holds
+        # rows of an older system, whose passwords are bcrypt. Its tests get neither.
+        examples/complete:
+          files:
+            - "${base-path}/examples/complete/*.go"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/meysam81/go-auth/v2/
+            - golang.org/x/crypto/bcrypt$
+            - modernc.org/sqlite$
 
         # The boundaries between packages are for the code a consumer compiles, so
         # a test may import any package of this module, such as the suites in
