@@ -35,15 +35,16 @@ const (
 	notFound = "store.ErrNotFound"
 )
 
-// judging are the packages that call a store, a list, a callback, a reader or an HTTP
-// client of the application and answer for it.
-var judging = []string{"attempt", "challenge", "hash", "httpx", "hydra", "oauthrs", "recovery", "session", "token", "totp", "webauthn"}
+// judging are the packages that call a store, a list, a callback or a reader of the
+// application and answer for it.
+var judging = []string{"attempt", "challenge", "hash", "httpx", "oidcrp", "recovery", "session", "token", "totp", "webauthn"}
 
 // The module redisstore is built on this package, session and attempt, and "go mod tidy"
-// there reads what their tests import too. An import of webauthn would put go-webauthn
-// into the checksums of that module, so their tests leave it out, and its sentinels are
-// put into the errors of their stores by a test of webauthn.
-const notLinked = "webauthn"
+// there reads what their tests import too. An import of webauthn or of oidcrp would put
+// go-webauthn or go-oidc into the checksums of that module, so their tests leave both out.
+// The sentinels of both are put into the errors of their stores by a test of webauthn,
+// which links every package.
+var notLinked = []string{"oidcrp", "webauthn"}
 
 var underRedisstore = []string{"attempt", "session"}
 
@@ -152,19 +153,19 @@ func TestModule_EverySentinelIsRegistered(t *testing.T) {
 		t.Errorf("%s: declared %v, registered %v; it is the answer of a store and no verdict", notFound, ok, registered)
 	}
 	delete(found, notFound)
-	linked, elsewhere := 0, 0
+	linked, elsewhere := 0, map[string]int{}
 	for name, registered := range found {
 		if !registered {
 			t.Errorf("%s is not declared through verdicts.Register: a store's error that carries it reads as an answer", name)
 		}
-		if strings.HasPrefix(name, notLinked+".") {
-			elsewhere++
+		if dir, _, _ := strings.Cut(name, "."); slices.Contains(notLinked, dir) {
+			elsewhere[dir]++
 		} else {
 			linked++
 		}
 	}
-	if got := len(verdicts.All()); got != linked || got == 0 || elsewhere == 0 {
-		t.Errorf("%d sentinels are registered, the source declares %d, and %d in %s, which is not linked here", got, linked, elsewhere, notLinked)
+	if got := len(verdicts.All()); got != linked || got == 0 || len(elsewhere) != len(notLinked) {
+		t.Errorf("%d sentinels are registered, the source declares %d, and %v in %v, which are not linked here", got, linked, elsewhere, notLinked)
 	}
 }
 
@@ -256,7 +257,7 @@ func TestModule_StoreErrorsAreJudgedByTheHelper(t *testing.T) {
 
 // Each table of injected sentinels is made from the list, and the list holds what the
 // test binary links. A package that registers one and is not linked would be left out.
-// The one that is left out on purpose must be: see notLinked.
+// Those that are left out on purpose must be: see notLinked.
 func TestModule_TablesLinkEverySentinelPackage(t *testing.T) {
 	t.Parallel()
 	files := sources(t)
@@ -281,7 +282,7 @@ func TestModule_TablesLinkEverySentinelPackage(t *testing.T) {
 			linked[name] = true
 		}
 		for want := range registering {
-			leavesOut := want == module+"/"+notLinked && slices.Contains(underRedisstore, f.dir)
+			leavesOut := slices.Contains(notLinked, strings.TrimPrefix(want, module+"/")) && slices.Contains(underRedisstore, f.dir)
 			if linked[want] == leavesOut {
 				t.Errorf("%s/%s imports %s, which declares a sentinel: %v, want %v", f.dir, f.name, want, linked[want], !leavesOut)
 			}

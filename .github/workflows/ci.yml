@@ -385,12 +385,14 @@ jobs:
   # line in .mutation-floor. Every package runs on every pull request, because
   # its result also depends on the packages it imports. A mutant no test reaches
   # is listed and not counted; sql-mutation has a database for those of sqlstore.
+  # oidcrp took up to 22 minutes on a busy machine of 12 cores with three mutants at a
+  # time, so its limit is 1.6 times that until it is measured here.
   mutation:
     needs: packages
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: ${{ matrix.package == 'oidcrp' && 35 || 20 }}
     strategy:
       fail-fast: false
       matrix:
@@ -614,7 +616,7 @@ jobs:
           go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
           govulncheck -test ./...
 
-  # hydra and oauthrs against the real server their doc comments name: what it
+  # hydra, oauthrs and oidcrp against the real server their doc comments name: what it
   # answers, byte for byte, where the packages compare a body, and whole
   # authorization-code flows. The unit tests answer with doubles, so only this
   # job sees a Hydra release that rewords an error, on the pull request that
@@ -655,6 +657,21 @@ jobs:
           URLS_SELF_ISSUER: http://127.0.0.1:4446/
           URLS_LOGIN: http://127.0.0.1:1/login
           URLS_CONSENT: http://127.0.0.1:1/consent
+      # The same server with an https issuer, for oidcrp. The tests listen at that
+      # address with a certificate of their own and forward to the public port.
+      hydra-oidc:
+        image: oryd/hydra:v26.2.0@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9
+        ports:
+          - 127.0.0.1:5444:4444
+          - 127.0.0.1:5445:4445
+        env:
+          DSN: memory
+          DEV: "true"
+          SECRETS_SYSTEM: ${{ github.sha }} # as above
+          TTL_LOGIN_CONSENT_REQUEST: 1h # as above
+          URLS_SELF_ISSUER: https://127.0.0.1:5443/
+          URLS_LOGIN: http://127.0.0.1:1/login
+          URLS_CONSENT: http://127.0.0.1:1/consent
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -674,6 +691,9 @@ jobs:
           GOAUTH_TEST_HYDRA_PUBLIC_URL: http://127.0.0.1:4444
           GOAUTH_TEST_HYDRA_EXPIRING_ADMIN_URL: http://127.0.0.1:4447
           GOAUTH_TEST_HYDRA_EXPIRING_PUBLIC_URL: http://127.0.0.1:4446
+          GOAUTH_TEST_HYDRA_OIDC_ISSUER: https://127.0.0.1:5443/
+          GOAUTH_TEST_HYDRA_OIDC_ADMIN_URL: http://127.0.0.1:5445
+          GOAUTH_TEST_HYDRA_OIDC_PUBLIC_URL: http://127.0.0.1:5444
         run: go test -tags interop -race -shuffle=on -count=1 -v ./internal/interop
 
   # sqlstore on real databases: the authtest suites, forced interleavings, broken
