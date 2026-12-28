@@ -249,16 +249,16 @@ describes, `carried.go` those of a move. Tests named here without a package are 
 
 Each step can ship alone.
 
-| Step | Capability                     | What the application writes                                                                                                | What people notice                                                                                 |
-| ---- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| 1    | keys and events                | a new secret for `keyring`, 32 random bytes and never a v1 signing or cipher key; a logger for `audit.NewSlog`             | nothing                                                                                            |
-| 2    | passwords                      | a password version and a credential epoch beside the hash; `hash` with `ImportBcrypt`, in two releases                     | nothing: a hash moves to argon2id at the next sign-in after the second release                     |
-| 3    | passkeys                       | a `CredentialStore`, a `HandleStore` and a `FlowStore`; user handles seeded before any `Begin`                             | nothing                                                                                            |
-| 4    | authenticator apps, codes      | the stores; v1 stops changing second factors, then the secrets are converted; a verifier of its own for old recovery codes | nothing                                                                                            |
-| 5    | reset and verification links   | a `token.Store`, which for a password reset is also a `token.Finder`                                                       | a link mailed before the switch stops working, unless the application goes on checking old digests |
-| 6    | sessions                       | a `session.Store`, a `CredentialReader` over all of the above, an `Admitter`                                               | everyone signs in once, unless the live sessions are moved                                         |
-| 7    | attempt budgets, the HTTP edge | an `attempt.Counter` and `attempt.Marks`; the cookie, guards and middleware of `httpmw`                                    | a renamed cookie signs people out, unless both names are read for the lifetime of one session      |
-| 8    | sign-in through a provider     | `oidcrp.Provider` values and a table that links an identity to an account                                                  | a sign-in under way at the switch fails once                                                       |
+| Step | Capability                     | What the application writes                                                                                                | What people notice                                                                            |
+| ---- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| 1    | keys and events                | a new secret for `keyring`, 32 random bytes and never a v1 signing or cipher key; a logger for `audit.NewSlog`             | nothing                                                                                       |
+| 2    | passwords                      | a password version and a credential epoch beside the hash; `hash` with `ImportBcrypt`, in two releases                     | nothing: a hash moves to argon2id at the next sign-in after the second release                |
+| 3    | passkeys                       | a `CredentialStore`, a `HandleStore` and a `FlowStore`; user handles seeded before any `Begin`                             | nothing                                                                                       |
+| 4    | authenticator apps, codes      | the stores; v1 stops changing second factors, then the secrets are converted; a verifier of its own for old recovery codes | nothing                                                                                       |
+| 5    | reset and verification links   | a `token.Store`, which for a password reset is also a `token.Finder`                                                       | a link mailed before the switch stops working, unless the application goes on accepting it    |
+| 6    | sessions                       | a `session.Store`, a `CredentialReader` over all of the above, an `Admitter`                                               | everyone signs in once, unless the live sessions are moved                                    |
+| 7    | attempt budgets, the HTTP edge | an `attempt.Counter` and `attempt.Marks`; the cookie, guards and middleware of `httpmw`                                    | a renamed cookie signs people out, unless both names are read for the lifetime of one session |
+| 8    | sign-in through a provider     | `oidcrp.Provider` values and a table that links an identity to an account                                                  | a sign-in under way at the switch fails once                                                  |
 
 `sqlstore` has all of these stores for SQLite and PostgreSQL, those of the passkeys in `sqlstore/webauthnstore`. Run
 the suites of `authtest` on a store of your own before it serves anyone.
@@ -287,7 +287,8 @@ change that needs it.
 - **A password over 72 bytes** was never stored by v1: each of its releases fails to hash one. A string from another
   writer, which cut the password at 72 bytes, refuses its owner, who resets.
 - **Two columns are new.** The password version rises with every set, change, reset, invalidation and removal and
-  never with a rehash. The credential epoch is the next section. The suite `authtest/hashtest` checks both writes.
+  never with a rehash. The credential epoch is the next section. The suite `authtest/hashtest` checks the two writes of
+  the password column, that of a password and that of a rehash; it cannot see the epoch.
 
 #### The credential epoch
 
@@ -335,13 +336,15 @@ $gab2$<base64>   a $gab1$ value, sealed by Config.Cipher
 The key of the HMAC is the SHA-256 of `github.com/meysam81/go-auth/auth/totp/backup-code/v1`, a NUL byte and the user
 id. The message is the code, trimmed, without its hyphens and in capitals.
 
-None of the three can become a v2 sheet: a digest does not give its code back, and v2 codes have another alphabet and
-length. Until an owner has a new sheet from `recovery.Manager.Generate`, the application checks old codes with code of
-its own, compares in constant time, and removes the digest in the statement that accepts it. Codes you go on
-checking are held: answer them as `amr.Held(id)` in `CredentialState.Recovery`, with an id that does not change.
+None of the three can become a v2 sheet: a digest does not give its code back, and v2 codes have another alphabet, and
+twice the length of the plain ones. Until an owner has a new sheet from `recovery.Manager.Generate`, the application
+checks old codes with code of its own, compares in constant time, and removes the digest in the statement that accepts
+it. Codes you go on checking are held: answer them as `amr.Held(id)` in `CredentialState.Recovery`, with an id that
+does not change.
 
 Do not send an old code through `recovery.Normalise`. The alphabet of v1 has the letters I, L, O and U, which `Normalise`
-turns into digits or refuses; about one old code in eight comes through unchanged.
+turns into digits or refuses. About one code of sixteen characters in eight comes through unchanged; one of eight
+characters is refused.
 
 #### Second factors that are not converted
 
@@ -385,10 +388,13 @@ factor or a code that proves something (`TestMigration_RecoverKeepsASheetThatCan
 
 #### Reset and verification links
 
-v1 stored the unkeyed SHA-256 of the token, in base64url. v2 stores a keyed digest, and `token.Manager.Import` takes only a
-secret you hold in plain text, so these digests cannot be moved. They end by themselves, after one hour for a reset
-and one day for a verification unless you configured otherwise. Until then the application checks them with code of
-its own, or people ask for a new link.
+From v1.1.2 on, v1 stored the unkeyed SHA-256 of the token, in base64url. v2 stores a keyed digest, and
+`token.Manager.Import` takes only a secret you hold in plain text, so these digests cannot be moved. They end by
+themselves, after one hour for a reset and one day for a verification unless you configured otherwise. Until then the
+application checks them with code of its own, or people ask for a new link.
+
+v1.1.0 and v1.1.1 stored the token itself. `Import` takes such a token into a manager without a `Config.Prefix`; v1
+stored no time of issue, so `IssuedAt` is the stored expiry less the lifetime you had configured.
 
 #### Sessions
 
@@ -405,7 +411,12 @@ a move everyone signs in once. To keep people signed in, write a family for each
   would go on beside a second factor (`TestBackfill_BelowFloorNotMoved`).
 - `CreatedAt` and `AuthTime` are those of the original sign-in, never of the move: whatever asks how fresh a sign-in is,
   such as `amr.Fresh`, reads them. One you do not know is an instant long past.
-- `FederatedStandIn` is true only when you know that a provider allowed to stand in let the session in.
+- `FederatedStandIn` is true only when you know that a provider allowed to stand in let the session in. Measure such a
+  session against `amr.AnyFactor` in place of the floor, as `Mint` does for a federated method when the `Admitter`
+  answers `FederatedStandsIn`.
+- `Fingerprint` is what `session.Manager.Fingerprint` answers for the subject. If a record without one is stored, every
+  request with its cookie is a server error. `ExpiresAt` is the instant you choose; no request compares it with
+  `Config.Lifetime`. `backfill` in `carried.go` shows the other fields that a record must have.
 - Write the family as pending with `Store.Create`, then call `Store.Activate`.
 
 #### JSON Web Tokens
@@ -441,12 +452,13 @@ random handle of v2; [section 5 of the design](design.md#5-errors-and-enumeratio
 #### Sign-in through a provider
 
 A sign-in under way at the switch fails once. An identity is keyed by provider id, issuer and subject, never by an
-address. v1 kept the provider and the subject on the user, as `User.Provider` and `User.ProviderSubject`, and no issuer: for
-a provider with several, such as Microsoft with one for each tenant, the row alone does not give the key.
+address. v1 kept the provider and the subject on the user, as `User.Provider` and `User.ProviderSubject`; v1.1.1 and
+older kept the subject in `User.Metadata["provider_sub"]` alone. It kept no issuer: for a provider with several, such as
+Microsoft with one for each tenant, the row alone does not give the key.
 
-Each provider has a redirect URI of its own, and `oidcrp.Static` refuses two providers with one. v1 had one
-`Config.RedirectURL` for all of them, so register the new addresses with the providers before the switch.
-`SharedRedirect` is only for connections that a request chooses.
+Each provider has a redirect URI of its own: `oidcrp.Static` refuses two providers with one, unless both set
+`SharedRedirect`, which is only for connections that a request chooses. v1 had one `Config.RedirectURL` for all of
+them, so register the new addresses with the providers before the switch.
 
 There is no preset for GitHub, and nothing has been tried against it; the row of `NewGitHubProvider` in the
 [parity table](#provider) says what is left to do.
@@ -459,10 +471,12 @@ What changes shape everywhere:
   package uses them. `audit.Discard()` says that you want no events.
 - **Stores are passed to each call** and never held, so a call can run in your transaction. `sqlstore` refuses on a
   transaction the writes that must survive a rollback.
-- **`now` is an argument** wherever an instant is compared or recorded. `webauthn` and the middleware of `httpmw` have
-  a clock in their configuration instead.
-- **A refusal matches one sentinel**, and its reason is in the event. An error that matches none is an outage or a
-  mistake in the call: answer it as a server error, never as a failed sign-in.
+- **`now` is an argument** of a call that judges or stores an instant. `webauthn`, `oauthrs` and the middleware of
+  `httpmw` have a clock in their configuration instead.
+- **A refusal matches one sentinel.** An error that matches none is an outage or a mistake in the call: answer it as a
+  server error, never as a failed sign-in.
+- **Most events of a refusal have an `audit.Reason`.** `hash`, `httpx`, `hydra`, `jwtx`, `keyring` and `oauthrs` record
+  no event themselves.
 
 In the pairs below, v1 comes first. The v2 code is taken from the examples that run as tests of the package it
 shows, where the variables it uses are defined.
@@ -583,7 +597,58 @@ case err != nil:
 }
 ```
 
-**A passkey.** v1 began with a user id. v2 signs in without one, and `Verified` names the subject.
+**An enrolment of an app.** The secret is pending until `Confirm`, and comes without recovery codes.
+
+```go
+secret, err := codes.GenerateSecret(ctx, user.ID, user.Email)
+// ...
+err = codes.Confirm(ctx, user.ID, code)
+```
+
+```go
+enrolment, err := m.Enrol(ctx, st, "account-1", "ann@example.com", at)
+```
+
+```go
+_, err = m.Confirm(ctx, st, "account-1", code, at)
+```
+
+**Recovery codes.** They have a package and a store of their own.
+
+```go
+sheet, err := codes.RegenerateBackupCodes(ctx, user.ID)
+// ...
+valid, err := codes.ValidateBackupCode(ctx, user.ID, code)
+```
+
+```go
+sheet, err := m.Generate(ctx, st, "account-1", at)
+```
+
+```go
+fact, err := m.Spend(ctx, st, "account-1", typed, at)
+```
+
+**A new passkey.** The kind takes the place of the authenticator settings of v1.
+
+```go
+options, ceremony, err := authenticator.BeginRegistration(ctx, user.ID)
+// ...
+credential, err := authenticator.FinishRegistration(ctx, ceremony, response)
+```
+
+```go
+sub := webauthn.Subject{ID: exampleSub, Name: "user@example.test"}
+begun, err := env.rp.BeginRegistration(ctx, env.flows, env.creds, env.creds, sub,
+	webauthn.RegistrationOptions{Kind: webauthn.Passkey, Purpose: "enroll"})
+```
+
+```go
+cred, err := env.rp.FinishRegistration(ctx, env.flows, env.creds,
+	webauthn.Expect{FlowID: begun.FlowID, Purpose: "enroll", Subject: sub.ID}, response)
+```
+
+**A sign-in with a passkey.** v1 began with a user id. v2 signs in without one, and `Verified` names the subject.
 
 ```go
 options, ceremony, err := authenticator.BeginLogin(ctx, user.ID)
@@ -663,7 +728,7 @@ follows is the reason, or what to do instead.
 | `EventAuthLogin`, `EventAuthLogout` | `password_succeeded`, `password_refused` and `session_minted`; `session_revoked` |
 | `EventAuthPasswordChange`, `EventAuthPasswordReset`, `EventAuthRegister` | Removed. Registration and password changes are application actions; the application logs them |
 | `EventOIDCAuthorize`, `EventOIDCCallback`, `EventOIDCExchange` | `federation_started`; `federation_verified` or `federation_refused` for the callback and the exchange together |
-| `EventResult`, `EventResultDenied`, `EventResultFailure`, `EventResultSuccess` | Removed. A refusal is an event of its own with an `audit.Reason`; `audit.Slog` writes it at warning. A failure of the infrastructure is the error of the call, and has no event of its own |
+| `EventResult`, `EventResultDenied`, `EventResultFailure`, `EventResultSuccess` | Removed. A refusal that is recorded is an event of its own, which `audit.Slog` writes at warning; most have an `audit.Reason`. A failure of the infrastructure is the error of the call, and has no event of its own |
 | `EventSessionCreate`, `EventSessionDelete`, `EventSessionRefresh`, `EventSessionValidate` | `session_minted`; `session_revoked`, `subject_sessions_revoked`; `session_refreshed`; `session_refused`. A request that passes leaves no event |
 | `EventTokenGenerate`, `EventTokenRefresh`, `EventTokenRevoke`, `EventTokenValidate` | The session events: `session_minted`, `session_refreshed`, `session_reuse_detected`, `session_revoked`, `session_refused`. `jwtx` takes no logger and records nothing. `token_issued`, `token_consumed` and `token_refused` are about the one-time links of `token` |
 | `EventUserCreate`, `EventUserDelete`, `EventUserRead`, `EventUserUpdate` | Removed. The library owns no users |
@@ -744,7 +809,7 @@ follows is the reason, or what to do instead.
 | `DefaultStateTTL` | `oidcrp.Config.FlowTTL`, required, no default |
 | `ErrBindingMismatch`, `ErrInvalidState`, `ErrMissingBinding`, `ErrMissingNonce`, `ErrMissingSubject`, `ErrNonceMismatch` | `oidcrp.ErrInvalidCallback`; the reason is in the event |
 | `ErrCorruptState`, `ErrStateControlMissing` | An infrastructure error: a flow record that does not decode matches no sentinel |
-| `ErrExchangeFailed`, `ErrUserInfoFailed` | `oidcrp.ErrInvalidCallback` when the provider refuses the code or its account does not fit; an infrastructure error when the provider does not answer |
+| `ErrExchangeFailed`, `ErrUserInfoFailed` | `oidcrp.ErrInvalidCallback` when the provider refuses the code (`invalid_grant`, or a word of `Provider.GrantErrors`) or its account does not fit; an infrastructure error when it reports another error for the code, such as `invalid_client`, or does not answer |
 | `ErrEmailNotVerified` | Removed. An address the provider does not vouch for is `Verified.UnprovenEmail` |
 | `ErrMissingEmail` | Removed. `Verified.Email` is empty when the provider proves none |
 | `ErrProviderMisconfigured`, `ErrProviderNotFound` | `Provider.Validate` and `oidcrp.Static` say at start what is wrong. An unknown or invalid provider is `oidcrp.ErrRefused` from `Begin` and `oidcrp.ErrInvalidCallback` from the callback, like any other refusal |
@@ -757,7 +822,7 @@ follows is the reason, or what to do instead.
 | --- | --- |
 | `Cipher`, `Cipher.Decrypt`, `Cipher.Encrypt`, `Config.Cipher`, `ErrCipherRequired` | `keyring.Ring`, required; secrets are always sealed |
 | `Config`, `Manager`, `NewManager` | `totp.Manager`, `totp.New`, `totp.Config` |
-| `Config.ActivateOnGenerate`, `Config.AllowLegacyPlaintextSecrets`, `ErrSecretNotEncrypted` | Removed. A secret is pending until a code proves it; there is no plaintext form |
+| `Config.ActivateOnGenerate`, `Config.AllowLegacyPlaintextSecrets`, `ErrSecretNotEncrypted` | Removed. A secret from `Enrol` is pending until a code proves it, and one from `Import` is enabled; there is no plaintext form |
 | `Config.BackupCodeCount`, `DefaultBackupCodeCount` | `recovery.Config.Count`, 8 to 20, required |
 | `Config.CredentialStore` | `totp.Store`, passed per call |
 | `Config.Issuer` | `totp.Config.Issuer` |
@@ -826,9 +891,9 @@ follows is the reason, or what to do instead.
 | `ErrAuthorizedPartyMismatch`, `ErrMissingAuthorizedParty`, `ErrNoIDToken` | `oidcrp.ErrInvalidCallback` |
 | `ErrNoUserInfo`, `ErrUserInfoTooLarge`, `MaxUserInfoBytes` | `oidcrp.ErrInvalidCallback`, or an infrastructure error; `httpx.Config.MaxResponseBytes` caps every answer |
 | `ErrProviderMisconfigured` | `Provider.Validate` |
-| `NewAppleProvider` | Removed, without a preset. Apple answers with `form_post` when a scope is asked for, which `oidcrp` refuses, and wants a client secret that is a signed token, which it does not make |
-| `NewAuth0Provider`, `NewGitLabProvider`, `NewOktaProvider` | `oidcrp.GenericOIDC(issuer)` |
-| `NewDiscordProvider`, `NewLinkedInProvider`, `NewSlackProvider` | Removed, without a preset. A provider that speaks OpenID Connect needs only `oidcrp.GenericOIDC(issuer)` |
+| `NewAppleProvider` | Removed, without a preset, and no test here runs against Apple. `oidcrp` refuses an answer by `form_post`, and does not make the signed token that v1 told you to generate as the client secret |
+| `NewAuth0Provider`, `NewGitLabProvider`, `NewOktaProvider` | `oidcrp.GenericOIDC(issuer)`; no test here runs against any of the three |
+| `NewDiscordProvider`, `NewLinkedInProvider`, `NewSlackProvider` | Removed, without a preset, and no test here runs against any of the three. `oidcrp.GenericOIDC(issuer)` is for a provider that speaks OpenID Connect; for another, see `NewOAuth2Provider` |
 | `NewGitHubProvider` | Not built. There is no GitHub preset, and nothing here has been tried against GitHub. An application that signs in with GitHub keeps v1 for it, or writes an `oidcrp.Provider` of its own and tests that |
 | `NewGoogleProvider` | `oidcrp.Google()` |
 | `NewMicrosoftProvider` | `oidcrp.Microsoft()`: work and school accounts, with the issuer checked per tenant |
