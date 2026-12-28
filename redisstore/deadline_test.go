@@ -18,50 +18,55 @@ import (
 // can end it earlier.
 const farAway = 2 * time.Minute
 
-// opened are the ways to make a client, each with the option on or off. None of them
-// connects before a command is sent.
-var opened = map[string]func(addr string, keeps bool) redis.UniversalClient{
-	"NewClient": func(addr string, keeps bool) redis.UniversalClient {
-		return redis.NewClient(&redis.Options{
-			Addr: addr, DialTimeout: farAway, ReadTimeout: farAway, WriteTimeout: farAway, PoolTimeout: farAway, ContextTimeoutEnabled: keeps,
-		})
-	},
-	"NewClusterClient": func(addr string, keeps bool) redis.UniversalClient {
+// timing is what the options of a client say about time.
+type timing struct {
+	keeps       bool // ContextTimeoutEnabled
+	read, write time.Duration
+}
+
+// opened are the ways to make a client. None of them connects before a command is sent.
+var opened = map[string]func(addr string, of timing) redis.UniversalClient{
+	"NewClient": func(addr string, of timing) redis.UniversalClient { return single(addr, of) },
+	"NewClusterClient": func(addr string, of timing) redis.UniversalClient {
 		return redis.NewClusterClient(&redis.ClusterOptions{
 			ClusterSlots: func(context.Context) ([]redis.ClusterSlot, error) {
 				return []redis.ClusterSlot{{Start: 0, End: 16383, Nodes: []redis.ClusterNode{{Addr: addr}}}}, nil
 			},
-			DialTimeout: farAway, ReadTimeout: farAway, WriteTimeout: farAway, PoolTimeout: farAway, ContextTimeoutEnabled: keeps,
+			DialTimeout: farAway, ReadTimeout: of.read, WriteTimeout: of.write, PoolTimeout: farAway, ContextTimeoutEnabled: of.keeps,
 		})
 	},
-	"NewRing": func(addr string, keeps bool) redis.UniversalClient {
+	"NewRing": func(addr string, of timing) redis.UniversalClient {
 		return redis.NewRing(&redis.RingOptions{
 			Addrs: map[string]string{"a": addr}, HeartbeatFrequency: time.Hour,
-			DialTimeout: farAway, ReadTimeout: farAway, WriteTimeout: farAway, PoolTimeout: farAway, ContextTimeoutEnabled: keeps,
+			DialTimeout: farAway, ReadTimeout: of.read, WriteTimeout: of.write, PoolTimeout: farAway, ContextTimeoutEnabled: of.keeps,
 		})
 	},
-	"NewFailoverClient": func(addr string, keeps bool) redis.UniversalClient {
-		return redis.NewFailoverClient(failover(addr, keeps))
+	"NewFailoverClient": func(addr string, of timing) redis.UniversalClient {
+		return redis.NewFailoverClient(failover(addr, of))
 	},
-	"NewFailoverClusterClient": func(addr string, keeps bool) redis.UniversalClient {
-		return redis.NewFailoverClusterClient(failover(addr, keeps))
+	"NewFailoverClusterClient": func(addr string, of timing) redis.UniversalClient {
+		return redis.NewFailoverClusterClient(failover(addr, of))
 	},
-	"NewUniversalClient": func(addr string, keeps bool) redis.UniversalClient {
+	"NewUniversalClient": func(addr string, of timing) redis.UniversalClient {
 		return redis.NewUniversalClient(&redis.UniversalOptions{
-			Addrs: []string{addr}, DialTimeout: farAway, ReadTimeout: farAway, WriteTimeout: farAway, PoolTimeout: farAway, ContextTimeoutEnabled: keeps,
+			Addrs: []string{addr}, DialTimeout: farAway, ReadTimeout: of.read, WriteTimeout: of.write, PoolTimeout: farAway, ContextTimeoutEnabled: of.keeps,
 		})
 	},
-	"a type that embeds a client": func(addr string, keeps bool) redis.UniversalClient {
-		return struct{ *redis.Client }{redis.NewClient(&redis.Options{
-			Addr: addr, DialTimeout: farAway, ReadTimeout: farAway, WriteTimeout: farAway, PoolTimeout: farAway, ContextTimeoutEnabled: keeps,
-		})}
+	"a type that embeds a client": func(addr string, of timing) redis.UniversalClient {
+		return struct{ *redis.Client }{single(addr, of)}
 	},
 }
 
-func failover(addr string, keeps bool) *redis.FailoverOptions {
+func single(addr string, of timing) *redis.Client {
+	return redis.NewClient(&redis.Options{
+		Addr: addr, DialTimeout: farAway, ReadTimeout: of.read, WriteTimeout: of.write, PoolTimeout: farAway, ContextTimeoutEnabled: of.keeps,
+	})
+}
+
+func failover(addr string, of timing) *redis.FailoverOptions {
 	return &redis.FailoverOptions{
 		MasterName: "m", SentinelAddrs: []string{addr},
-		DialTimeout: farAway, ReadTimeout: farAway, WriteTimeout: farAway, PoolTimeout: farAway, ContextTimeoutEnabled: keeps,
+		DialTimeout: farAway, ReadTimeout: of.read, WriteTimeout: of.write, PoolTimeout: farAway, ContextTimeoutEnabled: of.keeps,
 	}
 }
 
@@ -78,12 +83,64 @@ func TestNew_RefusesAClientThatIgnoresDeadlines(t *testing.T) {
 	t.Parallel()
 	for what, build := range constructors {
 		for how, client := range opened {
-			err := build(Config{Client: closing(t, client("127.0.0.1:1", false)), Prefix: "app"})
+			err := build(Config{Client: closing(t, client("127.0.0.1:1", timing{read: farAway, write: farAway})), Prefix: "app"})
 			if err == nil || !strings.Contains(err.Error(), "ContextTimeoutEnabled") || !strings.Contains(err.Error(), what) {
 				t.Errorf("%s with %s and its default options: %v, want an error that names the option", what, how, err)
 			}
-			if err := build(Config{Client: closing(t, client("127.0.0.1:1", true)), Prefix: "app"}); err != nil {
+			if err := build(Config{Client: closing(t, client("127.0.0.1:1", timing{keeps: true, read: farAway, write: farAway})), Prefix: "app"}); err != nil {
 				t.Errorf("%s with %s and ContextTimeoutEnabled: %v", what, how, err)
+			}
+		}
+	}
+}
+
+// CWE-1088: go-redis puts no deadline on the socket for a read or a write timeout of -2,
+// whatever ContextTimeoutEnabled says, so a call to a server that hangs never ends. -1,
+// no timeout of the client's own, keeps the deadline of the context (measured with
+// go-redis 9.24.1). A client shows each as another number than it was given.
+func TestNew_RefusesAClientThatSetsNoDeadlineOnTheSocket(t *testing.T) {
+	t.Parallel()
+	for what, build := range constructors {
+		refuses := func(how string, c redis.UniversalClient) {
+			t.Helper()
+			if err := build(Config{Client: closing(t, c), Prefix: "app"}); err == nil || !strings.Contains(err.Error(), "-2") || !strings.Contains(err.Error(), what) {
+				t.Errorf("%s with %s: %v, want an error that names the timeout", what, how, err)
+			}
+		}
+		for how, client := range opened {
+			refuses(how+", ReadTimeout -2", client("127.0.0.1:1", timing{keeps: true, read: -2}))
+			refuses(how+", WriteTimeout -2", client("127.0.0.1:1", timing{keeps: true, write: -2}))
+			for _, given := range []time.Duration{-1, 0, 1, time.Second} {
+				if err := build(Config{Client: closing(t, client("127.0.0.1:1", timing{keeps: true, read: given, write: given})), Prefix: "app"}); err != nil {
+					t.Errorf("%s with %s and timeouts of %d: %v", what, how, given, err)
+				}
+			}
+		}
+		// WithTimeout takes the number as it is, so here -1 is what sets no deadline.
+		refuses("WithTimeout(-1)", single("127.0.0.1:1", timing{keeps: true}).WithTimeout(-1))
+		refuses("WithTimeout(-2)", single("127.0.0.1:1", timing{keeps: true}).WithTimeout(-2))
+	}
+}
+
+// noOptions has the method and nothing to answer.
+type noOptions struct{ redis.UniversalClient }
+
+func (noOptions) Options() *redis.Options { return nil }
+
+// CWE-476: a type that embeds a nil client is not nil itself. Whoever starts the
+// application gets an error and not a panic.
+func TestNew_RefusesAClientWithoutOptions(t *testing.T) {
+	t.Parallel()
+	for how, client := range map[string]redis.UniversalClient{
+		"a type whose Options answers nil":      noOptions{},
+		"a value that embeds a nil client":      struct{ *redis.Client }{},
+		"a pointer that embeds a nil client":    &struct{ *redis.Client }{},
+		"a value that embeds a nil cluster one": struct{ *redis.ClusterClient }{},
+		"a value that embeds a nil ring":        struct{ *redis.Ring }{},
+	} {
+		for what, build := range constructors {
+			if err := build(Config{Client: client, Prefix: "app"}); err == nil || !strings.Contains(err.Error(), what) {
+				t.Errorf("%s with %s: %v, want an error", what, how, err)
 			}
 		}
 	}
@@ -93,7 +150,7 @@ func TestNew_RefusesAClientThatIgnoresDeadlines(t *testing.T) {
 // it was made from keeps deadlines (measured with go-redis 9.24.1).
 func TestNew_RefusesAnAutoPipeliner(t *testing.T) {
 	t.Parallel()
-	pipeliner, err := closing(t, opened["NewClient"]("127.0.0.1:1", true)).AutoPipeline()
+	pipeliner, err := closing(t, single("127.0.0.1:1", timing{keeps: true})).AutoPipeline()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,38 +208,40 @@ func hung(t testing.TB) (addr string, stop func()) {
 }
 
 // CWE-1088: Deadline is the longest a Mint, Refresh, Reauthenticate or Restamp may take.
-// The client's own timeouts are minutes away, so a call that comes back at all before
+// The client's own timeouts are minutes away or off, so a call that comes back at all before
 // them was ended by its deadline.
 func TestDeadline_EndsACallToAServerThatHangs(t *testing.T) {
 	t.Parallel()
 	for how, client := range opened {
-		t.Run(how, func(t *testing.T) {
-			t.Parallel()
-			m, err := session.New(session.Config{
-				Ring: ring(t), Audit: audit.Discard(), Policy: amr.Standard(),
-				Lifetime: 12 * time.Hour, Idle: time.Hour, Deadline: 200 * time.Millisecond, TouchEvery: time.Minute,
-				Revocation: session.LiveSessions(0), Rotation: session.Rotating(10*time.Second, 2*time.Second, 1_000), Reads: session.ReadYourWrites,
+		for own, timeout := range map[string]time.Duration{"timeouts far away": farAway, "no timeouts": -1} {
+			t.Run(how+", "+own, func(t *testing.T) {
+				t.Parallel()
+				m, err := session.New(session.Config{
+					Ring: ring(t), Audit: audit.Discard(), Policy: amr.Standard(),
+					Lifetime: 12 * time.Hour, Idle: time.Hour, Deadline: 200 * time.Millisecond, TouchEvery: time.Minute,
+					Revocation: session.LiveSessions(0), Rotation: session.Rotating(10*time.Second, 2*time.Second, 1_000), Reads: session.ReadYourWrites,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				addr, stop := hung(t)
+				defer stop()
+				sessions, err := NewSessionStore(Config{Client: closing(t, client(addr, timing{keeps: true, read: timeout, write: timeout})), Prefix: "app"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				answered := make(chan error, 1)
+				go func() {
+					_, err := stepUp(t.Context(), m, sessions, "a-family", "a-subject", at)
+					answered <- err
+				}()
+				select {
+				case err := <-answered:
+					infrastructure(t, "a step-up while the server hangs", err)
+				case <-time.After(farAway / 2):
+					t.Error("a step-up outlived its deadline by far")
+				}
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			addr, stop := hung(t)
-			defer stop()
-			sessions, err := NewSessionStore(Config{Client: closing(t, client(addr, true)), Prefix: "app"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			answered := make(chan error, 1)
-			go func() {
-				_, err := stepUp(t.Context(), m, sessions, "a-family", "a-subject", at)
-				answered <- err
-			}()
-			select {
-			case err := <-answered:
-				infrastructure(t, "a step-up while the server hangs", err)
-			case <-time.After(farAway / 2):
-				t.Error("a step-up outlived its deadline by far")
-			}
-		})
+		}
 	}
 }

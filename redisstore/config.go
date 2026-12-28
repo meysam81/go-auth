@@ -21,8 +21,9 @@ type Config struct {
 	// it send again a command that a server may have run, whatever its MaxRetries.
 	//
 	// Make it with ContextTimeoutEnabled: without that option go-redis ignores the
-	// deadline of a context, and Config.Deadline of session bounds nothing. A
-	// constructor refuses a client whose options say so.
+	// deadline of a context, and Config.Deadline of session bounds nothing. The same
+	// holds for a ReadTimeout or WriteTimeout of -2, whatever that option says. A
+	// constructor refuses a client whose options show either.
 	Client redis.UniversalClient
 
 	// Prefix begins every key: 1 to 64 letters, digits, '.', '_', '-' or ':'. It is
@@ -120,26 +121,43 @@ func absent(c redis.UniversalClient) bool {
 
 var (
 	errIgnoresDeadlines = errors.New("ignores the deadline of a context: set ContextTimeoutEnabled in its options")
+	errNoSocketDeadline = errors.New("ignores the deadline of a context: a ReadTimeout or WriteTimeout of -2, or a negative WithTimeout, sets no deadline on the socket")
 	errAutoPipeliner    = errors.New("is an AutoPipeliner, which ignores the deadline of a context: pass the client it was made from")
+	errNoOptions        = errors.New("shows no options: it embeds a nil client, or its Options answers nil")
 )
 
 // keepsDeadlines refuses a client that is known to ignore the deadline of a context. It
 // asks for the method and not for the type, so it reads a type that embeds a client too.
 // Any other type says nothing about itself and passes.
-func keepsDeadlines(c redis.UniversalClient) error {
-	kept := true
+func keepsDeadlines(c redis.UniversalClient) (err error) {
+	defer func() {
+		if recover() != nil { // nil inside, where absent does not look
+			err = errNoOptions
+		}
+	}()
+	// A client has rewritten its timeouts when it shows them: the -2 it was given reads
+	// -1, and the -1 reads 0, while WithTimeout keeps what it is given. A cluster client and a ring show both as they were given.
+	var kept, armed bool
 	switch c := c.(type) {
 	case interface{ Options() *redis.Options }:
-		kept = c.Options().ContextTimeoutEnabled
+		o := c.Options()
+		kept, armed = o.ContextTimeoutEnabled, min(o.ReadTimeout, o.WriteTimeout) >= 0
 	case interface{ Options() *redis.ClusterOptions }:
-		kept = c.Options().ContextTimeoutEnabled
+		o := c.Options()
+		kept, armed = o.ContextTimeoutEnabled, min(o.ReadTimeout, o.WriteTimeout) >= -1
 	case interface{ Options() *redis.RingOptions }:
-		kept = c.Options().ContextTimeoutEnabled
+		o := c.Options()
+		kept, armed = o.ContextTimeoutEnabled, min(o.ReadTimeout, o.WriteTimeout) >= -1
 	case *redis.AutoPipeliner:
 		return errAutoPipeliner
+	default:
+		return nil
 	}
 	if !kept {
 		return errIgnoresDeadlines
+	}
+	if !armed {
+		return errNoSocketDeadline
 	}
 	return nil
 }

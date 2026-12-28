@@ -11,8 +11,9 @@ Newest first.
 No signature changes.
 
 - `redisstore`: make the client with `ContextTimeoutEnabled: true`, or the constructors refuse it. By default
-  go-redis ignores the deadline of a context, so `session.Config.Deadline` bounded nothing while the server hung. An
-  `AutoPipeliner` is refused too: pass the client it was made from.
+  go-redis ignores the deadline of a context, so `session.Config.Deadline` bounded nothing while the server hung. A
+  `ReadTimeout` or `WriteTimeout` of `-2` is refused for the same reason, whatever that option says: `-1` leaves the
+  bound to the context. An `AutoPipeliner` is refused too: pass the client it was made from.
 - `totp.Manager.Reseal` stops at the first store call that fails, where it used to go on to the current secret after
   the pending one had failed. The error says which secret is left. Run it again for that subject, in a new
   transaction if the store is bound to one.
