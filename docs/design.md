@@ -77,7 +77,8 @@ Assumed adversaries, in the order they matter:
    callback endpoints, able to replay, truncate, reorder and forge anything not cryptographically bound.
 2. **A malicious or compromised identity provider**, or a tenant administrator who legitimately controls
    their own provider in a bring-your-own-connection deployment. This adversary can assert any claim
-   set, publish hostile endpoints, mint tokens for other tenants or clients, and assert any address.
+   set, publish hostile endpoints, mint tokens for other tenants or clients, answer on behalf of another
+   provider, and assert any address.
 3. **An attacker with read access to the credential store**: a SQL injection elsewhere in the
    application, a leaked backup, a snapshot on shared storage. Anything persisted in a directly
    replayable form is a full compromise.
@@ -136,7 +137,7 @@ what its row lists, beside the standard library.
 | `recovery`                                                              | built                   | single-use codes, keyed subject-bound digests, atomic spend                                                                                                           | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `challenge`                                                             | built                   | typed second-step and step-up store, opaque hand-off token, per-class budgets, the step-up rule                                                                       | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
 | `webauthn`                                                              | built                   | registration, second-factor and passkey ceremonies                                                                                                                    | `store`, `amr`, `audit`                                                                   | `github.com/go-webauthn/webauthn`                                         |
-| `oidcrp`                                                                | designed                | relying party for OpenID Connect and plain OAuth 2.0; presets as data: handshake in, verified facts out                                                               | `keyring`, `audit`, `store`, `httpx`                                                      | `github.com/coreos/go-oidc/v3` (with `go-jose/v4`), `golang.org/x/oauth2` |
+| `oidcrp`                                                                | built                   | relying party for OpenID Connect and plain OAuth 2.0; presets as data: handshake in, verified facts out                                                               | `keyring`, `audit`, `store`, `httpx`                                                      | `github.com/coreos/go-oidc/v3` (with `go-jose/v4`), `golang.org/x/oauth2` |
 | `httpmw`                                                                | built                   | the session cookie, origin guards, client address, credential extraction, session and access-token middleware                                                         | `keyring`, `audit`, `amr`, `session`, `jwtx`                                              | none                                                                      |
 | `oauthrs`                                                               | built                   | bearer extraction, introspection under required choices, protected-resource metadata, challenges                                                                      | `internal/outbound`                                                                       | none                                                                      |
 | `hydra`                                                                 | built                   | Ory Hydra admin client: login and consent answers with audience, revocation, clients                                                                                  | `internal/outbound`                                                                       | none                                                                      |
@@ -221,7 +222,7 @@ package shows up in review.
 | Audit events for user create, read, update, delete                       | The library owns no users.                                                                                                                                                                                                                                                                                                   |
 | Non-blocking audit logging and its error handler                         | A logger error fails the call.                                                                                                                                                                                                                                                                                               |
 | Revocation of a bare JWT                                                 | A JWT is revoked through the session it names.                                                                                                                                                                                                                                                                               |
-| Per-request OpenID Connect redirect URL and scopes                       | One redirect per provider; scopes are provider data.                                                                                                                                                                                                                                                                         |
+| Per-request OpenID Connect redirect URL and scopes                       | One redirect per provider (mix-up); scopes are provider data.                                                                                                                                                                                                                                                                |
 | `GetProvider`, `ListProviders`                                           | The application owns its provider resolver.                                                                                                                                                                                                                                                                                  |
 | `ErrMissingEmail`                                                        | A provider that sends no address yields an empty one.                                                                                                                                                                                                                                                                        |
 | Unbound `GetAuthorizationURL` and `HandleCallback`                       | The browser binding is mandatory.                                                                                                                                                                                                                                                                                            |
@@ -2079,7 +2080,7 @@ use, audience and issuer, missing claims, encoding variants, extra headers,
 boundary instants, weak and mismatched keys), the published examples of RFC 7515
 and RFC 8037 are known answers, the standard library checks issued signatures
 on its own, and `Verify` is fuzzed over arbitrary bytes, signed and unsigned. An
-interoperability test with another JOSE library comes with the SQL test module.
+interoperability test verifies issued tokens with another JOSE library.
 
 ### 6.10 `session`: the server-side session record
 
@@ -3008,7 +3009,399 @@ trusted-origin parser, the header walk, the guards over request headers and both
 
 ### 6.12 `oidcrp`: relying party
 
-Designed; not yet built. Its contract is published with the package.
+`oidcrp` runs the relying-party handshake of OpenID Connect and of a plain
+OAuth 2.0 profile and returns what the provider proved. It never looks up,
+creates or links an account, never turns a provider's statement into a session
+method, never refreshes a provider's tokens and serves no HTTP route. The full
+contract is the package documentation and its suite.
+
+#### Shape
+
+```go
+type Protocol uint8           // ProtocolUnset refuses; OIDC, OAuth2
+type ProviderSource uint8     // SourceUnset refuses; Configured, RequestChosen (picked by request input)
+type IssuerRule uint8         // IssuerUnset refuses; ExactIssuer, TenantTemplate ({tenantid})
+type EmailProof uint8         // unset refuses; NeverProven, ClaimEmailVerified, ClaimDomainOwnerVerified, PrimaryVerifiedEmail
+type ResponseIssuerRule uint8 // unset refuses; ResponseIssuerRequired, ResponseIssuerIfAdvertised
+type DomainAuthority uint8    // unset refuses; NoDomainAuthority, HostedDomainClaim, MemberOfIssuingTenant
+type ClientAuth uint8         // unset refuses; ClientSecretBasic, ClientSecretPost, ClientAuthDiscovered
+
+// Provider is data: ID, Source, Protocol, Issuer, IssuerAliases, IssuerRule, DiscoveryURL,
+// ClientID, ClientSecret, ClientAuth, RedirectURI, SharedRedirect,
+// SharedRedirectWithoutIssuer, Scopes, Algorithms, Endpoints (OAuth2), EmailProof,
+// Authority, ProviderDomains, ResponseIssuer, ConsumerDomains, RefusedTenants,
+// GrantErrors, ExternalEntry, ReturnTokens, Claims (allow-list).
+func (p Provider) Validate() error // also run by Static, Begin, Complete and LogoutURL
+
+func GenericOIDC(issuer string) Provider
+func Google() Provider
+func Microsoft() Provider // work and school accounts
+func GitHub() Provider    // the OAuth 2.0 profile
+
+type ProviderResolver interface {
+	// Resolve returns store.ErrNotFound for an unknown id.
+	Resolve(ctx context.Context, id string) (Provider, error)
+}
+func Static(providers ...Provider) (ProviderResolver, error)
+
+// Config, every field required: HTTP *httpx.Client, Audit audit.Logger, Cookie CookieMode
+// (HostCookie or LoopbackCookie), FlowTTL (1-15 min), HandoffTTL (10 s-2 min),
+// MetadataTTL (1 min-24 h), ClockSkew (1 s-5 min).
+func New(cfg Config) (*Client, error)
+
+func (c *Client) Begin(ctx context.Context, flows store.FlowStore, pr ProviderResolver, req BeginRequest, now time.Time) (Begun, error)
+func (c *Client) Complete(ctx context.Context, flows store.FlowStore, pr ProviderResolver, cb Callback, now time.Time) (Result, error)
+func (c *Client) Handoff(ctx context.Context, flows store.FlowStore, res Result, payload []byte, now time.Time) (keyring.Secret, error)
+func (c *Client) Redeem(ctx context.Context, flows store.FlowStore, code keyring.Secret, r *http.Request, now time.Time) (payload []byte, clear *http.Cookie, err error)
+func (c *Client) LogoutURL(ctx context.Context, p Provider, idToken keyring.Secret, postLogoutURI string, now time.Time) (string, error)
+func SafeReturnPath(s string) bool
+
+// BeginRequest: ProviderID, Intent (SameOriginPost, ExternalEntry), Purpose (SignIn, Link),
+// Subject and Session (Link only), ReturnTo, LoginHint, AppData (at most 2 KiB).
+// Callback: Request, Route (provider id of the matched redirect URI, "" on a shared one),
+// Subject and Session of a live session presented with the request.
+// Result: Verified, Purpose, Subject, Session, ReturnTo, AppData, Tokens, Clear.
+
+type Verified struct {
+	ProviderID, Issuer, Subject, Tenant            string // Issuer concrete; Subject never empty
+	Email, UnprovenEmail, UnprovenEmailSource      string // Email only when proven
+	EmailDenied                                    bool
+	AuthorityDomain                                string
+	AuthTime                                       time.Time
+	Upstream                                       Upstream // provider's amr and acr: information only
+	Claims                                         json.RawMessage
+}
+
+var ErrRefused, ErrInvalidCallback, ErrNoEndSession error
+// *ProviderError matches ErrInvalidCallback: a bound, unspent flow got a provider error.
+```
+
+Every zero value refuses: client, result, callback and every enum. `Handoff`
+takes at most 8 KiB and only a `Result` that `Complete` returned; `LoginHint` is
+at most 254 bytes and never stored. A nil store or resolver is an error before
+anything is read, spent or sent. Provider `Tokens` are returned only with
+`ReturnTokens`, their expiries counted from `now` and zero when not stated.
+
+#### Provider rules
+
+`Validate` refuses, beyond the required fields:
+
+- an issuer, discovery URL or endpoint that is not absolute https with a host and
+  no user info, fragment or empty query; an issuer with a query, since the discovery
+  path is appended to it; a redirect URI that is neither absolute https like the
+  others nor http on a loopback host;
+- an alias that is empty, over 255 bytes, not UTF-8 or holds a space or control character.
+  Aliases are compared byte for byte and never fetched;
+- `TenantTemplate` without `{tenantid}` exactly once, without `DiscoveryURL`,
+  with aliases, or with `RequestChosen`: a tenant's row is one exact issuer;
+- `DiscoveryURL` without `TenantTemplate` or off the issuer's origin, or a row
+  could claim any issuer and sign with its own keys (OIDC Discovery 4.3);
+- `RequestChosen` with any domain authority: whoever chose the connection
+  controls its claims;
+- `MemberOfIssuingTenant` without `ConsumerDomains`, or with an entry that is no
+  ASCII domain name; letter case and one final dot make no difference;
+- a list that no rule of the same provider reads, whatever is in it: whoever wrote it
+  believes that it does something, and a deny list would deny nobody. `RefusedTenants`
+  and `Algorithms` are only for `OIDC`, `IssuerAliases` only for `OIDC` and
+  `ExactIssuer`, `ConsumerDomains` only for `MemberOfIssuingTenant`, `ProviderDomains`
+  only for `HostedDomainClaim`. The error names the list;
+- a list entry that can match nothing: the rule of the list would be off for that
+  entry and nothing would say so. An entry of `RefusedTenants` is letters, digits and
+  `-` under every issuer rule (the grammar of a tenant; letter case makes no
+  difference). An entry of `ProviderDomains` is a lowercase ASCII domain name without
+  a final dot. An
+  entry of `GrantErrors` has the characters of RFC 6749 5.2 and no space at either
+  end. The error names the list and the place of the entry, such as
+  `RefusedTenants[0]`, and never its value;
+- an algorithm outside RS256/384/512, PS256/384/512, ES256/384/512, EdDSA;
+- `OIDC` with `Endpoints` or `PrimaryVerifiedEmail`;
+- `OAuth2` with a tenant template, `ClientAuthDiscovered`, a claim-based email
+  proof, any authority, or a missing authorization, token or user endpoint; with
+  authorization or token endpoint off the issuer's origin; and, when
+  `RequestChosen`, user or emails endpoint off it. Nothing signed binds that
+  profile's issuer, so its endpoints must;
+- `SharedRedirect` without `RequestChosen`; `ExternalEntry` with it;
+  `SharedRedirectWithoutIssuer` without `SharedRedirect` or with
+  `ResponseIssuerRequired`.
+
+An origin is scheme, host without letter case, and port (443 by default).
+
+`Static` also refuses a duplicate id and one redirect URI on two providers unless
+both set `SharedRedirect`; a resolver over rows keeps URIs distinct itself.
+
+#### Presets
+
+A preset is a value, not a constructor with logic. The application adds `ID`,
+`Source`, `ClientID`, `ClientSecret` and `RedirectURI` and may change any field.
+
+| Field           | `GenericOIDC(issuer)` | `Google()`                             | `Microsoft()`                                                                           | `GitHub()`                       |
+| --------------- | --------------------- | -------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------- |
+| Protocol        | OIDC                  | OIDC                                   | OIDC                                                                                    | OAuth2                           |
+| Issuer          | the argument          | `https://accounts.google.com`          | `https://login.microsoftonline.com/{tenantid}/v2.0`                                     | `https://github.com/login/oauth` |
+| IssuerAliases   |                       | `accounts.google.com`                  |                                                                                         |                                  |
+| IssuerRule      | exact                 | exact                                  | tenant template                                                                         | exact                            |
+| DiscoveryURL    | derived               | derived                                | `https://login.microsoftonline.com/organizations/v2.0/.well-known/openid-configuration` |                                  |
+| ClientAuth      | basic                 | post                                   | post                                                                                    | post                             |
+| Scopes          | openid email profile  | openid email profile                   | openid profile email                                                                    | `user:email`                     |
+| Algorithms      | RS256 PS256 ES256     | RS256                                  | RS256                                                                                   |                                  |
+| EmailProof      | email_verified        | email_verified                         | domain owner verified                                                                   | primary verified email           |
+| Authority       | none                  | hosted domain                          | member of issuing tenant                                                                | none                             |
+| ProviderDomains |                       | `gmail.com`                            |                                                                                         |                                  |
+| ResponseIssuer  | if advertised         | required                               | if advertised                                                                           | required                         |
+| ConsumerDomains |                       |                                        | see below                                                                               |                                  |
+| RefusedTenants  |                       |                                        | `9188040d-6c67-4c5b-b112-36a304b66dad` (personal accounts)                              |                                  |
+| GrantErrors     |                       |                                        |                                                                                         | `bad_verification_code`          |
+| Claims          | name                  | hd name given_name family_name picture | oid name preferred_username                                                             | login name avatar_url            |
+
+`Microsoft()` sets `ConsumerDomains` to `gmail.com`, `googlemail.com`,
+`outlook.com`, `hotmail.com`, `live.com` and `msn.com`: consumer mail domains of
+the Google and personal Microsoft accounts for which `xms_edov` is also true
+(each is in the public list at
+<https://github.com/Kikobeats/free-email-domains>). The list is not complete and
+an application may extend it.
+
+`ExternalEntry` and `ReturnTokens` are off in every preset. GitHub's endpoints are
+`https://github.com/login/oauth/authorize`,
+`https://github.com/login/oauth/access_token`, `https://api.github.com/user` and
+`https://api.github.com/user/emails?per_page=100`; its issuer and its `iss`
+support are what its authorization server metadata
+(`https://github.com/.well-known/oauth-authorization-server/login/oauth`)
+publishes. A Microsoft registration must add the optional ID token claims
+`email`, `xms_edov` and `acct`; without them no address is proven and no domain
+has authority. The single-tenant Microsoft case is `GenericOIDC` with the
+tenant's issuer and the Microsoft preset's `EmailProof`, `Authority` and
+`ConsumerDomains`, fixed by the application.
+
+GitHub's `ResponseIssuer` rests on its published metadata. The preset does not
+ship in a release until a callback with `iss` has been observed from an OAuth App
+and from a GitHub App, both on success and on a denied authorization. If either
+omits it, the preset ships with `ResponseIssuerIfAdvertised`, which still
+compares an `iss` that is present.
+
+Changing `Issuer` on the OAuth 2.0 profile changes the key of every identity
+already stored under it.
+
+The vendor statements behind the rows:
+
+- Google: <https://developers.google.com/identity/openid-connect/openid-connect>
+  (claims, both issuer forms, `hd`) and
+  <https://developers.google.com/identity/gsi/web/guides/verify-google-id-token>
+  (when an address is authoritative).
+- Microsoft: <https://learn.microsoft.com/en-us/entra/identity-platform/access-tokens>
+  (issuer template, signing-key issuer),
+  <https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference>
+  (`xms_edov`, `acct`),
+  <https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference>
+  (`tid`, the personal-account tenant, `email`) and
+  <https://learn.microsoft.com/en-us/entra/identity-platform/v2-protocols-oidc>.
+- GitHub: <https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps>,
+  <https://docs.github.com/en/rest/users/users> (the durable `id`) and
+  <https://docs.github.com/en/rest/users/emails>.
+
+#### Binding and order of operations
+
+Flows use `store.FlowStore` (`Put`, `Take` with kind), passed per call, outside
+the application's transaction: a rolled-back failure must not leave a flow
+spendable.
+
+- The `state` is the flow id, `base64url(SHA-256("go-auth/oidcrp/state/v1" 0x00 cookie))`
+  of a 32-byte random cookie value. A callback without the matching cookie is
+  refused before the store is touched, so someone who saw a `state` can neither
+  finish nor burn the flow. At most 64 cookie values are examined.
+- The cookie is `__Host-oidcrp-<state prefix>` (tabs do not collide); an external
+  entry has one per provider, so repeated visits do not pile up. The loopback
+  mode serves only loopback redirect URIs and hosts. It lives `FlowTTL` plus
+  `HandoffTTL`.
+- A hand-off code is `state.random`; the record id is derived from both and the
+  payload is encrypted under a key derived from the random part. A code redeems
+  only in the browser that began the flow, and the stored record is unreadable
+  without the code.
+
+`Begin`: (1) refuse unset intent or purpose, an unknown or invalid provider or one
+answering with another id, `ExternalEntry` without the opt-in, with
+`RequestChosen` or with `Link`, a `Link` without subject and session or a sign-in
+with either, a subject or a session that is not UTF-8 of at most 255 bytes without
+NUL, and out-of-bounds values; nothing is written. (2) Read discovery.
+(3) Draw binding, PKCE verifier and nonce; write the flow. (4) Record, and return
+cookie and URL (`response_type=code`, S256 challenge, nonce for OIDC, login
+hint if given; no other application value goes outbound).
+
+`Complete`; every refusal is `ErrInvalidCallback`:
+
+1. GET only, and `state`, `code`, `error`, `iss` at most once each. `form_post`
+   is refused: a `SameSite=Lax` cookie does not return on it.
+2. `state` has the library grammar, so an application's flow cannot be burned.
+3. The binding holds. Nothing above touched a store.
+4. `Take` the flow by kind.
+5. Resolve the provider by the id in the record, never by request input, refuse
+   another id, validate it. Without `SharedRedirect` the route must be that
+   provider (RFC 9700 4.4.2.2).
+6. The provider's routing fields (issuer, aliases, rules, URLs, client id,
+   redirect URI) hash to the record's digest: a connection re-pointed mid-flow
+   is refused.
+7. For `Link`, subject and session equal the record's; a forgotten comparison
+   cannot attach an identity to the wrong account.
+8. `iss` (RFC 9207), on success and error alike, before anything else is
+   believed: when present it matches the issuer exactly, or the template with a
+   tenant segment of letters, digits and `-`; it must be present under "required", when
+   advertised, and for a shared URI without `SharedRedirectWithoutIssuer`, since
+   only `iss` then says which server answered. The connection that must demand it
+   is the one the flow began at, which in a mix-up is the attacker's.
+9. An error without a code is a `*ProviderError`; both or neither refuse.
+10. Exchange the code once, with PKCE and the one client-auth method. A second
+    method would present a single-use code twice.
+11. Check the token (below) or the user endpoint.
+12. Record and return.
+
+ID token (`go-oidc` verifies signature and algorithm, with its own claim checks switched off: v3.22.0 allows five minutes on `nbf` and none on `exp`, never judges `iat`, accepts the scheme-less spelling of Google's issuer without being asked, and refuses a templated issuer; every claim check is this
+package's, with `ClockSkew` as the only tolerance and `IssuerAliases` as the only other spellings, so each has a test; no `id_token` refuses):
+
+1. One signature, an allowed `alg`, a fitting key whose `use`, if present, is
+   `sig`; with a `kid` only that id. When more than 4 keys fit, the token is refused
+   before any signature is checked, so it is checked against at most 4 keys of a
+   set. A set is read again at most once for one sign-in, so one refused sign-in
+   costs at most 8 checks. Each check costs memory in proportion to the token, a
+   rotation overlaps two or three keys with distinct ids, and a provider whose set
+   has several keys must send a `kid` (OIDC Core 10.1).
+2. Under a template, `tid` is well formed and the signing key's `issuer` equals
+   the token's `iss`.
+3. `iss` is the issuer, an alias or the filled template, and equals the response
+   `iss` after aliases. Under a template an `iss` that does not fit it finds no key,
+   so the refusal is recorded as `signature`.
+4. `aud` contains the client id; `azp`, whenever present, equals it and is
+   required with several audiences. Other audiences are accepted when `azp`
+   matches, a stated departure from OIDC Core 3.1.3.7 step 3.
+5. `exp` required, `now < exp + skew`.
+6. `iat` required, not in the future and not before the flow began, within skew.
+7. `nbf`, if present, not in the future beyond skew.
+8. `nonce` matches, in constant time.
+9. `sub` present, at most 255 bytes, printable, not blank.
+10. `tid` not refused.
+
+OAuth 2.0: the user `id` is read as the digits written (`[1-9][0-9]*`, or a
+string as in check 9), never through a float. 5xx, 429 and rate-limit 403 are
+infrastructure failures; other answers without a usable id refuse. The emails
+endpoint's primary verified entry is the address; a primary entry not verified is
+unproven, and denied when `verified` is `false`; 404 or a non-rate-limit 403 yields
+no address.
+
+`Verified`: `Email` only when the proof is met (JSON `true` or `"true"`, also
+`"1"` for `xms_edov`); otherwise the address is `UnprovenEmail`, and
+`preferred_username` may supply one as unproven. `EmailDenied` is set only by an
+explicit false. An address is one `@` with both parts, at most 254 bytes, no
+space or control character. `Issuer` is the provider's own for an alias and for
+OAuth 2.0. `AuthorityDomain` is the lowercased domain
+of a proven address: for a hosted domain with `hd` or a provider domain; for an
+issuing tenant only when `acct` is 0, `idp` is absent or equals `iss` and the
+domain is not a consumer domain, because `xms_edov` is also true for guest and
+consumer accounts.
+
+Token errors `invalid_grant` and listed grant errors refuse; everything else,
+including a rejected client secret, is an infrastructure failure. No error text
+holds a body, code or token. An error of a store or a resolver that carries a
+sentinel of any package is kept as text only, so an outage never reads as an
+answer. A provider at an address `httpx` refuses keeps `httpx.ErrBlockedAddress`,
+which serves logs and the choice whether to retry.
+
+#### Discovery, keys, return paths
+
+- The package fetches discovery itself (`go-oidc` refuses a templated issuer).
+  The document's `issuer` equals the configured one byte for byte, compared on
+  every use because providers share cached documents (one trailing slash is
+  trimmed only to derive the URL). All endpoints are https. An object of more than
+  1024 members or a list of more than 1024 entries (128 keys), in any answer of a
+  provider, is refused without reading the rest.
+- Documents and keys are cached per URL for `MetadataTTL` (the longest a
+  withdrawn key stays trusted), at most 1024 URLs, failures not cached. An
+  unfitting key set is refetched at most once a minute per provider and URL, so
+  one connection cannot spend another's refetch. `go-oidc`'s remote key set,
+  which never ages a key, is not used.
+- All fetches go through `Config.HTTP` (no redirects, capped bodies). A private
+  identity provider gets its own client with a pinned `httpx`, which must never
+  serve a `RequestChosen` provider.
+- `SafeReturnPath` accepts a same-origin absolute path of at most 2048 bytes and
+  refuses `//`, `\`, control bytes, a scheme or host, and dot segments, plain or
+  encoded: browsers rewrite each into another origin. The path as `net/url` writes
+  it back is judged by the same two rules.
+- `LogoutURL` answers `ErrNoEndSession` without an end-session endpoint.
+
+#### Persisted formats
+
+`oidcrp.flow.v1` (lives `FlowTTL`): JSON of provider, provider digest, purpose,
+subject, session, return path, app data, verifier, nonce and begin time.
+Verifier and nonce are in clear; the flow store is trusted like the credential
+store, and app data is no place for a credential. `oidcrp.handoff.v1` (lives
+`HandoffTTL`): `nonce || ciphertext || tag`, AES-256-GCM under HKDF-SHA-256 of the
+code's random part, the record id as associated data. No ring key, so no key
+id. A changed layout takes a new kind; flows in flight then fail once.
+
+#### Rules the application keeps
+
+1. A `SameOriginPost` begin sits behind the origin guard. `ExternalEntry` is an
+   accepted exposure: a victim can be signed in to an attacker's account.
+2. `Link` follows a step-up made with the application's own factors (`challenge`, order 7); how recent a
+   sign-in is proves nothing. An account that signs in only through a provider and holds no user-verifying
+   passkey first sets a password through a mailed link. The callback fills subject and session from a
+   verified session, whose cookie must reach it.
+3. One redirect URI per provider. `SharedRedirect` only for connections already
+   on one URI. `SharedRedirectWithoutIssuer` is set by the operator, one
+   connection at a time, never at that connection administrator's request, and
+   cleared when its issuer changes.
+4. Identity is (provider id, issuer, subject), never an address. A collision with
+   a verified account is refused, not linked. A tenant connection's `Email` acts
+   only inside domains the tenant has proven.
+5. An outcome that travels to another request goes through `Handoff`; `Redeem`
+   sits behind the origin guard.
+6. A federated sign-in passes admission and the factor floor, then `session.Mint`.
+7. `Begin` is rate limited: it writes a flow and may fetch discovery.
+
+#### Audit, dependencies
+
+`federation_started`, `federation_verified`, `federation_refused` (provider id,
+purpose or reason). Written with `audit.Record`: an unrecorded `Begin` or
+`Complete` hands out nothing; a refusal keeps its sentinel and also matches
+`audit.ErrNotRecorded`; a taken flow stays spent. Dependencies: `go-oidc/v3`
+(pinned), `go-jose/v4`, `x/oauth2` only through `go-oidc` (this package never calls
+it), standard crypto, and `keyring`, `audit`, `store`, `httpx`.
+
+#### Out, and residuals
+
+Out: other presets (Apple needs `form_post`, a `SameSite=None` cookie and a signed
+client secret); `private_key_jwt`, client-secret JWT, mTLS, PAR, DPoP,
+back-channel logout, dynamic registration; `prompt` and `max_age` (providers
+cannot be relied on to honour them, so no step-up depends on a provider; adding
+them later breaks nothing); arbitrary outbound parameters and per-request scopes
+or redirect URIs; UserInfo.
+
+Residuals:
+
+- A connection marked `SharedRedirectWithoutIssuer` can mix itself up with another
+  provider on that URI that sends no `iss`, and its administrator then signs in as
+  the victim there; PKCE and the client secret do not help, because he authors the
+  authorization request. Per-connection URIs close it.
+- A federated sign-in shows a provider session, not a new proof by the person, so it proves no step-up.
+- A tenant provider asserts what it likes about its own users.
+- The consumer-domain list is incomplete.
+- Someone who saw a `state` can spend the flow through the victim's browser with
+  an error redirect.
+- `ExternalEntry` relies on the provider not being signed in from another site,
+  and a repeated entry link replaces the flow in flight.
+- A proven address was verified once; a domain may since have changed hands.
+- The OAuth 2.0 profile has no signed statement or nonce.
+- A flow taken and then failed by infrastructure is spent.
+
+#### How it is proven
+
+Every check has a test that fails without it, most of them attacks played by
+`oidcrptest`: login CSRF, mix-up (per-connection and shared redirect URIs, with
+and without `iss`, the residual recorded as succeeding), code injection, replay
+under forced interleavings, every token claim and discovery attack, the authority
+and address cases, and the audit-failure cases. Fuzz targets cover the callback
+query, `SafeReturnPath`, discovery, key set, claims, user and email bodies, the
+hand-off code and payload decoders. The `store.FlowStore` suite and its mutant
+stores apply. A real Ory Hydra checks interoperability in CI.
+
+Built today: everything but the `GitHub()` preset.
 
 ### 6.13 `challenge`: the second step and step-up
 
@@ -5060,8 +5453,55 @@ example in CI, because only a browser shows that what `toJSON()` sends is what
 the library accepts, and the suites run against `sqlstore` on SQLite and PostgreSQL
 (`internal/sqltest`).
 
-Built today: `flowtest`, `webauthntest`, `tokentest`, `sessiontest`, `attempttest`, `hashtest`,
-`totptest`, `recoverytest` and `challengetest`; every other suite arrives with its package.
+Built today: `flowtest`, `webauthntest`, `oidcrptest`, `tokentest`, `sessiontest`, `attempttest`,
+`hashtest`, `totptest`, `recoverytest` and `challengetest`; every other suite arrives with its package.
+
+#### `oidcrptest`: a mock identity provider
+
+A provider on loopback TLS that speaks the four profiles and forges the known
+attacks, so that every `oidcrp` check, and an application's own callback, can be
+tested against the attack itself. It is never an identity provider for anything
+but tests, persists nothing and emits no event.
+
+##### Shape
+
+```go
+func NewIdP(t *testing.T, p Profile) *IdP // GenericOIDC, GoogleProfile, MicrosoftProfile, GitHubProfile; zero fails
+func (i *IdP) Peer(path string, p Profile) *IdP // another issuer, same listener, own keys and state
+func (i *IdP) Provider(id, redirectURI string) oidcrp.Provider
+func (i *IdP) Client() *httpx.Client
+func (i *IdP) SignIn(id Identity) // tri-state claims, membership, tenant, names, amr, raw extras
+func (i *IdP) Arm(a Attack)       // NoAttack is the honest provider
+func (i *IdP) ArmAt(f Fetch, a Attack)
+func (i *IdP) Authorize(redirectURL string, cookies ...*http.Cookie) (*http.Request, error)
+func (i *IdP) Requests() []Request
+// Switches: omit response iss, end-session or key id; override a discovery member;
+// set token auth methods; set the mock's clock.
+```
+
+`Attack` covers signature (none, HMAC with the public key, wrong or swapped key
+id, several signatures, foreign key issuer, encryption key, 128 published keys that
+share the id of the token or, with the key ids omitted, have none), every ID token
+claim check, the authorization response, discovery, transport and key rotation, and
+the token and user endpoints.
+
+##### Invariants
+
+1. The honest mock enforces the protocol, so dropping a defence fails without any
+   attack: it requires code flow, its client id, the registered redirect URI, an
+   S256 challenge and a nonce; refuses a used, unknown or foreign code, a wrong
+   redirect URI, verifier, secret or unlisted auth method; and requires the access
+   token and email scope for user data.
+2. Attacks on discovery or keys are armed before a client first fetches them, and
+   the test asserts the fetch, or a cache would hide the attack.
+3. ID tokens carry `iat` from the mock's clock and expire five minutes later;
+   the generic and Google profiles send and advertise `iss`, the GitHub profile
+   sends it and has no document to advertise it in; a numeric GitHub id is sent
+   verbatim.
+4. With `NoAttack` every profile completes.
+
+Out: refresh, revocation, UserInfo, consent screens. Residual: a mock proves the
+checks against what is modelled, not against a live provider.
 
 ### 6.22 Examples
 
@@ -5261,7 +5701,8 @@ without its development `replace`. Container images are pinned by digest.
 **Releases.** release-please releases two packages: the library, and `redisstore` starting at `0.1.0` with
 the tag form `redisstore/v...`, because without an initial version its first release would be `1.0.0`,
 which the module proxy never forgets. `redisstore/go.mod` requires a released library version and carries a
-`replace` for development. Before the first beta, by hand: a release-please dry run.
+`replace` for development. Before the first beta, by hand: a release-please dry run, and one observed GitHub
+callback with `iss` from each app type, on success and on denial (§6.12).
 
 **Attackers, not mocks.** `authtest/webauthntest` has a virtual authenticator that forges a wrong origin,
 RP ID hash, challenge or type and sets any flag or counter. `authtest/oidcrptest` is a mock identity
@@ -5402,7 +5843,8 @@ Numbers are never reused.
     `__Host-` cookie, so a callback from any other browser is refused before the store is touched; a
     hand-off code redeems only in that browser. There is no opt-out: v1 offered the binding opt-in and left
     its unbound entry points exposed (F-16). A sign-in that starts from a cross-site GET is a per-provider
-    opt-in, never for linking.
+    opt-in, never for linking. A redirect URI shared between connections demands the response `iss`
+    (RFC 9207) unless a connection is marked, by name, to go without it.
 16. **A resource server and an admin client, not an authorization server.** `oauthrs` verifies tokens an
     external server issued, and `hydra` carries the application's sign-in and consent decisions to that
     server. Neither creates identity, and decision 12 stands. A token is bound to the resource by a
