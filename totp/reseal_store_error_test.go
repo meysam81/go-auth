@@ -99,3 +99,31 @@ func TestReseal_AChangedSecretLeavesTheOtherDone(t *testing.T) {
 		t.Errorf("the current secret is sealed under %s, want k2", id)
 	}
 }
+
+// When the pending secret was left for a reason that does not stop Reseal, and the store
+// then fails on the current one, the error names both. Whoever read that no pending secret
+// needs an older key could take that key out of the ring.
+func TestReseal_AStoreErrorKeepsTheReasonThePendingSecretIsLeft(t *testing.T) {
+	t.Parallel()
+	r := newRotation(t)
+	r.enrolled(t, subject, now)
+	r.enroll(t, subject, now)
+	r.forget()
+	r.st.accept = func(string, bool) bool { return false } // the pending secret changed meanwhile
+	r.st.fails = func(_ int, method string) error {
+		if method == "Current" {
+			return errStore
+		}
+		return nil
+	}
+	err := r.phase2.Reseal(t.Context(), r.st, subject, now)
+	wantPlain(t, "a changed pending secret and a store that then fails", err)
+	for _, want := range []string{"the pending secret", "run Reseal again", "the current secret"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not say %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "no pending secret needs an older key") {
+		t.Errorf("error %q says that no pending secret needs an older key, and one does", err)
+	}
+}
