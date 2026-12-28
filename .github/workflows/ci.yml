@@ -564,6 +564,7 @@ jobs:
   # driven over HTTP, each test failing when its step is removed. A module of its own,
   # so its driver never enters the library's dependency graph.
   example:
+    if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
     permissions:
       contents: read
     runs-on: ubuntu-latest
