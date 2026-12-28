@@ -92,7 +92,9 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   `.github/mutation-floor.sh check webauthn`. The mutants run with `-short`,
   which leaves out the tests that compare durations: they take minutes, and what
   else runs decides them when several mutants run at once. The floor shows that a
-  check is tested, not that it is the right check.
+  check is tested, not that it is the right check. A job has 20 minutes, and that of
+  `oidcrp`, the slowest package, has 35: 1.6 times the longest of its runs on a busy
+  machine, to be set again from the first runs on GitHub.
 - **The mutants of `sqlstore`.** Its own tests have no database, so `mutation`
   reaches none of the mutants of what a statement answers. `sql-mutation` runs one
   job for each package of `sqlstore` with the tests of `internal/sqltest` added, on
@@ -114,18 +116,22 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   `.github/coverage-floor-test.sh`, `.github/floor-changes-test.sh`,
   `.github/dependency-footprint-test.sh` and `.github/scheduled-report-test.sh`.
 - **The real server.** `hydra-interop` runs `internal/interop`, the tests of
-  `hydra` and `oauthrs` against a real Ory Hydra, pinned by digest: the bodies
-  and statuses the packages compare, whole authorization-code flows, and lists
-  with records too large for a page, for which the server runs with dynamic
+  `hydra`, `oauthrs` and `oidcrp` against a real Ory Hydra, pinned by digest: the
+  bodies and statuses the packages compare, whole authorization-code flows, and
+  lists with records too large for a page, for which the server runs with dynamic
   client registration on. A login or consent challenge of that server outlives
   the job, so that no result depends on how fast the runner is; the tests of
   expiry have a second server, where one lasts 15 seconds, and start a flow again
-  that expired before they could begin. To run them locally, start the image twice
-  with the two environments the job names, set the four variables of its last step
-  (`GOAUTH_TEST_HYDRA_ADMIN_URL`, `GOAUTH_TEST_HYDRA_PUBLIC_URL`,
-  `GOAUTH_TEST_HYDRA_EXPIRING_ADMIN_URL`, `GOAUTH_TEST_HYDRA_EXPIRING_PUBLIC_URL`)
-  and run `go test -tags interop ./internal/interop`; without a server they fail,
-  never skip.
+  that expired before they could begin. The issuer of a third is an https address
+  that the tests of `oidcrp` listen at with a certificate of their own, and forward
+  from, because that package speaks to nothing but https. To run them locally,
+  start the image three times with the environments the job names, set the
+  variables of its last step (`GOAUTH_TEST_HYDRA_ADMIN_URL`,
+  `GOAUTH_TEST_HYDRA_PUBLIC_URL`, `GOAUTH_TEST_HYDRA_EXPIRING_ADMIN_URL`,
+  `GOAUTH_TEST_HYDRA_EXPIRING_PUBLIC_URL`, `GOAUTH_TEST_HYDRA_OIDC_ISSUER`,
+  `GOAUTH_TEST_HYDRA_OIDC_ADMIN_URL`, `GOAUTH_TEST_HYDRA_OIDC_PUBLIC_URL`) and run
+  `go test -tags interop ./internal/interop`; without a server they fail, never
+  skip.
 - **Equal time.** A step of `test` runs the two tests of `hash` that compare how
   long a password check takes for every kind of account,
   `TestAccountKindIsNotVisibleInTime` and `TestEqualiseTakesTheTimeOfACompare`,
