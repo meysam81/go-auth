@@ -4,6 +4,26 @@
 // attempt.Counter with Peek. It is a module of its own, so the library stays free of
 // a Redis client.
 //
+// # The deadline of a call
+//
+// Make the client with ContextTimeoutEnabled. By default go-redis does not end a call at
+// the deadline of its context, so while the server hangs, a Mint, Refresh, Reauthenticate
+// or Restamp lasts as long as the timeouts of the client let it, whatever Config.Deadline
+// of session says. Measured with go-redis 9.24.1 on a server that stopped answering, for
+// a Deadline of 200 ms: 5 seconds with the default options, 0.2 seconds with the option.
+//
+// The option is not enough beside a ReadTimeout or WriteTimeout of -2, which tells go-redis
+// to put no deadline on the socket: with a ReadTimeout of -2 a call to that server had not
+// returned after 30 seconds. -1, no timeout of the client's own, keeps the deadline of the
+// context.
+//
+// Each constructor reads the options of a client, a cluster client and a ring once, also
+// when another type embeds one, and refuses it without the option or with a -2. It refuses
+// a type that embeds a nil client, and an AutoPipeliner, which waits for its batch whatever
+// the context says. The rest it cannot see: give every database of a MultiDBClient the
+// option, keep it in a NewClient function of your own in the options of a cluster client or
+// a ring, and let a client type of your own end a call when its context ends.
+//
 // # What a failover loses
 //
 // This store is not a durable record of revocation. Redis answers before a replica
@@ -102,14 +122,18 @@
 //     [CheckServer] at start.
 //   - Sessions on a server of their own, apart from flows and counts, which anyone
 //     who is not signed in can create. A full server refuses sign-ins, refreshes that
-//     finish, step-ups and counts; it still revokes, purges and takes flows.
+//     finish, step-ups and counts; it still revokes, purges and takes flows. A step-up
+//     that it refuses signs the person out: the re-key fails, session cannot know that
+//     nothing was written and ends the session, and the server takes no new sign-in
+//     before it has room again.
 //   - A revocation that a change of credentials requires is recorded as owed in the
 //     commit that makes the change, retried until RevokeSubject succeeds, and run
 //     before any further change: the credentials are in another system.
 //   - A prefix for each application, none of which begins with another.
-//   - The client, with its TLS, credentials and timeouts. After an error the effect of
-//     a call is unknown and the request has failed. A connection that was dead when it
-//     left the pool costs one failed call: see "What is sent again".
+//   - The client, with its TLS, credentials and timeouts, none of them -2, and with
+//     ContextTimeoutEnabled: see "The deadline of a call". After an error the effect of a
+//     call is unknown and the request has failed. A connection that was dead when it left
+//     the pool costs one failed call: see "What is sent again".
 //   - A limit on how often one subject can sign in: see "The sessions of a subject".
 //
 // Reads go to the server that holds the key, also over a cluster client that is told

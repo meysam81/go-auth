@@ -35,16 +35,26 @@
 //
 // SQLite has one writer at a time. The calls of a pool with one connection
 // (SetMaxOpenConns(1)) wait for it in the pool, and only the deadline of a context ends
-// a wait. With more connections they wait in SQLite until the busy timeout ends, and it
-// does not serve them in turn: under FULL each writer waits for the disk, and one of 32
-// that wrote at the same moment on a loaded disk waited out the 60 seconds. Such a call
-// answers an error, has written nothing and can be made again (measured on SQLite
-// 3.54.1). A request to [session.Manager.Reauthenticate] or [session.Manager.Restamp]
+// a wait. With a second connection, of the pool or of another process on the file, they
+// wait in SQLite until the busy timeout ends, and it does not serve them in turn. One
+// second writer is enough. A revoke waits for the write lock like any write, and the busy
+// timeout is the one bound of its wait: not every driver ends it at the deadline of the
+// context. Beside one holder who refreshed a session without a pause on a connection of
+// his own, 17 of 116 calls of [SessionStore.Revoke] did not get through in 5 seconds, and
+// without a deadline the longest took 21. With one connection for both, the longest took
+// 0.03 seconds. One of 32 that wrote at the same moment on a loaded disk waited out the
+// whole 60 seconds (measured on SQLite 3.54.1, under FULL).
+//
+// A call that waited in vain answers an error, has written nothing and can be made again.
+// A request to [session.Manager.Reauthenticate] or [session.Manager.Restamp]
 // whose Rekey failed so cannot: the manager does not know that nothing was written, and
-// ends the session. So give a SQLite database one connection, and a busy timeout for the
-// other processes on the file. With one connection, a request that holds a transaction
-// open makes no other call on the pool, a read included, until it has ended it: the call
-// would wait for the connection the transaction holds.
+// ends the session.
+//
+// So give the handle that writes to a SQLite database one connection, and a busy timeout
+// for the other processes on the file. Where several instances write, use PostgreSQL: a
+// revoke must not wait for the luck of the lock. With one connection, a request that holds
+// a transaction open makes no other call on the pool, a read included, until it has ended
+// it: the call would wait for the connection the transaction holds.
 //
 // The timeout does not cover the locks of the WAL index, for which SQLite waits ten
 // seconds of its own and then answers "locking protocol": a process that stopped with
@@ -187,10 +197,13 @@
 //  4. The application deletes its own rows.
 //
 // Steps 2 to 4 may share one transaction. Without one keep the order: a call that fails in
-// between then leaves an account without sessions, and the whole can be repeated. A flow
-// names no subject, so one that has begun stays until it expires. The keys of [Counter]
-// name none either: their windows close and are swept, and a mark stays until
-// [Counter.Unmark].
+// between then leaves an account without sessions, and the whole can be repeated. No
+// column of a flow names a subject, so no deletion finds one: a flow that has begun stays
+// until a [Sweep] after it has expired. Its payload can hold the subject's id for that
+// long, used or not: that of a registration or a second factor of package webauthn does,
+// which expires after webauthn.Config.Timeout, 5 minutes by default and 15 at most. The
+// keys of [Counter] name no subject either: their windows close and are swept, and a mark
+// stays until [Counter.Unmark].
 //
 // # What the application keeps
 //

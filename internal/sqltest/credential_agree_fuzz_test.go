@@ -32,7 +32,7 @@ func FuzzCredentialStoresAgree(f *testing.F) {
 			f.Add(text[0], text[1], text[2], text[3], []byte{1}, []byte{2}, uint64(5), uint16(3), micro, micro+1)
 		}
 	}
-	pools := []*pool{onSQLite.migrated(f, options{}), onPostgres.migrated(f, options{})}
+	pools := agreeing(f)
 	all := make([]stores, 0, len(pools))
 	for _, p := range pools {
 		all = append(all, newStores(f, p.handle(f)))

@@ -163,6 +163,15 @@ func (s *brokenStore) Replace(ctx context.Context, sheet recovery.Sheet, now tim
 			return errTwice
 		}
 	}
+	if slices.ContainsFunc(sheet.Digests, empty) {
+		switch s.fault {
+		case "ReplaceTakesAnEmptyDigest":
+		case "ReplaceLeavesOutAnEmptyDigest":
+			sheet.Digests = slices.DeleteFunc(slices.Clone(sheet.Digests), empty)
+		default:
+			return errEmpty
+		}
+	}
 	row, codes := s.stored(sheet, now)
 	held := false
 	upsert := func() {
@@ -541,6 +550,8 @@ var singleCallFaults = []caught{
 	{"ReplaceADigestTwiceIsDuplicate", "ReplaceRefusesADigestTwice"},
 	{"RefusedReplaceDropsTheOldSheet", "ReplaceRefusesADigestTwice"},
 	{"RefusedFirstSheetIsStored", "ReplaceRefusesADigestTwice"},
+	{"ReplaceTakesAnEmptyDigest", "ReplaceRefusesAnEmptyDigest"},
+	{"ReplaceLeavesOutAnEmptyDigest", "ReplaceRefusesAnEmptyDigest"},
 	{"FindIgnoresSubject", "OtherSubjectUntouched"},
 	{"SpendIgnoresSubject", "OtherSubjectUntouched"},
 	{"StatusIgnoresSubject", "OtherSubjectUntouched"},

@@ -7,10 +7,13 @@ on:
     branches:
       - main
       - v2
-    # `edited` re-runs the checks when the title changes: the title is what
-    # pr-title and api-diff read. It also fires on body edits, which costs a
-    # full run each time; skipping the other jobs on `edited` would let a run
-    # that tested nothing replace the last real result of ci-gate.
+    # `edited` re-runs the checks when the title or the base changes: the title is
+    # what pr-title and api-diff read. It also fires when the description changes,
+    # which no job reads, and release-please writes that a second after each push.
+    # Such a run starts no job but the last one, under another name, so that it
+    # neither cancels the complete run nor replaces the result of ci-gate: see
+    # `concurrency` and the `if` of each job, which are one condition.
+    # .github/ci-runs-test.sh holds them to it.
     types:
       - opened
       - synchronize
@@ -40,9 +43,10 @@ env:
 # request's superseded run is cancelled, since only its latest commit can merge;
 # push runs are never cancelled, because that can abort a release-please run
 # mid-flight, and neither are merge-group runs, should a queue ever exist,
-# because a cancelled one reports a failed check back to the queue.
+# because a cancelled one reports a failed check back to the queue. A run for a new
+# description has a group of its own.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ github.event.action == 'edited' && github.event.changes.body && !github.event.changes.title && !github.event.changes.base && '-description' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -52,6 +56,7 @@ jobs:
   # toolchain change fails the second. -shuffle=on randomises test order, so a
   # test that only passes after another one has run is caught here.
   test:
+    if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -121,6 +126,7 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
 
   checks:
+    if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
     permissions:
       contents: read
       pull-requests: read
@@ -183,6 +189,7 @@ jobs:
           .github/boundaries-test.sh
 
   build:
+    if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -220,6 +227,7 @@ jobs:
   # F-23: govulncheck was absent from CI, so a known-vulnerable transitive
   # dependency could ship in a release of a security library.
   govulncheck:
+    if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -256,6 +264,7 @@ jobs:
   # leave a matrix nothing to run, so it fails here, where the reason is easy to
   # read.
   packages:
+    if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -307,6 +316,8 @@ jobs:
         run: .github/dependency-footprint-test.sh
       - name: Test which issue a failed scheduled run reports to
         run: .github/scheduled-report-test.sh
+      - name: Test what each event of a pull request starts
+        run: .github/ci-runs-test.sh
       # Also fails when a package has no line in .mutation-floor.
       - name: List the packages with a mutation floor
         id: mutation
@@ -492,6 +503,7 @@ jobs:
   # F-23: the runnable examples are `main` packages with no tests, so the root
   # build covers them only if they live in this module.
   build-examples:
+    if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -517,6 +529,7 @@ jobs:
   # sends is what the library accepts. The driver (chromedp) lives in the
   # test's own module and never enters the library's dependency graph.
   browser:
+    if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -553,6 +566,7 @@ jobs:
   # driven over HTTP, each test failing when its step is removed. A module of its own,
   # so its driver never enters the library's dependency graph.
   example:
+    if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -609,6 +623,7 @@ jobs:
   # bumps the image. The browser of the tests never follows the login and
   # consent addresses. scheduled.yml repeats the job every night.
   hydra-interop:
+    if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -688,6 +703,7 @@ jobs:
   # address the tests fail here and do not skip. They are a module of their own
   # (internal/sqltest), so no driver enters the library's dependency graph.
   sql-store:
+    if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -794,6 +810,7 @@ jobs:
   # several slots and a cluster refuses it, so both run. It is a module of its own, so
   # the client never enters the library's dependency graph.
   redis-store:
+    if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -895,6 +912,7 @@ jobs:
   # check runs when a pull request changes that version or prepares a release, and
   # passes without running otherwise: a skipped job would fail ci-gate.
   redis-release:
+    if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -949,6 +967,7 @@ jobs:
   # release silently leaves out. The step runs only on pull requests; on a push
   # or a merge group there is no title, and the job passes so ci-gate can.
   pr-title:
+    if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
     permissions: {}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -982,6 +1001,7 @@ jobs:
   # the newest release, which can load both; the head's go.mod version cannot
   # load a base that declares a newer one. The `test` job holds the floor.
   api-diff:
+    if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -1098,6 +1118,7 @@ jobs:
   # network failure or an upstream tag move; scheduled.yml runs the online
   # audits nightly.
   workflows:
+    if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -1167,7 +1188,11 @@ jobs:
   # passes only when every job it needs succeeded -- a skipped or cancelled job
   # is a failure here, not a pass -- and it refuses to pass when a job in this
   # file is missing from `needs`, so a new job cannot ship ungated.
+  #
+  # A run for a new description alone tested nothing and says so by its name. It is not
+  # skipped: GitHub counts a skipped job as a success, and this one is required.
   ci-gate:
+    name: ${{ (github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base) && 'ci-gate' || 'description only, nothing to test' }}
     if: always()
     needs:
       - test
@@ -1195,10 +1220,12 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout code
+        if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Every job in this workflow is gated
+        if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
@@ -1219,6 +1246,7 @@ jobs:
             exit 1
           fi
       - name: Every needed job succeeded
+        if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |

@@ -569,6 +569,7 @@ linters:
             - $test
             - "!${base-path}/internal/sqltest/*.go"
             - "!${base-path}/redisstore/*.go"
+            - "!${base-path}/examples/passkeys/e2e/*.go"
           list-mode: strict
           allow:
             - $gostd
@@ -578,6 +579,17 @@ linters:
             # implementation that reads the tokens of jwtx.
             - github.com/coreos/go-oidc/v3/oidc$
             - github.com/go-jose/go-jose/v4$
+
+        # The browser's driver belongs to the tests that drive the examples, and to
+        # nothing else: not even to the other files beside them.
+        examples/passkeys/e2e:
+          files:
+            - "${base-path}/examples/passkeys/e2e/*_test.go"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/chromedp/chromedp$
+            - github.com/chromedp/cdproto/
 
         # A package without a rule above may import nothing but the standard
         # library, so forgetting to add one fails instead of lifting the limit.

@@ -130,3 +130,57 @@ func TestNewSeam_Durations(t *testing.T) {
 		t.Fatalf("window %v and grace %v, want 2s and 30s", s.window, s.grace)
 	}
 }
+
+// A machine under load is no lock: the competitor of a store that takes none is only
+// slow, and a store whose two accesses then saw the same data would pass for a sound one.
+func TestSeam_PatienceWaitsForASlowCompetitor(t *testing.T) { //nolint:paralleltest // it changes every seam of the process
+	t.Cleanup(func() { patient.Store(nil) })
+	for name, waits := range map[string]bool{"told that nothing blocks": true, "told nothing": false} {
+		patient.Store(nil)
+		if waits {
+			Patience(time.Minute, func() { t.Error("the competitor came back, and the seam expired") })
+		}
+		s, e := NewSeam(), &events{}
+		s.window = time.Millisecond
+		slow := make(chan struct{})
+		race(t, s, true, func() {
+			if !waits {
+				defer close(slow) // it is done only once the first call has gone on
+			}
+			s.Between()
+			e.add("write")
+		}, func() {
+			if waits {
+				time.Sleep(20 * s.window)
+			} else {
+				<-slow
+			}
+			e.add("second")
+		})
+		t.Log(name)
+		if waits {
+			e.require(t, "second", "write")
+		} else {
+			e.require(t, "write", "second")
+		}
+	}
+}
+
+func TestSeam_PatienceThatExpiresIsLoud(t *testing.T) { //nolint:paralleltest // see above
+	t.Cleanup(func() { patient.Store(nil) })
+	expired := 0
+	Patience(10*time.Millisecond, func() { expired++ })
+	var row sync.Mutex
+	s := NewSeam()
+	race(t, s, true, func() {
+		row.Lock()
+		defer row.Unlock()
+		s.Between()
+	}, func() {
+		row.Lock()
+		defer row.Unlock()
+	})
+	if expired != 1 {
+		t.Errorf("a competitor that waits for the first call ended the process %d times, want once", expired)
+	}
+}

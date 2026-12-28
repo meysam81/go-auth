@@ -1841,7 +1841,7 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) // reads the body
 func PublicAddr(a netip.Addr) bool
 // DialControl is a net.Dialer Control hook for an application with its own transport.
 func DialControl(network, address string, c syscall.RawConn) error
-// ParseHTTPSURL accepts an absolute https URL with a host, no user info, no fragment.
+// ParseHTTPSURL accepts an absolute https URL with a host, no user info, no empty query, no fragment.
 func ParseHTTPSURL(raw string) (*url.URL, error)
 
 var ErrBlockedAddress = errors.New("httpx: blocked address")
@@ -2719,7 +2719,8 @@ A store without transactions does each method as one atomic script under the sam
 may take two, when no session of the subject is usable after the first and a repeat completes it.
 
 The Redis layout is `redisstore`'s. Whatever the layout, what a revoke must
-write does not grow with rotations, so a rotating holder cannot starve it.
+write does not grow with rotations, so a rotating holder cannot starve it. How long it waits for its turn is
+up to the database: on SQLite one holder on a second connection can keep it waiting for seconds (§6.19).
 
 #### Persisted formats
 
@@ -3958,7 +3959,8 @@ are accepted. `LastStep` is Unix seconds divided by 30. The URI is
 `otpauth://totp/{issuer}:{account}?secret=...&issuer={issuer}&algorithm=SHA1&digits=6&period=30`,
 percent-encoded. A secret copied to another subject or record does
 not open. Dropping a ring key loses the enrolments under it, so `Reseal` first; a new key reaches every
-instance before it becomes active.
+instance before it becomes active. `Reseal` does the pending secret and then the current one, and stops at
+the first store call that fails, because on a store bound to a transaction a later write could outlive it.
 
 #### Order of operations
 
@@ -4081,13 +4083,13 @@ is to go on. An empty sheet id leaves the kind unanswered.
 
 #### Atomic store methods
 
-| Method    | Guarantee                                                                                               |
-| --------- | ------------------------------------------------------------------------------------------------------- |
-| `Replace` | the subject ends with exactly the given sheet, however many callers race (subject lock, then sheet row) |
-| `Find`    | status if an unused code of the current sheet matches; writes nothing                                   |
-| `Spend`   | marks one matching unused code; one winner per code (subject lock, then sheet row)                      |
-| `Status`  | the sheet, else not-found                                                                               |
-| `Delete`  | removes sheet and codes                                                                                 |
+| Method    | Guarantee                                                                                                                                                       |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Replace` | the subject ends with exactly the given sheet, however many callers race (subject lock, then sheet row); a sheet with an empty digest, or one twice, is refused |
+| `Find`    | status if an unused code of the current sheet matches; writes nothing                                                                                           |
+| `Spend`   | marks one matching unused code; one winner per code (subject lock, then sheet row)                                                                              |
+| `Status`  | the sheet, else not-found                                                                                                                                       |
+| `Delete`  | removes sheet and codes                                                                                                                                         |
 
 Without the subject's lock, two overlapping `Replace` transactions leave both sheets valid only when the
 codes are deleted before the sheet row is written. Writing the row first does not replace the lock: a
@@ -4643,7 +4645,7 @@ so the application logs.
 
 #### Dependencies
 
-The standard library and `internal/outbound`.
+The standard library, `internal/outbound` and `internal/verdicts`.
 
 #### Out, and residuals
 
@@ -4732,7 +4734,7 @@ None.
 
 #### Dependencies
 
-The standard library and `internal/outbound`.
+The standard library, `internal/outbound` and `internal/verdicts`.
 
 #### Out, and residuals
 
@@ -5112,7 +5114,10 @@ tables stand, owns the upgrade and rollback rule, and tests its copy against `Sc
    that waits for it. Every store call has a deadline.
 6. On SQLite: a file, one connection, a busy timeout for the other processes on the file, immediate locks
    for its own write transactions and `synchronous=FULL`, or a power cut undoes a revocation. SQLite does not
-   serve waiting connections in turn, so with many of them one can wait out any timeout (measured on 3.54.1).
+   serve waiting connections in turn. One second writer, another process included, can keep any call waiting
+   for many seconds, a revoke too (up to 21 beside one holder who refreshed without a pause), and nothing but
+   the busy timeout bounds it. With many of them one can wait out any timeout (measured on 3.54.1). So the
+   handle that writes has one connection, and several instances that write use PostgreSQL.
 7. A bound handle serves one goroutine at a time. After an error of a store that is neither a duplicate nor a
    not-found, no further call is made on it and the transaction is ended.
 
@@ -5163,7 +5168,7 @@ library.
 package redisstore
 
 type Config struct {
-	Client redis.UniversalClient // required
+	Client redis.UniversalClient // required, with ContextTimeoutEnabled and no timeout of -2
 	Prefix string                // required: 1 to 64 of letters, digits, '.', '_', '-', ':'
 }
 
@@ -5223,6 +5228,9 @@ and every shard of a ring.
 7. Instants stay exact integers: Lua's text conversion loses microseconds, so a script never stringifies
    a computed instant with it.
 8. A script error or timeout is an infrastructure failure; after a timeout the request counts as failed.
+   A constructor refuses a client that ignores the deadline of a context where its options show it:
+   without `ContextTimeoutEnabled`, go-redis's default, or with a read or write timeout of -2, which
+   puts no deadline on the socket. `session.Config.Deadline` would not bound a call to a server that hangs.
 
 #### Atomic store methods
 

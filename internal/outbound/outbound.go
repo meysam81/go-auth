@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode"
 )
 
 // Client returns a copy of c that answers a redirect as itself, so a token or
@@ -27,16 +28,23 @@ func Client(c *http.Client) (*http.Client, error) {
 	return &cp, nil
 }
 
+// namesAHost reports whether host has a letter, a digit or the colon of an IPv6
+// address. A name lookup drops some characters, a soft hyphen or a zero width space
+// among them, and a dial of the empty name that is left reaches this machine.
+func namesAHost(host string) bool {
+	return strings.ContainsFunc(host, func(r rune) bool { return r == ':' || unicode.IsLetter(r) || unicode.IsDigit(r) })
+}
+
 // ParseURL parses raw as an absolute http or https URL with a host and no
-// user info, query or fragment. An empty query or fragment is one too: net/url
-// keeps the first in ForceQuery and drops the second, so both are looked for in
-// raw.
+// user info, query or fragment. A port alone is no host: a dial of it reaches
+// this machine. An empty query or fragment is one too: net/url keeps the first in
+// ForceQuery and drops the second, so both are looked for in raw.
 func ParseURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return nil, fmt.Errorf("URL %q: %w", raw, err)
 	}
-	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
+	if (u.Scheme != "http" && u.Scheme != "https") || !namesAHost(u.Hostname()) || u.User != nil ||
 		strings.ContainsAny(raw, "?#") || u.Opaque != "" {
 		return nil, fmt.Errorf("URL %q must be absolute http(s) with a host and no user info, query or fragment", raw)
 	}

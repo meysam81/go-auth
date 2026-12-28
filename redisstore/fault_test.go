@@ -213,7 +213,7 @@ func (r refusing) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 // overOneNode is a cluster client that takes the node at addr for the whole cluster.
 func overOneNode(t testing.TB, addr string, edit func(*redis.Client)) *redis.ClusterClient {
 	t.Helper()
-	c := redis.NewClusterClient(&redis.ClusterOptions{MaxRetries: 5, ClusterSlots: func(context.Context) ([]redis.ClusterSlot, error) {
+	c := redis.NewClusterClient(&redis.ClusterOptions{MaxRetries: 5, ContextTimeoutEnabled: true, ClusterSlots: func(context.Context) ([]redis.ClusterSlot, error) {
 		return []redis.ClusterSlot{{Start: 0, End: 16383, Nodes: []redis.ClusterNode{{Addr: addr}}}}, nil
 	}})
 	c.OnNewNode(func(n *redis.Client) {

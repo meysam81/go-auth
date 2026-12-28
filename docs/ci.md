@@ -10,6 +10,20 @@ job in `ci.yml` is missing from its `needs`, so adding a job means adding it
 there, and a job cannot land ungated. `release-please` runs only on a push to
 `main` or `v2` and releases from that branch.
 
+One change of a pull request makes one complete run. A push, a new title and a new
+base each start one, and it takes the place of the run before it. A new description
+starts a run too, because GitHub offers no filter for it, but no job reads the
+description: that run is in a concurrency group of its own and starts no job but the
+last one, under another name, `description only, nothing to test`, which the ruleset
+does not know. The other jobs show as skipped beside it. So it neither cancels the
+complete run nor stands in for its `ci-gate`.
+release-please needs this: it pushes the release branch and writes the description a
+second later, and the second run used to cancel the first, whose fuzz and mutation
+jobs then stayed on the pull request as cancelled. When it changes the title as well,
+which it does for a new version number, the second run is a complete one and still
+takes the place of the first. `.github/ci-runs-test.sh` evaluates the conditions of
+`ci.yml` for the payload of each event.
+
 ## What the gate guards beyond the tests
 
 - **The exported API.** `api-diff` writes the difference between the base and
@@ -38,7 +52,7 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   section 2). golangci-lint drops an issue where a `nolint` comment says so, so
   `checks` runs depguard once more with `.github/boundaries.sh`, on a copy of the
   tree in which no comment has that effect and with the root's configuration alone.
-  It does so in the library's module, in `internal/sqltest` and in `redisstore`, for
+  It does so in every module of the repository, those below `examples/` too, for
   the files compiled on linux, with cgo and without, on darwin and on windows; the
   lint run sees those of linux/amd64 alone. Not seen are files for another processor or system, for darwin or windows
   with cgo, or behind a build tag such as `interop`. `.github/boundaries-test.sh`
@@ -114,7 +128,8 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
 - **The gates.** `packages` first feeds the scripts behind the gates what they
   must refuse or report: `.github/mutation-floor-test.sh`,
   `.github/coverage-floor-test.sh`, `.github/floor-changes-test.sh`,
-  `.github/dependency-footprint-test.sh` and `.github/scheduled-report-test.sh`.
+  `.github/dependency-footprint-test.sh`, `.github/scheduled-report-test.sh` and
+  `.github/ci-runs-test.sh`.
 - **The real server.** `hydra-interop` runs `internal/interop`, the tests of
   `hydra`, `oauthrs` and `oidcrp` against a real Ory Hydra, pinned by digest: the
   bodies and statuses the packages compare, whole authorization-code flows, and

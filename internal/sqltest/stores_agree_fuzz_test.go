@@ -12,6 +12,25 @@ import (
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
 
+// agreeing opens the two databases that the fuzz targets compare, neither of which waits
+// for the disk. Go ends a fuzz worker whose input takes more than ten seconds and reports
+// it as one that hung, and an input here is about 30 commits. While other writers kept
+// the disk busy, inputs on PostgreSQL 17.12 waited up to 13 seconds: for the sync of a
+// commit, for a page of the log that another connection was writing, or for a table that
+// an autovacuum held while it waited for the log. Nothing here asks what a crash leaves,
+// so the tables write no log, no commit waits, and no vacuum comes. For SQLite see
+// sqlitePragmas.
+func agreeing(tb testing.TB) []*pool {
+	tb.Helper()
+	p := onPostgres.migrated(tb, options{params: map[string]string{"synchronous_commit": "off"}})
+	mustExec(tb, p, `DO $$ DECLARE t text; BEGIN
+FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = current_schema() LOOP
+  EXECUTE format('ALTER TABLE %I SET UNLOGGED', t);
+  EXECUTE format('ALTER TABLE %I SET (autovacuum_enabled = false)', t);
+END LOOP; END $$`)
+	return []*pool{onSQLite.migrated(tb, options{}), p}
+}
+
 // One rule for both databases keeps a database movable: whatever one stores, the
 // other stores too, and both give it back as it was given.
 func FuzzStoresAgree(f *testing.F) {
@@ -27,7 +46,7 @@ func FuzzStoresAgree(f *testing.F) {
 			f.Add(text[0], text[1], []byte{1}, text[2], text[3], text[4], []byte{2}, uint16(1), uint32(0), int64(-7), int64(1_700_000_000_000_000))
 		}
 	}
-	pools := []*pool{onSQLite.migrated(f, options{}), onPostgres.migrated(f, options{})}
+	pools := agreeing(f)
 	all := make([]stores, 0, len(pools))
 	for _, p := range pools {
 		all = append(all, newStores(f, p.handle(f)))

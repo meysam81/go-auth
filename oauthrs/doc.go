@@ -80,8 +80,10 @@
 // An error that matches nothing is an infrastructure failure: the endpoint was
 // unreachable or slow, answered a status other than 200 or something
 // unreadable, the HTTP client panicked, every slot was in use, or Now returned
-// the zero time. It is never cached. An error's text is for logs only and never carries the token or the
-// credential.
+// the zero time. It is never cached. An error of the HTTP client, or the cause of
+// the caller's context, that carries a sentinel of any package of this module but
+// store.ErrNotFound is kept as text only, so it does not read as a refusal. An
+// error's text is for logs only and never carries the token or the credential.
 //
 // A nil or zero [Introspector] or [Resource] returns a plain error and writes
 // nothing.

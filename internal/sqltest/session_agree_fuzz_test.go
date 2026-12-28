@@ -273,7 +273,7 @@ type stage struct {
 
 func newStage(tb testing.TB) *stage {
 	tb.Helper()
-	g := &stage{pools: []*pool{onSQLite.migrated(tb, options{}), onPostgres.migrated(tb, options{})}}
+	g := &stage{pools: agreeing(tb)}
 	for _, p := range g.pools {
 		g.stores = append(g.stores, newStores(tb, p.handle(tb)))
 	}

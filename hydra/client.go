@@ -45,6 +45,13 @@ func (e *statusError) Error() string {
 	return fmt.Sprintf("hydra: %s %s: status %d", e.method, e.path, e.status)
 }
 
+// statusOf returns err as the answer of the request itself. One inside another error is
+// what a request of the application's HTTP client was answered, and no answer here.
+func statusOf(err error) (*statusError, bool) {
+	se, ok := err.(*statusError) //nolint:errorlint // see above
+	return se, ok
+}
+
 // Config configures the admin client.
 type Config struct {
 	AdminURL   string       // the admin API's base URL, such as http://hydra-admin:4445; no query, not even an empty one
@@ -109,7 +116,7 @@ func (c *Client) send(ctx context.Context, method, path string, query url.Values
 	}
 	resp, err := outbound.Do(c.client, req, limit)
 	if err != nil {
-		return resp, fmt.Errorf("hydra: %w", err)
+		return resp, fmt.Errorf("hydra: %w", verdicts.Outage(err))
 	}
 	if resp.Status < 200 || resp.Status > 299 {
 		return outbound.Response{}, &statusError{method: method, path: path, status: resp.Status, body: resp.Body}
@@ -157,8 +164,7 @@ func (c *Client) onChallenge(ctx context.Context, method, path, param, challenge
 		return &failure{reason: "empty " + param}
 	}
 	err := c.do(ctx, method, path, url.Values{param: {challenge}}, in, out)
-	var se *statusError
-	if errors.As(err, &se) && (se.unknownChallenge() || se.expiredChallenge() ||
+	if se, ok := statusOf(err); ok && (se.unknownChallenge() || se.expiredChallenge() ||
 		se.status == http.StatusConflict || se.status == http.StatusGone) {
 		return &failure{reason: se.Error()}
 	}

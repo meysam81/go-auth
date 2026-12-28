@@ -6,6 +6,25 @@ What an application that uses this library changes when it moves to a newer vers
 
 Newest first.
 
+### A Redis client that keeps deadlines, and stores that fail half-way
+
+No signature changes.
+
+- `redisstore`: make the client with `ContextTimeoutEnabled: true`, or the constructors refuse it. By default
+  go-redis ignores the deadline of a context, so `session.Config.Deadline` bounded nothing while the server hung. A
+  `ReadTimeout` or `WriteTimeout` of `-2` is refused for the same reason, whatever that option says: `-1` leaves the
+  bound to the context. An `AutoPipeliner` is refused too: pass the client it was made from.
+- `totp.Manager.Reseal` stops at the first store call that fails, where it used to go on to the current secret after
+  the pending one had failed. The error says which secret is left. Run it again for that subject, in a new
+  transaction if the store is bound to one.
+- `oauthrs` and `hydra`: an error of your HTTP client that carries a sentinel of this module, `store.ErrNotFound`
+  aside, is kept as text, so it no longer matches `ErrInvalidToken`, `ErrInvalidChallenge` or any other, that of `httpx`
+  included. An error that carries none stays reachable.
+- `oauthrs` and `hydra` refuse an `Endpoint` or `AdminURL` that has a port and no host, such as `http://:4445`, or a
+  host without a letter or a digit. A request to it could go to the machine itself: write `localhost`.
+- A `recovery.Store` of your own refuses a sheet that holds an empty digest, or `recoverytest` fails it.
+  `recovery.Manager` makes no such sheet.
+
 ### Foreign advances, lost re-keys, and sentinels inside store errors
 
 No signature changes.

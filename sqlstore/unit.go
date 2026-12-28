@@ -88,7 +88,12 @@ func (h Handle) unit(ctx context.Context, fn func(ctx context.Context, q DBTX) e
 
 // discard closes conn in place of returning it to the pool, where the next caller
 // would find itself inside a transaction it did not begin.
+//
+// The end of a context closes the connection of a postgresTx too, on another goroutine.
+// At that very moment Raw finds no connection and panics (Go 1.26.12), and what discard
+// is for is done.
 func discard(conn *sql.Conn) {
+	defer func() { _ = recover() }() //nolint:errcheck // see above; the panic of a unit is not caught here
 	//nolint:errcheck // it answers the error it is given, or that the connection is closed already
 	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 }

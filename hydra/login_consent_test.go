@@ -296,6 +296,7 @@ func TestNew_Refuses(t *testing.T) {
 		"no client":     {AdminURL: "http://hydra-admin:4445"},
 		"no timeout":    {AdminURL: "http://hydra-admin:4445", HTTPClient: &http.Client{}},
 		"no URL":        {HTTPClient: &http.Client{Timeout: time.Second}},
+		"URL of a port": {AdminURL: "http://:4445", HTTPClient: &http.Client{Timeout: time.Second}},
 		"URL has query": {AdminURL: "http://hydra-admin:4445?x=1", HTTPClient: &http.Client{Timeout: time.Second}},
 	} {
 		if _, err := hydra.New(cfg); err == nil {

@@ -11,7 +11,8 @@
 # the comment would. The configuration is always that of the root: golangci-lint would
 # otherwise take one beside the module it runs in.
 #
-# Without a pattern it checks every module but those below examples/. A run of
+# Without a pattern it checks every module, those of the examples too: a new one is
+# checked without an edit here. A run of
 # golangci-lint sees only the files that are compiled on its GOOS and GOARCH, so there
 # is one for each system in .dependency-footprint, and for linux one more without cgo.
 # What no run sees is a file for another processor than this machine's, for another
@@ -46,7 +47,7 @@ lint() {
 if [ "$#" -gt 0 ]; then
   lint "$@"
 else
-  modules=$(find . -name go.mod -not -path './examples/*' -printf '%h\n' | LC_ALL=C sort)
+  modules=$(find . -name go.mod -printf '%h\n' | LC_ALL=C sort)
   for module in $modules; do
     cd "$tmp/$module"
     lint ./...

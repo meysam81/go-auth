@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 )
 
 type key = [32]byte // sha256 of a token; the token itself is never kept
@@ -107,7 +109,7 @@ func (f *flight) do(ctx context.Context, k key, fn func(context.Context) verdict
 	case <-c.done:
 		return c.v.tok.clone(), c.v.err
 	case <-ctx.Done():
-		return Token{}, fmt.Errorf("oauthrs: introspection: %w", context.Cause(ctx))
+		return Token{}, fmt.Errorf("oauthrs: introspection: %w", verdicts.Outage(context.Cause(ctx)))
 	}
 }
 

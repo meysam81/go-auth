@@ -296,11 +296,24 @@ func (f *sessionFault) broken(t *testing.T, d db) []*rule {
 	return f.rules(t, d)
 }
 
+// conns is how many connections a subtest gets. In one of them a holder writes without a
+// pause until a revoke is through. Between two connections SQLite decides by luck who
+// writes next, so there the shipped store gets the one connection that its package comment
+// asks for: the pool hands it to the call that waits. A broken store keeps its pool: its
+// wrong revoke waits for the holder in the middle of its unit.
+func (f *sessionFault) conns(t *testing.T, d db) int {
+	t.Helper()
+	if d.dialect == sqlstore.SQLite && f.rules == nil && strings.HasSuffix(t.Name(), "/RevokeWinsAgainstARotationLoop") {
+		return 1
+	}
+	return suitePool
+}
+
 // open makes a pool for one subtest of a suite, whose 32 callers find their connections
 // open.
 func (f *sessionFault) open(t *testing.T, d db, rules []*rule, between func()) *pool {
 	t.Helper()
-	p := d.migrated(t, options{conns: suitePool, rules: rules})
+	p := d.migrated(t, options{conns: f.conns(t, d), rules: rules})
 	if f.opened != nil {
 		f.opened(p)
 	}
@@ -434,10 +447,16 @@ func sessionRing(t *testing.T) *keyring.Ring {
 	return r
 }
 
+// sessionManager has the longest deadline there is: most tests make each call once.
 func sessionManager(t *testing.T) *session.Manager {
 	t.Helper()
+	return sessionManagerWithin(t, 30*time.Second)
+}
+
+func sessionManagerWithin(t *testing.T, deadline time.Duration) *session.Manager {
+	t.Helper()
 	m, err := session.New(session.Config{
-		Ring: sessionRing(t), Audit: audit.Discard(), Policy: amr.Standard(), Lifetime: 24 * time.Hour, Idle: 12 * time.Hour, Deadline: 5 * time.Second,
+		Ring: sessionRing(t), Audit: audit.Discard(), Policy: amr.Standard(), Lifetime: 24 * time.Hour, Idle: 12 * time.Hour, Deadline: deadline,
 		TouchEvery: time.Minute, Revocation: session.LiveSessions(0), Rotation: session.Rotating(10*time.Second, 2*time.Second, 1_000_000), Reads: session.ReadYourWrites,
 	})
 	if err != nil {
@@ -446,8 +465,26 @@ func sessionManager(t *testing.T) *session.Manager {
 	return m
 }
 
-// signIn mints a session after a password and a code.
+// signIn mints a session after a password and a code. A disk that stands still for longer
+// than the deadline of the manager says nothing about the store, so the sign-in is made
+// again, as a person would. The one that was cut short can leave a session of its own.
+// One that is cut short for as long as overlapLimit fails.
 func signIn(ctx context.Context, m *session.Manager, s session.Store, a *sessionAccount, subject string, at time.Time) (session.Issued, error) {
+	for began := time.Now(); ; {
+		issued, err := signInOnce(ctx, m, s, a, subject, at)
+		if !cutShort(err) || ctx.Err() != nil || time.Since(began) > overlapLimit {
+			return issued, err
+		}
+	}
+}
+
+// cutShort reports whether err is that of a call which the deadline of the manager ended.
+// database/sql closes the connection then, and what comes to it next finds it bad.
+func cutShort(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, driver.ErrBadConn)
+}
+
+func signInOnce(ctx context.Context, m *session.Manager, s session.Store, a *sessionAccount, subject string, at time.Time) (session.Issued, error) {
 	since, err := m.Fingerprint(ctx, a, subject)
 	if err != nil {
 		return session.Issued{}, err
@@ -530,7 +567,8 @@ func TestSessions_OnRealDatabases(t *testing.T) {
 
 // The attack: whoever holds a token rotates it without pause, so that no revoke finds the
 // session at rest (CWE-613). Each way to end it is taken while a rotation is under way,
-// and wins at its first call.
+// and wins at its first call, which has no deadline: however long the disk stands still,
+// the test waits.
 func TestRevoke_WinsAgainstARotationLoop(t *testing.T) {
 	t.Parallel()
 	each(t, func(t *testing.T, d db) {
@@ -543,7 +581,7 @@ func TestRevoke_WinsAgainstARotationLoop(t *testing.T) {
 			},
 			"RevokeSubject": func(ctx context.Context, m *session.Manager, s *sqlstore.SessionStore, _ session.Issued) error {
 				n, err := m.RevokeSubject(ctx, s, "s", "", t0)
-				return applied(n == 1, err)
+				return applied(n > 0, err) // more than one after a sign-in that was made again
 			},
 			"Purge": func(ctx context.Context, m *session.Manager, s *sqlstore.SessionStore, _ session.Issued) error {
 				return m.Purge(ctx, s, "s", t0)
@@ -551,9 +589,16 @@ func TestRevoke_WinsAgainstARotationLoop(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				pools := d.migratedAll(t, options{conns: 2}, options{conns: 2})
+				var pools []*pool
+				if d.dialect == sqlstore.SQLite { // on one connection, for the reason that conns gives
+					p := d.migrated(t, options{conns: 1})
+					pools = []*pool{p, p}
+				} else {
+					pools = d.migratedAll(t, options{conns: 2}, options{conns: 2})
+				}
 				holder, owner := newStores(t, pools[0].handle(t)).sessions, newStores(t, pools[1].handle(t)).sessions
-				m, a, ctx := sessionManager(t), newSessionAccount(), t.Context()
+				// Shorter than the grace window, so that a rotation can be made again inside it.
+				m, a, ctx := sessionManagerWithin(t, 5*time.Second), newSessionAccount(), t.Context()
 				first, err := signIn(ctx, m, owner, a, "s", t0)
 				if err != nil {
 					t.Fatal(err)
@@ -569,24 +614,37 @@ func TestRevoke_WinsAgainstARotationLoop(t *testing.T) {
 					return nil
 				})
 				loop := started(func() error {
-					for token := first.Token; ; rotations.Add(1) {
+					token, at := first.Token, t0
+					for {
 						late := over.Load()
-						next, loopErr := m.Refresh(ctx, holder, a, session.AdmitAll(), token, t0)
+						next, loopErr := m.Refresh(ctx, holder, a, session.AdmitAll(), token, at)
 						switch {
 						case errors.Is(loopErr, session.ErrInvalidSession):
 							return nil
+						case cutShort(loopErr):
+							// The disk stood still for longer than the deadline of the manager. The
+							// holder has its token still and tries again at the same moment: a
+							// rotation that was written after all is then inside its grace window.
+							continue
+						case errors.Is(loopErr, session.ErrRetry):
+							// That left a rotation half-way, which is given up after a deadline.
+							at = at.Add(5 * time.Second)
+							continue
 						case loopErr != nil:
 							return loopErr
 						case late:
 							return errors.New("a rotation that began after the end had returned succeeded")
 						}
 						token = next.Token
+						rotations.Add(1)
 					}
 				})
 				select {
 				case <-begun:
 				case loopErr := <-loop.done:
 					t.Fatalf("the holder stopped by itself: %v", loopErr)
+				case <-time.After(2 * overlapLimit):
+					t.Fatal("the holder never rotated")
 				}
 				if err = end(ctx, m, owner, first); err != nil {
 					t.Errorf("the call that ends the session: %v", err)

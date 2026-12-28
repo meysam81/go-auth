@@ -4,10 +4,14 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/meysam81/go-auth/v2/internal/mutant"
 )
 
 const (
@@ -23,6 +27,24 @@ const (
 
 // isChild reports whether mutant.Run started this process.
 var isChild = func() bool { _, child := os.LookupEnv("GOAUTH_MUTANT"); return child }()
+
+// waitForALock are the broken stores in which the call that a seam runs waits for a lock of
+// the one it interrupts, which goes on when that call has had time to come to it.
+var waitForALock = []string{"PurgeDeletesTokensFirst", "CreateWithoutTheLock", "ImportLooksAtItsOwnDigestOnly"}
+
+// In every other one that call never waits. So when it is not back it is slow, and the
+// broken call must not go on before it: both of its halves would see the same rows, and
+// the suite would find nothing.
+func init() {
+	name := os.Getenv("GOAUTH_MUTANT")
+	switch {
+	case !isChild:
+	case slices.Contains(waitForALock, name):
+		mutant.Patience(10*time.Second, func() {})
+	default:
+		mutant.Patience(overlapLimit, func() { die(noOverlap) })
+	}
+}
 
 var (
 	connections = newBudget(map[bool]int{false: processBudget, true: childBudget}[isChild])
