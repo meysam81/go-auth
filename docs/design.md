@@ -1840,7 +1840,7 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) // reads the body
 func PublicAddr(a netip.Addr) bool
 // DialControl is a net.Dialer Control hook for an application with its own transport.
 func DialControl(network, address string, c syscall.RawConn) error
-// ParseHTTPSURL accepts an absolute https URL with a host, no user info, no fragment.
+// ParseHTTPSURL accepts an absolute https URL with a host, no user info, no empty query, no fragment.
 func ParseHTTPSURL(raw string) (*url.URL, error)
 
 var ErrBlockedAddress = errors.New("httpx: blocked address")
@@ -4252,7 +4252,7 @@ so the application logs.
 
 #### Dependencies
 
-The standard library and `internal/outbound`.
+The standard library, `internal/outbound` and `internal/verdicts`.
 
 #### Out, and residuals
 
@@ -4341,7 +4341,7 @@ None.
 
 #### Dependencies
 
-The standard library and `internal/outbound`.
+The standard library, `internal/outbound` and `internal/verdicts`.
 
 #### Out, and residuals
 

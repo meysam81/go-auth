@@ -1,11 +1,14 @@
 package httpx_test
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -247,13 +250,14 @@ func TestHTTP_AgreesWithOutbound(t *testing.T) {
 	}
 }
 
-// Both parsers of a configured URL refuse the same forms, but for the two that
-// ParseHTTPSURL says it is stricter or looser in: only https and a plain host, and a query.
+// Both parsers of a configured URL refuse the same forms, but for three: ParseHTTPSURL
+// takes only https and a plain host, takes no port that is empty or not from 1 to 65535,
+// and takes a query.
 func TestParseHTTPSURL_AgreesWithOutbound(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{
 		"", "/path", "h", "https:h", "https://", "https:///p", "https://u@h/", "https://@h/", "https://h/#", "https://h/#f", "https://h/?",
-		"https://h?", "https://h/%zz", "https://h/\n",
+		"https://h?", "https://h/%zz", "https://h/\n", "https://:443/", "https://:/",
 	} {
 		_, ours := httpx.ParseHTTPSURL(raw)
 		_, theirs := outbound.ParseURL(raw)
@@ -268,8 +272,65 @@ func TestParseHTTPSURL_AgreesWithOutbound(t *testing.T) {
 			t.Errorf("%q: ParseHTTPSURL %v, %v; outbound %v, %v", raw, ours, err, theirs, otherErr)
 		}
 	}
-	if _, err := httpx.ParseHTTPSURL("https://h/?a=b"); err != nil {
-		t.Errorf("a query is refused: %v", err)
+	for _, raw := range []string{"https://h:/", "https://h:0/", "https://h:65536/", "http://h/", "https://h_/"} {
+		_, ours := httpx.ParseHTTPSURL(raw)
+		if _, theirs := outbound.ParseURL(raw); ours == nil || theirs != nil {
+			t.Errorf("%q: ParseHTTPSURL %v, outbound %v; want only the first to refuse it", raw, ours, theirs)
+		}
+	}
+	const query = "https://h/?a=b"
+	_, ours := httpx.ParseHTTPSURL(query)
+	if _, theirs := outbound.ParseURL(query); ours != nil || theirs == nil {
+		t.Errorf("%q: ParseHTTPSURL %v, outbound %v; want only the second to refuse it", query, ours, theirs)
+	}
+}
+
+// The body of a request goes to net/http behind a type of this package, which net/http
+// does not know as a body in memory. The server reads the same bytes all the same.
+func TestHTTP_SendsTheBytesThatNetHTTPSends(t *testing.T) {
+	t.Parallel()
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close() //nolint:errcheck // nothing depends on it
+	sent := make(chan string, 1)
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			var wire bytes.Buffer
+			if req, err := http.ReadRequest(bufio.NewReader(io.TeeReader(conn, &wire))); err == nil {
+				io.Copy(io.Discard, req.Body)                                                             //nolint:errcheck,gosec // what arrived is compared
+				io.WriteString(conn, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n") //nolint:errcheck,gosec // the client reports it
+			}
+			sent <- wire.String()
+			conn.Close() //nolint:errcheck,gosec // nothing depends on it
+		}
+	}()
+	plain := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	for name, body := range map[string]func() io.Reader{
+		"no body":                  func() io.Reader { return http.NoBody },
+		"a body in memory":         func() io.Reader { return strings.NewReader("a=b") },
+		"a body of unknown length": func() io.Reader { return io.LimitReader(strings.NewReader("a=b"), 3) },
+	} {
+		wires := make([]string, 0, 2)
+		for _, do := range []send{plain.Do, pinnedTo(t, config(), l.Addr().String()).HTTP().Do} {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+l.Addr().String()+"/", body())
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Close = true
+			if err := exchange(do, req, nothing); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			wires = append(wires, <-sent)
+		}
+		if wires[0] != wires[1] || !strings.HasPrefix(wires[0], "POST / HTTP/1.1\r\n") {
+			t.Errorf("%s: net/http sends %q, this package %q", name, wires[0], wires[1])
+		}
 	}
 }
 

@@ -231,6 +231,11 @@ func (b requestBody) Close() error { return verdicts.Outage(b.body.Close()) }
 // withOwnBody puts the body of out, and each copy the transport asks for when it
 // sends the request again, behind requestBody. net/http knows http.NoBody by its
 // identity.
+//
+// net/http also knows a body in memory by its type, and writes its headers together
+// with it. Behind requestBody it does not, so the headers of an HTTP/1.1 request leave
+// first and the body follows, usually in a packet of its own (measured with Go 1.26.12 and
+// 1.27.4). The bytes, the framing and the answer are the same.
 func withOwnBody(out *http.Request) {
 	if out.Body == nil || out.Body == http.NoBody {
 		return
