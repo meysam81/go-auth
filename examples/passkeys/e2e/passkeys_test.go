@@ -1,6 +1,6 @@
-// Package e2e drives examples/passkeys in a real Chrome with a virtual
-// authenticator: the page's JavaScript, the browser's WebAuthn implementation
-// and the webauthn package meet exactly as they do for a visitor.
+// Package e2e drives examples/passkeys and examples/complete in a real Chrome with
+// a virtual authenticator: the page's JavaScript, the browser's WebAuthn
+// implementation and the webauthn package meet exactly as they do for a visitor.
 //
 // The library's own tests build ceremonies from the webauthntest virtual
 // authenticator, which encodes responses the way this module expects them.
@@ -140,12 +140,18 @@ func chromePath(t *testing.T) string {
 // buildExample compiles examples/passkeys from the tree this module sits in.
 func buildExample(t *testing.T) string {
 	t.Helper()
-	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	return build(t, filepath.Join("..", "..", ".."), "./examples/passkeys")
+}
+
+// build compiles a package of the module in dir.
+func build(t *testing.T, dir, pkg string) string {
+	t.Helper()
+	root, err := filepath.Abs(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(t.TempDir(), "passkeys")
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "./examples/passkeys")
+	bin := filepath.Join(t.TempDir(), "example")
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, pkg)
 	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build the example: %v\n%s", err, out)
@@ -156,8 +162,8 @@ func buildExample(t *testing.T) string {
 // startExample runs the example until the test ends and waits for it to serve.
 // It refuses to start when the address is taken: the test would otherwise
 // drive whatever already listens there, not the tree under test. It returns what
-// the example writes.
-func startExample(t *testing.T, bin string) *lockedBuffer {
+// the example writes. env is added to the environment of the test.
+func startExample(t *testing.T, bin string, env ...string) *lockedBuffer {
 	t.Helper()
 	ln, err := net.Listen("tcp", exampleAddr)
 	if err != nil {
@@ -169,6 +175,7 @@ func startExample(t *testing.T, bin string) *lockedBuffer {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, bin)
+	cmd.Env = append(os.Environ(), env...)
 	dieWithParent(cmd)
 	logs := &lockedBuffer{}
 	cmd.Stdout, cmd.Stderr = logs, logs
