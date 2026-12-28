@@ -4,18 +4,16 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/meysam81/go-auth/v2/audit"
-	"github.com/meysam81/go-auth/v2/keyring"
-	"github.com/meysam81/go-auth/v2/store"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 )
 
 var (
 	// ErrInvalidCode answers a wrong, replayed, malformed or unenrolled code
 	// alike.
-	ErrInvalidCode = errors.New("totp: invalid code")
+	ErrInvalidCode = verdicts.Register(errors.New("totp: invalid code"))
 	// ErrLocked answers a secret with no attempt left. A caller reaches it only
 	// after a first factor.
-	ErrLocked = errors.New("totp: locked")
+	ErrLocked = verdicts.Register(errors.New("totp: locked"))
 )
 
 // failure matches exactly one sentinel of this package and, when its event
@@ -38,15 +36,10 @@ func (f *failure) Unwrap() error { return f.unrecorded }
 
 // broken reports a dependency that failed inside op. It is no answer about a
 // code, and what it was asked to do may not have happened, so an error that
-// carries a sentinel a caller acts on is kept as text only: a removal that
+// carries a sentinel of any package is kept as text only: a removal that
 // failed must not read as one that stands.
 func broken(op, what string, err error) error {
-	for _, sentinel := range []error{ErrInvalidCode, ErrLocked, audit.ErrNotRecorded, store.ErrDuplicate, keyring.ErrOpen} {
-		if errors.Is(err, sentinel) {
-			return fmt.Errorf("totp: %s: %s: %s", op, what, fmt.Sprint(err))
-		}
-	}
-	return fmt.Errorf("totp: %s: %s: %w", op, what, err)
+	return fmt.Errorf("totp: %s: %s: %w", op, what, verdicts.Outage(err))
 }
 
 // unlogged reports that op did its work and its event was lost. It matches

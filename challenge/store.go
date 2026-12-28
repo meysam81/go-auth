@@ -152,19 +152,23 @@ type Store interface {
 
 	// Advance rewrites the record, keeps its CreatedAt and HardExpiresAt, and
 	// returns the receipts, as one unit. It applies only while a.Token is the
-	// current digest, the record is live and a.ExpiresAt does not pass
-	// HardExpiresAt; otherwise it changes nothing and answers false. It removes
-	// any other record of (subject, a.Class, session). An empty Stage, Methods,
-	// Proofs or Facts replaces the old value like any other. A receipt that no
-	// longer counts, see Refund, never refuses the step.
+	// current digest, the record is of a.Subject and a.Session and live, and
+	// a.ExpiresAt does not pass HardExpiresAt; otherwise it changes nothing and
+	// answers false. A record of another subject or session is so answered as one
+	// that is not there. It removes any other record of (subject, a.Class,
+	// session). An empty Stage, Methods, Proofs or Facts replaces the old value
+	// like any other. A receipt that no longer counts, see Refund, never refuses
+	// the step.
 	//
 	// In SQL, one unit: the subject's lock; DELETE ... WHERE subject = ? AND
 	// class = ? AND session = ? AND id <> ?; then UPDATE ... SET class = ?, ...
-	// WHERE id = ? AND token = ? AND expires_at > ? AND hard_expires_at >= ?,
-	// where no row rolls the unit back, the delete with it; then the refunds. On a
-	// store bound to a caller's transaction the unit is a savepoint, so a false
-	// answer leaves the caller's transaction as it was. Without transactions: one
-	// script that moves the record and its token index to the new key.
+	// WHERE id = ? AND token = ? AND expires_at > ? AND hard_expires_at >= ? AND
+	// subject = ? AND session = ?, where no row rolls the unit back, the delete
+	// with it: a wrong name has pointed that one at the slot of somebody else.
+	// Then the refunds. On a store bound to a caller's transaction the unit is a
+	// savepoint, so a false answer leaves the caller's transaction as it was.
+	// Without transactions: one script that moves the record and its token index to
+	// the new key.
 	Advance(ctx context.Context, a Advance, now time.Time) (bool, error)
 
 	// Consume removes the live challenge with this id and digest, returns the

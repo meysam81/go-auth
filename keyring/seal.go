@@ -6,6 +6,8 @@ import (
 	"io"
 
 	"golang.org/x/crypto/chacha20poly1305"
+
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 )
 
 const (
@@ -19,7 +21,7 @@ const (
 // owner or key, and a flipped bit alike. For a value the application read from
 // its own store it is a configuration or integrity fault, never a wrong
 // credential.
-var ErrOpen = errors.New("keyring: cannot open")
+var ErrOpen = verdicts.Register(errors.New("keyring: cannot open"))
 
 // Sealed is version, key id, nonce and XChaCha20-Poly1305 ciphertext in one value.
 type Sealed []byte

@@ -746,6 +746,11 @@ func advanceThen(more func(s *brokenStore, a *challenge.Advance, before *challen
 	}
 }
 
+// misnames reports whether a names another subject or session than r is of.
+func misnames(a *challenge.Advance, r *challenge.Record) bool {
+	return a.Subject != r.Subject || a.Session != r.Session
+}
+
 func advancePassesTheHardLimit(s *brokenStore, a challenge.Advance, now time.Time) (bool, error) {
 	want := a.ExpiresAt
 	s.mu.Lock()
@@ -779,7 +784,7 @@ func advanceInSteps(write func(s *brokenStore, a *challenge.Advance, read challe
 	return func(s *brokenStore, a challenge.Advance, now time.Time) (bool, error) {
 		s.mu.Lock()
 		read, live := s.live(a.ID, a.Token, now)
-		live = live && !a.ExpiresAt.After(read.HardExpiresAt)
+		live = live && !misnames(&a, &read) && !a.ExpiresAt.After(read.HardExpiresAt)
 		held := s.records[slot{a.Subject, a.Class, a.Session}]
 		free := held == nil || held.ID == a.ID // the slot it moves to
 		s.mu.Unlock()
@@ -1392,6 +1397,26 @@ func brokenStores() []broken {
 				s.giveBack(a.Refund)
 			}
 		})}},
+		{name: "AdvanceOfAnotherSubjectApplies", fails: "AdvanceOfAnotherSubjectRefused", faults: faults{advance: advanceEdited(func(s *brokenStore, a *challenge.Advance) {
+			if r := s.byID(a.ID); r != nil {
+				a.Subject = r.Subject
+			}
+		})}},
+		{name: "AdvanceOfAnotherSessionApplies", fails: "AdvanceOfAnotherSessionRefused", faults: faults{advance: advanceEdited(func(s *brokenStore, a *challenge.Advance) {
+			if r := s.byID(a.ID); r != nil {
+				a.Session = r.Session
+			}
+		})}},
+		{name: "AdvanceMismatchDeletesTheNamedSlot", fails: "AdvanceOfAnotherSubjectRefused", faults: faults{advance: advanceThen(func(s *brokenStore, a *challenge.Advance, before *challenge.Record, _ bool) {
+			if misnames(a, before) {
+				delete(s.records, slot{a.Subject, a.Class, a.Session})
+			}
+		})}},
+		{name: "AdvanceMismatchRefunds", fails: "AdvanceOfAnotherSessionRefused", faults: faults{advance: advanceThen(func(s *brokenStore, a *challenge.Advance, before *challenge.Record, _ bool) {
+			if misnames(a, before) {
+				s.giveBack(a.Refund)
+			}
+		})}},
 		{name: "AdvancePassesTheHardLimit", fails: "AdvanceHardLimitBoundary", faults: faults{advance: advancePassesTheHardLimit}},
 		{name: "AdvanceStopsBeforeTheHardLimit", fails: "AdvanceHardLimitBoundary", faults: faults{advance: advanceStopsBeforeTheHardLimit}},
 		{name: "AdvanceAlwaysResets", fails: "AdvanceKeepsOrResetsAttempts", faults: faults{advance: advanceEdited(func(_ *brokenStore, a *challenge.Advance) { a.ResetAttempts = true })}},
@@ -1502,7 +1527,7 @@ func advanceBesideAnotherAlways(s *brokenStore, a challenge.Advance, now time.Ti
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	from, ok := s.live(a.ID, a.Token, now)
-	if !ok || now.IsZero() || a.ExpiresAt.After(from.HardExpiresAt) {
+	if !ok || now.IsZero() || misnames(&a, &from) || a.ExpiresAt.After(from.HardExpiresAt) {
 		s.mu.Unlock()
 		defer s.mu.Lock()
 		return s.rightAdvance(a, now)

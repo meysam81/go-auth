@@ -41,7 +41,8 @@ const (
 		`AND window_ends > :now AND used >= :limit`
 	clearSlot stated = `DELETE FROM goauth_challenges WHERE subject = :subject AND class = :class AND session = :session AND id <> :id`
 	step      stated = `UPDATE goauth_challenges SET token = :next, class = :class, stage = :stage, methods = :methods, proofs = :proofs, facts = :facts, ` +
-		`expires_at = :expires_at, attempts = CASE WHEN :reset = 1 THEN 0 ELSE attempts END WHERE id = :id AND token = :token AND expires_at > :now AND hard_expires_at >= :limit`
+		`expires_at = :expires_at, attempts = CASE WHEN :reset = 1 THEN 0 ELSE attempts END WHERE id = :id AND token = :token AND expires_at > :now AND hard_expires_at >= :limit ` +
+		`AND subject = :subject AND session = :session`
 	giveOne stated = `UPDATE goauth_challenge_counters SET used = used - 1 WHERE subject = :subject AND class = :class AND session = :session ` +
 		`AND window_ends = :ends AND used > 0`
 	endChallenge stated = `DELETE FROM goauth_challenges WHERE id = :id AND token = :token AND expires_at > :now`
@@ -272,14 +273,26 @@ func falseAdvance(t *testing.T, d db, inTx, loose bool) {
 	s, ctx := newStores(t, p.handle(t)), t.Context()
 	moving, other, expired := slotted(challenge.SignIn, 1), slotted(challenge.Recovery, 2), slotted(challenge.FederatedSignIn, 3)
 	expired.ExpiresAt = t0
-	createAll(t, s, moving, other, expired)
+	victims, inSession := slotted(challenge.Recovery, 4), slotted(challenge.Recovery, 5)
+	victims.Subject, inSession.Session = "owner-2", "another session"
+	createAll(t, s, moving, other, expired, victims, inSession)
 	stale, late, past := movedTo(challenge.Recovery, &moving), movedTo(challenge.Recovery, &moving), movedTo(challenge.Recovery, &expired)
 	nobodys := keyring.Digest{0xff}
 	stale.Token = nobodys
 	late.ExpiresAt = moving.HardExpiresAt.Add(time.Microsecond)
 	past.ExpiresAt = expired.HardExpiresAt
+	// The slot these name is somebody else's, or nobody's (CWE-639).
+	named := func(subject, session string) *challenge.Advance {
+		a := movedTo(challenge.Recovery, &moving)
+		a.Subject, a.Session = subject, session
+		return &a
+	}
 	was := p.snapshot(t)
-	for name, a := range map[string]*challenge.Advance{"a stale digest": &stale, "an expired record": &past, "an expiry past the hard limit": &late} {
+	for name, a := range map[string]*challenge.Advance{
+		"a stale digest": &stale, "an expired record": &past, "an expiry past the hard limit": &late,
+		"another subject": named(victims.Subject, ""), "a subject nobody has seen": named("owner-3", ""),
+		"another session": named(moving.Subject, inSession.Session), "a session nobody has seen": named(moving.Subject, "a new one"),
+	} {
 		caller, end := s, func() error { return nil }
 		if inTx {
 			tx, h := newBound(t, p, ctx)
@@ -293,8 +306,15 @@ func falseAdvance(t *testing.T, d db, inTx, loose bool) {
 		}
 		p.requireUnchanged(t, name, was)
 	}
-	if !challenged(t, s, other.Token) {
-		t.Error("the challenge that was open in the slot is gone")
+	for i, handed := range []keyring.Digest{moving.Token, other.Token, victims.Token, inSession.Token} {
+		if !challenged(t, s, handed) {
+			t.Errorf("challenge %d is gone: the one to move, the one in its next slot, those of the subject and the session it named", i)
+		}
+	}
+	if !inTx && !loose {
+		if ok, err := s.challenges.Advance(ctx, *named(moving.Subject, moving.Session), t0); !ok || err != nil {
+			t.Errorf("the right subject and session: Advance = (%v, %v), want true", ok, err)
+		}
 	}
 }
 
@@ -319,18 +339,26 @@ func TestChallengeStore_FalseAdvanceLeavesTheUnitAsItWas(t *testing.T) {
 		mustExec(t, p, `CREATE TABLE notes (id INTEGER PRIMARY KEY)`)
 		s, ctx := newStores(t, p.handle(t)), t.Context()
 		moving, other := slotted(challenge.SignIn, 1), slotted(challenge.Recovery, 2)
-		createAll(t, s, moving, other)
+		victims, inSession := slotted(challenge.Recovery, 3), slotted(challenge.Recovery, 4)
+		victims.Subject, inSession.Session = "owner-2", "another session"
+		createAll(t, s, moving, other, victims, inSession)
 		tx, h := newBound(t, p, ctx)
 		mustExec(t, tx, `INSERT INTO notes (id) VALUES (1)`)
-		a := movedTo(challenge.Recovery, &moving)
-		nobodys := keyring.Digest{0xff}
-		a.Token = nobodys
 		bound := newStores(t, h)
-		if ok, err := bound.challenges.Advance(ctx, a, t0); ok || err != nil {
-			t.Fatalf("Advance = (%v, %v), want false", ok, err)
-		}
-		if !challenged(t, bound, other.Token) {
-			t.Error("inside the transaction the other challenge is gone")
+		nobodys := keyring.Digest{0xff}
+		for name, change := range map[string]func(a *challenge.Advance){
+			"a stale digest":  func(a *challenge.Advance) { a.Token = nobodys },
+			"another subject": func(a *challenge.Advance) { a.Subject = victims.Subject },
+			"another session": func(a *challenge.Advance) { a.Session = inSession.Session },
+		} {
+			a := movedTo(challenge.Recovery, &moving)
+			change(&a)
+			if ok, err := bound.challenges.Advance(ctx, a, t0); ok || err != nil {
+				t.Fatalf("%s: Advance = (%v, %v), want false", name, ok, err)
+			}
+			if !challenged(t, bound, other.Token) || !challenged(t, bound, victims.Token) || !challenged(t, bound, inSession.Token) {
+				t.Errorf("%s: inside the transaction another challenge is gone", name)
+			}
 		}
 		mustExec(t, tx, `INSERT INTO notes (id) VALUES (2)`)
 		if err := tx.Commit(); err != nil {
@@ -338,6 +366,9 @@ func TestChallengeStore_FalseAdvanceLeavesTheUnitAsItWas(t *testing.T) {
 		}
 		if n := p.count(t, "notes"); n != 2 || !challenged(t, s, other.Token) || !challenged(t, s, moving.Token) {
 			t.Errorf("%d of the caller's two rows are kept, and the two challenges are open: %v, %v", n, challenged(t, s, other.Token), challenged(t, s, moving.Token))
+		}
+		if !challenged(t, s, victims.Token) || !challenged(t, s, inSession.Token) {
+			t.Error("a challenge of the subject or the session that was named is gone")
 		}
 	})
 }

@@ -39,9 +39,11 @@
 // does not serve them in turn: under FULL each writer waits for the disk, and one of 32
 // that wrote at the same moment on a loaded disk waited out the 60 seconds. Such a call
 // answers an error, has written nothing and can be made again (measured on SQLite
-// 3.54.1). So give a SQLite database one connection, and a busy timeout for the other
-// processes on the file. With one connection, a request that holds a transaction open
-// makes no other call on the pool, a read included, until it has ended it: the call
+// 3.54.1). A request to [session.Manager.Reauthenticate] or [session.Manager.Restamp]
+// whose Rekey failed so cannot: the manager does not know that nothing was written, and
+// ends the session. So give a SQLite database one connection, and a busy timeout for the
+// other processes on the file. With one connection, a request that holds a transaction
+// open makes no other call on the pool, a read included, until it has ended it: the call
 // would wait for the connection the transaction holds.
 //
 // The timeout does not cover the locks of the WAL index, for which SQLite waits ten

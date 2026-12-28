@@ -2,12 +2,12 @@ package recovery
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/meysam81/go-auth/v2/amr"
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/store"
 )
@@ -69,7 +69,7 @@ func (m *Manager) ask(ctx context.Context, op string, find lookup, least int, su
 		return Status{}, broken(op, "digest the code", err)
 	}
 	s, err := find(ctx, subject, digests, now)
-	if errors.Is(err, store.ErrNotFound) {
+	if verdicts.Is(err, store.ErrNotFound) {
 		return Status{}, m.refuse(ctx, subject, audit.ReasonUnknown)
 	}
 	if err != nil {

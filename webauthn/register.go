@@ -12,6 +12,7 @@ import (
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -244,7 +245,7 @@ func (rp *RP) finishRegistration(ctx context.Context, flows store.FlowStore, cre
 		return Credential{}, err
 	}
 	if err = creds.Insert(ctx, c); err != nil {
-		if errors.Is(err, store.ErrDuplicate) {
+		if verdicts.Is(err, store.ErrDuplicate) {
 			return Credential{}, &duplicateError{store: err.Error()}
 		}
 		return Credential{}, infra("insert credential", err)

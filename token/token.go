@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/store"
 )
@@ -148,7 +149,7 @@ func (m *Manager) verify(ctx context.Context, op string, find lookup, t keyring.
 		return Grant{}, m.refuse(ctx, audit.ReasonMalformed)
 	}
 	r, err := find(ctx, m.purpose, digests, now)
-	if errors.Is(err, store.ErrNotFound) {
+	if verdicts.Is(err, store.ErrNotFound) {
 		return Grant{}, m.refuse(ctx, audit.ReasonUnknown)
 	}
 	if err != nil {

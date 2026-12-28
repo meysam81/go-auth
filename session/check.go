@@ -11,6 +11,7 @@ import (
 
 	"github.com/meysam81/go-auth/v2/amr"
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -187,7 +188,7 @@ func (m *Manager) lookup(ctx context.Context, st Store, token string) (Record, T
 		return Record{}, TokenRow{}, infra("digest the token", err)
 	}
 	r, t, err := st.Lookup(ctx, digests)
-	if errors.Is(err, store.ErrNotFound) {
+	if verdicts.Is(err, store.ErrNotFound) {
 		return Record{}, TokenRow{}, errNoMatch
 	}
 	if err != nil {
@@ -226,7 +227,7 @@ func (m *Manager) family(ctx context.Context, st Store, family, subject string) 
 		return Record{}, errNoMatch
 	}
 	r, err := st.Get(ctx, family)
-	if errors.Is(err, store.ErrNotFound) {
+	if verdicts.Is(err, store.ErrNotFound) {
 		return Record{}, errNoMatch
 	}
 	if err != nil {

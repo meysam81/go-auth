@@ -292,7 +292,7 @@ func TestChallengeStore_ArgumentsOfEachStatement(t *testing.T) {
 	}
 	clearSlot := ran{"DELETE FROM goauth_challenges WHERE subject = ", []driver.Value{"s", int64(4), "f", "c"}}
 	step := ran{"UPDATE goauth_challenges SET token", []driver.Value{
-		[]byte{7}, int64(4), "two", `["otp"]`, `[]`, []byte{6}, sessionNow + sessionHour, int64(1), "c", []byte{1, 2}, sessionNow, sessionNow + sessionHour,
+		[]byte{7}, int64(4), "two", `["otp"]`, `[]`, []byte{6}, sessionNow + sessionHour, int64(1), "c", []byte{1, 2}, sessionNow, sessionNow + sessionHour, "s", "f",
 	}}
 	end := ran{"DELETE FROM goauth_challenges WHERE id", []driver.Value{"c", []byte{1, 2}, sessionNow}}
 	ends := func(hours int64) reply { return row(sessionNow + hours*sessionHour) }
@@ -364,7 +364,7 @@ func TestChallengeStore_ArgumentsOfEachStatement(t *testing.T) {
 				return answers(ok), err
 			},
 			want: []ran{lock, clearSlot, {step.text, []driver.Value{
-				[]byte{}, int64(4), "", `[]`, `[]`, nil, sessionNow + sessionHour, int64(0), "c", []byte{1, 2}, sessionNow, sessionNow + sessionHour,
+				[]byte{}, int64(4), "", `[]`, `[]`, nil, sessionNow + sessionHour, int64(0), "c", []byte{1, 2}, sessionNow, sessionNow + sessionHour, "s", "f",
 			}}},
 		},
 		{name: "Advance of a stale digest", replies: []reply{locked, oneRow, nothing}, call: call("Advance"), want: []ran{lock, clearSlot, step}, units: "BEGIN ROLLBACK", answer: answers(false)},

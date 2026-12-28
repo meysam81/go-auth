@@ -2,7 +2,6 @@ package webauthn
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -11,6 +10,7 @@ import (
 
 	"github.com/meysam81/go-auth/v2/amr"
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 	"github.com/meysam81/go-auth/v2/store"
 )
 
@@ -75,7 +75,7 @@ func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credenti
 		markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markTimeout)
 		defer cancel()
 		switch err := creds.MarkCloneSuspected(markCtx, stored.Subject, stored.ID, now); {
-		case errors.Is(err, store.ErrNotFound):
+		case verdicts.Is(err, store.ErrNotFound):
 			return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonUnknown, "credential removed during the ceremony", nil)
 		case err != nil:
 			return Verified{}, false, infra("mark clone suspected", err)
@@ -109,7 +109,7 @@ func (rp *RP) settle(ctx context.Context, creds CredentialStore, stored Credenti
 	}
 	applied, err := creds.RecordAssertion(ctx, update)
 	switch {
-	case errors.Is(err, store.ErrNotFound):
+	case verdicts.Is(err, store.ErrNotFound):
 		return Verified{}, false, fail(ErrInvalidCredentials, audit.ReasonUnknown, "credential removed during the ceremony", nil)
 	case err != nil:
 		return Verified{}, false, infra("record assertion", err)
