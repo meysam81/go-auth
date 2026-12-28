@@ -44,6 +44,11 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
   with cgo, or behind a build tag such as `interop`. `.github/boundaries-test.sh`
   puts a forbidden import behind each such comment, in a file for each system, in
   each module and beside a configuration of the module's own, and expects a refusal.
+- **The orders of an application.** `example` runs `examples/complete`, which wires the
+  packages as their doc comments ask, and tests each order through its routes: what is
+  counted before it is compared, what a change locks and revokes, which proof a step
+  takes. A test there fails when its step is removed, so a change of a package that
+  makes a documented order wrong shows here.
 - **The Go floor.** `test` runs on the Go version go.mod declares as well as on
   the newest release, so code that needs a newer standard library fails before
   a consumer on the declared version finds out. For Go module updates, Renovate
@@ -142,24 +147,27 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
 
 ## The separate modules
 
-The Redis stores and two test suites live in Go modules of their own, so their
-drivers never enter the library's dependency graph, its `go.sum`, or
-`.dependency-footprint`. All test the code of this tree: `internal/sqltest` and
-`redisstore` replace `github.com/meysam81/go-auth/v2` with it, and the browser test
-builds `examples/passkeys` from it. The root `go test ./...` does not reach them;
-their jobs run `go vet`, `go mod tidy -diff` and the tests. `internal/sqltest` and
-`redisstore` are linted with the root's configuration, named in the step, so that one
-beside the module does not replace it. A change to the root
-`go.mod` can change `internal/sqltest/go.mod` and `redisstore/go.mod` too: run
-`go mod tidy` there (Renovate does it with `gomodTidyAll`).
+The Redis stores, the complete example and two test suites live in Go modules of
+their own, so their drivers never enter the library's dependency graph, its
+`go.sum`, or `.dependency-footprint`. All test the code of this tree:
+`internal/sqltest`, `redisstore` and `examples/complete` replace
+`github.com/meysam81/go-auth/v2` with it, and the browser test builds both examples
+from it. The root `go test ./...` does not reach them; their jobs run `go vet`,
+`go mod tidy -diff` and the tests. `internal/sqltest`, `redisstore` and
+`examples/complete` are linted with the root's configuration, named in the step, so
+that one beside the module does not replace it. A change to the root `go.mod` can
+change `internal/sqltest/go.mod`, `redisstore/go.mod` and `examples/complete/go.mod`
+too: run `go mod tidy` there (Renovate does it with `gomodTidyAll`).
 
-- `examples/passkeys/e2e` (chromedp) builds and starts the passkeys example and
-  drives it in headless Chrome with a CDP virtual authenticator, for a
+- `examples/passkeys/e2e` (chromedp) builds and starts the examples and drives them
+  in headless Chrome with a CDP virtual authenticator. The passkeys example, for a
   device-bound key and a synced passkey: registration, the autofill sign-in the
-  page arms afterwards, and the sign-in button. Only a browser shows that what
-  `PublicKeyCredential.toJSON` sends is what the library accepts. It refuses to
+  page arms afterwards, and the sign-in button. The complete example, for one
+  person from the sign-up to signing out everywhere, with the links of the messages
+  it prints. Only a browser shows that what `PublicKeyCredential.toJSON` sends is
+  what the library accepts, and only a browser runs the pages. It refuses to
   run when something already listens on `localhost:8080`, the address the
-  example is bound to. Locally: `cd examples/passkeys/e2e && go test ./...`
+  examples are bound to. Locally: `cd examples/passkeys/e2e && go test ./...`
   (set `CHROME_PATH` if Chrome is not on `PATH`; without a browser it skips,
   unless `CI` is true).
 - `internal/sqltest` (modernc.org/sqlite and pgx) runs `sqlstore` on SQLite and
@@ -217,6 +225,26 @@ beside the module does not replace it. A change to the root
   version fails there. `api-diff` compares the module's API with the base like the
   library's; while it is on `v0`, an undeclared incompatible change is a warning.
   It has no release configuration yet.
+
+- `examples/complete` (modernc.org/sqlite) is a runnable application and carries the
+  tests of the rules that no package can test for itself. The job `example` runs them
+  on SQLite and lints and scans the module, which the jobs of the root do not see.
+  They need no server and no browser, and none skips. All of its SQL is written for
+  PostgreSQL too. The module has no driver for it, so a run there adds one from
+  outside the tree, here pgx, in copies of `go.mod` and `go.sum`:
+
+  ```sh
+  cd examples/complete
+  mkdir -p /tmp/pg && cp go.mod go.sum /tmp/pg
+  (cd /tmp/pg && go mod edit -require=github.com/jackc/pgx/v5@v5.12.0)
+  export COMPLETE_TEST_DRIVER=pgx
+  export COMPLETE_TEST_DSN='postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable'
+  go test -race -parallel 6 -timeout 30m -mod=mod -modfile=/tmp/pg/go.mod -overlay=/tmp/pg/overlay.json .
+  ```
+
+  `overlay.json` puts a file with the blank import of the driver beside `main.go`:
+  `{"Replace": {"<full path>/examples/complete/driver.go": "/tmp/pg/driver.go"}}`.
+  Each test works in a schema of its own and drops it.
 
 ## The nightly run
 
