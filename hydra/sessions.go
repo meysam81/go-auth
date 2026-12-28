@@ -225,8 +225,7 @@ func (c *Client) DeleteClient(ctx context.Context, id string) error {
 		return errors.New("hydra: DeleteClient needs a client id that is not a dot segment and does not end in a slash")
 	}
 	err := c.remove(ctx, "/admin/clients/"+url.PathEscape(id), nil)
-	var se *statusError
-	if errors.As(err, &se) && se.unknownClient() {
+	if se, ok := statusOf(err); ok && se.unknownClient() {
 		return nil
 	}
 	return err

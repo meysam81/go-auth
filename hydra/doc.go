@@ -20,8 +20,10 @@
 // the error request_unauthorized) match [ErrInvalidChallenge], and so do 409
 // and 410, defensively: Ory Hydra v26.2.0 was not seen to send either. Answer
 // the browser alike in every case. Every other failure, any other 401 included,
-// matches no sentinel and is an infrastructure failure. An error's text is for
-// logs only.
+// matches no sentinel and is an infrastructure failure. An error of the HTTP client
+// that carries a sentinel of any package of this module but store.ErrNotFound is kept
+// as text only, so a server that was not reached never reads as an unknown challenge.
+// An error's text is for logs only.
 //
 // Each answer to a challenge has a redirect of its own, and the one the browser
 // follows counts (measured on Ory Hydra v26.2.0). An accept is therefore final

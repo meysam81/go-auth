@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/meysam81/go-auth/v2/internal/outbound"
+	"github.com/meysam81/go-auth/v2/internal/verdicts"
 )
 
 const maxIntrospectionBytes = 64 << 10
@@ -147,7 +148,7 @@ func (in *Introspector) fetch(ctx context.Context, token string) (*introspection
 	}
 	resp, err := outbound.Do(in.client, req, maxIntrospectionBytes)
 	if err != nil {
-		return nil, fmt.Errorf("oauthrs: introspection: %w", err)
+		return nil, fmt.Errorf("oauthrs: introspection: %w", verdicts.Outage(err))
 	}
 	if resp.Status != http.StatusOK {
 		return nil, fmt.Errorf("oauthrs: introspection: status %d", resp.Status)

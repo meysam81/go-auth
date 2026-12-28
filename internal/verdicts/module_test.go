@@ -34,8 +34,9 @@ const (
 	notFound = "store.ErrNotFound"
 )
 
-// judging are the packages that call a store, a list or a callback and answer for it.
-var judging = []string{"attempt", "challenge", "hash", "recovery", "session", "token", "totp", "webauthn"}
+// judging are the packages that call a store, a list, a callback or an HTTP client of
+// the application and answer for it.
+var judging = []string{"attempt", "challenge", "hash", "hydra", "oauthrs", "recovery", "session", "token", "totp", "webauthn"}
 
 // The module redisstore is built on this package, session and attempt, and "go mod tidy"
 // there reads what their tests import too. An import of webauthn would put go-webauthn
