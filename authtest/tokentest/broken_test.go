@@ -416,7 +416,7 @@ func readPicking(match matcher, mark bool, pick func(matches []token.Record) (to
 	return func(s *brokenStore, p token.Purpose, digests []keyring.Digest, now time.Time) (token.Record, error) {
 		var matches []token.Record
 		s.do(func() {
-			for _, d := range digests {
+			for _, d := range distinct(digests) {
 				r, ok := s.records[string(d)]
 				if !ok || !match(&r, p, now) {
 					continue

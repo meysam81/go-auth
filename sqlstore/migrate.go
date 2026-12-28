@@ -25,9 +25,15 @@ var (
 // Migrate applies the missing steps in one transaction. It refuses a database that
 // a newer release has migrated past what this release can use.
 //
-// Replicas may start it together: each waits for the one before it. A database at a
-// newer version is accepted, and left alone, while the steps this release does not
-// know say that it can still be used.
+// Replicas may start it together: each waits for the one before it. On SQLite that holds
+// for a file that is in WAL mode already, with a busy timeout on every connection. The
+// first connections to a new file change it to WAL, and SQLite refuses that change at once
+// while another connection writes, whatever the busy timeout is: Migrate then answers a
+// busy database, has written nothing and can be called again. So let one process open a
+// new file before the others start (measured on SQLite 3.54.1).
+//
+// A database at a newer version is accepted, and left alone, while the steps this release
+// does not know say that it can still be used.
 //
 // On PostgreSQL it needs the right to create tables in the first schema of search_path,
 // also when no step is missing (measured on PostgreSQL 15.20, 17.12 and 19.0): run it as

@@ -66,7 +66,7 @@ func TestMemoryStore_MalformedDigestMatchesNothing(t *testing.T) {
 	sheet := s.sheetOf(t, "account", 8)
 	good := sheet.Digests[7]
 	malformed := []keyring.Digest{nil, {}, good[:1], good[:len(good)-1], append(slices.Clone(good), 0)}
-	copy(sheet.Digests, malformed)
+	copy(sheet.Digests, malformed[1:]) // nil and the empty one are the same bytes, which a sheet names once
 	s.replace(t, "a sheet that holds malformed digests", sheet)
 	for _, d := range malformed {
 		s.notFound(t, "a malformed digest", "account", d)

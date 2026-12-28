@@ -473,7 +473,8 @@ func (s *ChallengeStore) Advance(ctx context.Context, a challenge.Advance, now t
 // Consume and then a call that does, such as Discard, [SessionStore.RevokeSubject] or
 // [DeleteSubject], can deadlock with a Create for the same subject: the database ends one
 // of the two, which has then written nothing and can be made again. The package
-// documentation has an order of the calls that cannot end so.
+// documentation has an order of the calls that a Create cannot meet so, and names what
+// that order leaves.
 func (s *ChallengeStore) Consume(ctx context.Context, id string, token keyring.Digest, receipts []challenge.Receipt, now time.Time) (bool, error) {
 	const method = "ChallengeStore.Consume"
 	h := s.handle()

@@ -60,7 +60,8 @@ func (m *MemoryStore) Replace(_ context.Context, r token.Record, now time.Time) 
 }
 
 // Consume marks every live record of p among digests used and returns it, or
-// [store.ErrNotFound] when there was none or more than one.
+// [store.ErrNotFound] when there was none or more than one. A digest that is
+// listed twice is one digest, here and in Find.
 func (m *MemoryStore) Consume(_ context.Context, p token.Purpose, digests []keyring.Digest, now time.Time) (token.Record, error) {
 	if err := refuseNow("consume", now); err != nil {
 		return token.Record{}, err
@@ -141,10 +142,23 @@ func (m *MemoryStore) add(r token.Record) error {
 	return nil
 }
 
-// live returns the live records of p among digests.
+// distinct returns each digest once, in the order in which it first comes.
+func distinct(digests []keyring.Digest) []keyring.Digest {
+	out := make([]keyring.Digest, 0, len(digests))
+	seen := make(map[string]bool, len(digests))
+	for _, d := range digests {
+		if !seen[string(d)] {
+			seen[string(d)] = true
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// live returns the live records of p among digests, each once.
 func (m *MemoryStore) live(p token.Purpose, digests []keyring.Digest, now time.Time) []token.Record {
 	var matches []token.Record
-	for _, d := range digests {
+	for _, d := range distinct(digests) {
 		if r, ok := m.records[string(d)]; ok && r.Purpose == p && r.UsedAt.IsZero() && r.ExpiresAt.After(now) {
 			matches = append(matches, r)
 		}
