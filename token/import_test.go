@@ -2,6 +2,7 @@ package token_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -44,6 +45,26 @@ func TestImport_HexSecretVerifies(t *testing.T) {
 	}
 	g, err := m.Consume(t.Context(), st, req.Token, now)
 	wantRefused(t, "the second Consume", g, err)
+}
+
+// Version 1.1.0 and 1.1.1 stored the token itself, 32 bytes in base64url. A Manager
+// without a Prefix takes one; a Manager with a Prefix refuses it and writes nothing.
+func TestImport_TokenOfVersion1(t *testing.T) {
+	t.Parallel()
+	raw := append([]byte{0xfb, 0xef, 0xff}, random(t, 29)...) // the two characters hexadecimal lacks
+	req := importRequest(base64.RawURLEncoding.EncodeToString(raw))
+	m, st := bare(t, keyOf(t, "k1")), newSpy()
+	if err := m.Import(t.Context(), st, req, now); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := m.Consume(t.Context(), st, req.Token, now); err != nil || g.Subject != subject {
+		t.Errorf("Consume = (%+v, %v), want the subject of the request", g, err)
+	}
+	prefixed, untouched := newManager(t, config(t)), newSpy()
+	plainError(t, "under a prefix", prefixed.Import(t.Context(), untouched, req, now))
+	if untouched.methods() != "" {
+		t.Errorf("a refused token reached the store: %s", untouched.methods())
+	}
 }
 
 func wantAlreadyMoved(tb testing.TB, what string, err error) {

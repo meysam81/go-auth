@@ -10,6 +10,8 @@ import (
 
 	"github.com/meysam81/go-auth/v2/amr"
 	"github.com/meysam81/go-auth/v2/keyring"
+	"github.com/meysam81/go-auth/v2/session"
+	"github.com/meysam81/go-auth/v2/store"
 )
 
 // heldMarker reports whether the carried factor is still in force.
@@ -313,6 +315,75 @@ func TestBackfill_BelowFloorNotMoved(t *testing.T) {
 		if again, againErr := w.app.backfill(t.Context(), s); againErr != nil || again {
 			t.Errorf("%s: moved a second time: %t, %v", name, again, againErr)
 		}
+	}
+}
+
+// A second factor is enrolled between the two readings of the account that a move makes: the
+// stamp, and what the old session is judged by. The enrolment runs inside the move, when the
+// first of them has ended. The cookie must not work: the session is weaker than a sign-in
+// must be now, and nothing asks for its strength later.
+func TestBackfill_FactorEnrolledBetweenTheReadings(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a := w.account()
+	at := w.now().Add(-time.Hour).Truncate(time.Microsecond).UTC()
+	cookie := rand.Text()
+	b := w.browser()
+	b.jar[sessionCookie] = cookie
+	enrolled := &account{w: w.another(), id: a.id}
+	w.after("FROM users", func() { withCode(enrolled) })
+	moved, err := w.app.backfill(t.Context(), &oldSession{
+		Cookie: keyring.NewSecret(cookie), Subject: a.id, Methods: []amr.Method{amr.PWD},
+		AuthTime: at, CreatedAt: at, ExpiresAt: at.Add(12 * time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if enrolled.secret == "" || a.holdings().code == nil {
+		t.Fatal("no factor was enrolled during the move")
+	}
+	if b.signedIn() {
+		t.Fatalf("moved %t: a session from a password alone works on an account with a second factor", moved)
+	}
+}
+
+// A moved session without the stamp of its account is stored and made active like any other,
+// and then every request with its cookie is a server error: no answer about the session.
+func TestBackfill_WithoutAFingerprintEveryRequestFails(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a := w.account()
+	h := a.holdings()
+	methods := []amr.Method{amr.PWD}
+	held, ok := backing(h, methods)
+	if !ok {
+		t.Fatal("the account does not back a password")
+	}
+	cookie := rand.Text()
+	digest, err := w.app.sessions.Digest(keyring.NewSecret(cookie))
+	if err != nil {
+		t.Fatal(err)
+	}
+	family, err := store.NewFlowID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := w.now()
+	at := now.Add(-time.Hour)
+	if err = w.app.sessionStore.Create(t.Context(), session.Record{
+		Family: family, Subject: a.id, State: session.StatePending, Generation: 1, Methods: methods, Proofs: held,
+		AuthTime: at, CreatedAt: at, ActivateBy: now.Add(time.Minute), LastSeenAt: now, ExpiresAt: now.Add(time.Hour),
+	}, session.TokenRow{Digest: digest, Family: family, Generation: 1, State: session.TokenPending, CreatedAt: now}, now); err != nil {
+		t.Fatal(err)
+	}
+	active, err := w.app.sessionStore.Activate(t.Context(), session.Activation{Family: family, Digest: digest}, now)
+	if err != nil || !active {
+		t.Fatalf("Activate = %t, %v", active, err)
+	}
+	b := w.browser()
+	b.jar[sessionCookie] = cookie
+	for range 2 {
+		b.get("/me").want(http.StatusInternalServerError)
 	}
 }
 

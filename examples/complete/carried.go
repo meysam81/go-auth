@@ -114,6 +114,11 @@ type oldSession struct {
 // asks later: Verify compares the stamp and never the strength, so a session from a password
 // alone would go on beside a second factor.
 func (a *app) backfill(ctx context.Context, old *oldSession) (bool, error) {
+	// The stamp is read first, as at a sign-in: a factor enrolled after it refuses the session.
+	stamp, err := a.sessions.Fingerprint(ctx, a, old.Subject)
+	if err != nil {
+		return false, err
+	}
 	h, err := a.holdingsOf(ctx, old.Subject)
 	if err != nil {
 		return false, err
@@ -121,10 +126,6 @@ func (a *app) backfill(ctx context.Context, old *oldSession) (bool, error) {
 	held, ok := backing(&h, old.Methods)
 	if !ok || !policy.Backed(old.Methods, held, h.state) || !policy.Satisfies(old.Methods, h.state.Floor()) {
 		return false, nil
-	}
-	stamp, err := a.sessions.Fingerprint(ctx, a, old.Subject)
-	if err != nil {
-		return false, err
 	}
 	digest, err := a.sessions.Digest(old.Cookie)
 	if err != nil {
