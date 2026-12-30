@@ -3,7 +3,7 @@ module github.com/meysam81/go-auth/redisstore
 go 1.26.12
 
 require (
-	github.com/meysam81/go-auth/v2 v2.0.0-alpha.5.0.20261225173702-e9544eabef84
+	github.com/meysam81/go-auth/v2 v2.0.0-alpha.6
 	github.com/redis/go-redis/v9 v9.24.1
 )
 
