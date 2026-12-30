@@ -221,9 +221,13 @@
 //   - Call [Sweep] on a schedule, until it deletes nothing. The instant is the present
 //     one, less the difference tolerated between clocks, and it alone decides. One that is
 //     ahead also takes what ends in between: the id of a flow is freed and the flow can be
-//     used again, links and sessions end early, and failed attempts are forgotten, so their
-//     budgets are full again. A session goes with all of its tokens or not at all. Run what
-//     deletes by an instant where the clock is disciplined.
+//     used again, links, sessions and enrolments of an authenticator end early, and failed
+//     attempts are forgotten, so their budgets are full again. A session goes with all of its
+//     tokens or not at all. Run what deletes by an instant where the clock is disciplined.
+//   - Sweep deletes a pending authenticator once it has expired, when no code can confirm it
+//     any more, and never one that was confirmed. No index finds the pending ones, so each
+//     run reads goauth_totp whole: 0.1 seconds for 1,000,000 accounts with an authenticator
+//     (measured on PostgreSQL 15.20 and 19.0).
 //   - Sweep deletes expired tokens, those moved in with [TokenStore.Import] too. The row is
 //     what refuses such a secret a second time. While its plaintext can still be read
 //     again, give Import the expiry that the secret has and never a later one: package

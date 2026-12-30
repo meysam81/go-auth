@@ -141,7 +141,8 @@ func racedChallengeVariants() []mutant.Mutant {
 	}
 }
 
-// sweeping is the statement that sweeps a table on PostgreSQL.
+// sweeping is the statement that sweeps a table on PostgreSQL. at is the column of the
+// instant, with what else the statement asks before it.
 func sweeping(table, key, at string) stated {
 	of := key
 	if strings.Contains(key, ",") {
@@ -151,13 +152,23 @@ func sweeping(table, key, at string) stated {
 		`DELETE FROM ` + table + ` WHERE ` + of + ` IN (SELECT ` + key + ` FROM due) AND ` + at + ` <= :again`)
 }
 
-// waiting is the plain form of the statement: it waits for each row while it holds others.
-func waiting(table, key, at string) breakage {
+// sweepingPlainly is the statement on SQLite. On PostgreSQL it waits for each row while it
+// holds others.
+func sweepingPlainly(table, key, at string) stated {
 	of := key
 	if strings.Contains(key, ",") {
 		of = "(" + key + ")"
 	}
-	return sweeping(table, key, at).says(stated(`DELETE FROM ` + table + ` WHERE ` + of + ` IN (SELECT ` + key + ` FROM ` + table + ` WHERE ` + at + ` <= :before LIMIT :limit) AND ` + at + ` <= :again`))
+	return stated(`DELETE FROM ` + table + ` WHERE ` + of + ` IN (SELECT ` + key + ` FROM ` + table + ` WHERE ` + at + ` <= :before LIMIT :limit) AND ` + at + ` <= :again`)
+}
+
+func waiting(table, key, at string) breakage {
+	return sweeping(table, key, at).says(sweepingPlainly(table, key, at))
+}
+
+// dueEnrolments are what sweeping and sweepingPlainly are given for the pending authenticators.
+func dueEnrolments() (table, key, at string) {
+	return "goauth_totp", "subject, slot", "slot = 1 AND expires_at"
 }
 
 const (
@@ -180,19 +191,23 @@ func racedEraseVariants() []mutant.Mutant {
 	})
 	plain := []breakage{
 		waiting("goauth_flows", "id", "expires_at"), waiting("goauth_tokens", "digest", "expires_at"), waiting(challenges()),
-		waiting(counters()), waiting("goauth_attempts", "k", "reset_at"),
+		waiting(counters()), waiting("goauth_attempts", "k", "reset_at"), waiting(dueEnrolments()),
 	}
 	bare := sweeping(counters()).says(`DELETE FROM goauth_challenge_counters WHERE (subject, class, session) IN ` +
 		`(SELECT subject, class, session FROM goauth_challenge_counters WHERE window_ends <= :before LIMIT :limit)`)
+	bareEnrolments := sweeping(dueEnrolments()).says(`DELETE FROM goauth_totp WHERE (subject, slot) IN ` +
+		`(SELECT subject, slot FROM goauth_totp WHERE slot = 1 AND expires_at <= :before LIMIT :limit)`)
 	return []mutant.Mutant{
 		unlockedMethod("DeleteSubjectWithoutTheSubjectLock", "DeleteSubject", withoutLock),
 		body("DeleteSubjectMissesAnEnrolment", "Insert", onPostgres, func(t *testing.T, rules []*rule) { eraseAfter(t, onPostgres, "insert", rules...) }, withoutLock),
 		body("SweepWithoutTheOuterPredicate", "ReopenedWindow", onPostgres, func(t *testing.T, rules []*rule) { reopenedWindow(t, rules...) }, bare),
+		body("SweepEnrolmentsWithoutTheOuterPredicate", "RenewedEnrolment", onPostgres, func(t *testing.T, rules []*rule) { renewedEnrolment(t, rules...) }, bareEnrolments),
 		body("SweepWaitsForRows", "WaitsForNobody", onPostgres, func(t *testing.T, rules []*rule) { skipsTheHeld(t, rules...) }, plain...),
 		body("SweepWaitsForRows_BesideATwoCounterCharge", "TwoCounters", onPostgres, func(t *testing.T, rules []*rule) { besideTwoCounters(t, rules...) }, waiting(counters())),
 		body("SweepWaitsForRows_TwoOrdersAtOnce", "TwoOrders", onPostgres, inTwoOrders("goauth_challenge_counters"), waiting(counters())),
 		body("SweepWaitsForRows_TwoChallenges", "TwoRows", onPostgres, func(t *testing.T, rules []*rule) { besideTwoOf(t, twoChallenges(), consumeNamed, rules...) }, waiting(challenges())),
 		body("SweepWaitsForRows_ChallengesInTwoOrders", "TwoOrders", onPostgres, inTwoOrders("goauth_challenges"), waiting(challenges())),
+		body("SweepWaitsForRows_EnrolmentsInTwoOrders", "TwoOrders", onPostgres, inTwoOrders("goauth_totp"), waiting(dueEnrolments())),
 		body("SweepLocksEveryFamily_TwoFamilies", "TwoRows", onPostgres, func(t *testing.T, rules []*rule) { besideTwoOf(t, twoFamilies(), revokeNamed, rules...) }, everyFamily),
 		body("SweepLocksEveryFamily_InTwoOrders", "TwoOrders", onPostgres, inTwoOrders("goauth_families"), everyFamily),
 		body("SweepTokensBeforeTheFamily", "RotationFirst", onPostgres, func(t *testing.T, rules []*rule) { sweepAfterRotate(t, onPostgres, true, rules...) },
@@ -205,7 +220,17 @@ func racedEraseVariants() []mutant.Mutant {
 
 // eraseVariants show on both databases.
 func eraseVariants(d db) []mutant.Mutant {
+	pending := sweepingPlainly(dueEnrolments())
+	if d.dialect == sqlstore.Postgres {
+		pending = sweeping(dueEnrolments())
+	}
+	sweepsEnrolments := func(t *testing.T, rules []*rule) { t.Helper(); sweepsEnrolments(t, d, rules...) }
 	return []mutant.Mutant{
+		body("SweepTakesConfirmedAuthenticators", "PendingAlone", d, sweepsEnrolments, pending.says(pending.every("slot = 1 AND ", ""))),
+		body("SweepTakesLiveEnrolments", "PendingAlone", d, sweepsEnrolments,
+			pending.says(pending.with(" AND expires_at <= :before", "").with(" AND expires_at <= :again", ""))),
+		body("SweepTakesTheEnrolmentsOfTheNextInstant", "PendingAlone", d, sweepsEnrolments, pending.says(pending.every("expires_at <= ", "expires_at - 1 <= "))),
+		body("SweepLeavesTheEnrolmentsOfTheInstant", "PendingAlone", d, sweepsEnrolments, pending.says(pending.every("expires_at <= ", "expires_at < "))),
 		body("AdvanceCommitsAFalse", "FalseAdvance", d, func(t *testing.T, _ []*rule) { falseAdvance(t, d, false, true) }),
 		body("RevokeWritesEveryRow", "ManyRotations", d, func(t *testing.T, rules []*rule) { revokesAlike(t, d, rules...) },
 			clearFamily.without(" AND successor IS NOT NULL"), clearFamilies.without("successor IS NOT NULL AND ")),

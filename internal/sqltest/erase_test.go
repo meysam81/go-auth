@@ -13,6 +13,7 @@ import (
 
 	"github.com/meysam81/go-auth/v2/session"
 	"github.com/meysam81/go-auth/v2/sqlstore"
+	"github.com/meysam81/go-auth/v2/totp"
 )
 
 // erasedTables are the tables that DeleteSubject clears, in its order.
@@ -394,12 +395,24 @@ func expiring(name string, at time.Time) []plainRow {
 		}},
 		plainRow{"goauth_challenge_counters", map[string]any{"subject": "s", "class": 1, "session": name, "used": 1, "window_ends": end}},
 		plainRow{"goauth_attempts", map[string]any{"k": name, "n": 1, "reset_at": end}},
+		totpRow("enrolling "+name, 1, totp.Pending, end),
 	)
 	for state := range 3 {
 		id := fmt.Sprintf("state %d %s", state+1, name)
 		rows = append(rows, familyRow(id, state+1, begun, end)...)
 	}
 	return rows
+}
+
+// sealedColumn holds the sealed key of an authenticator.
+const sealedColumn = "secret"
+
+// totpRow is an authenticator of a subject in a slot, 1 for the pending one and 2 for the
+// current one. end is an instant, or nil for none.
+func totpRow(subject string, slot int, state totp.State, end any) plainRow {
+	return plainRow{"goauth_totp", map[string]any{
+		"subject": subject, "slot": slot, "id": "a", sealedColumn: oneByte, "state": int(state), "last_step": 0, "failures": 0, "created_at": 1, "expires_at": end,
+	}}
 }
 
 // familyRow is a family of a state with a rotated and a current token.

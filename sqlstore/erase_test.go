@@ -122,9 +122,13 @@ func TestSweep_StatementsAndCounts(t *testing.T) {
 			{reply{affected: 4}, due(d, "challenges", "id", "hard_expires_at"), bounds, sqlstore.Swept{Flows: 1, Sessions: 1, Tokens: 3}},
 			{reply{affected: 5}, due(d, "challenge_counters", "subject, class, session", "window_ends"), bounds, sqlstore.Swept{Flows: 1, Sessions: 1, Tokens: 3, Challenges: 4}},
 			{reply{affected: 6}, due(d, "attempts", "k", "reset_at"), bounds, sqlstore.Swept{Flows: 1, Sessions: 1, Tokens: 3, Challenges: 4, ChallengeCounters: 5}},
+			{
+				reply{affected: 7}, due(d, "totp", "subject, slot", "slot = 1 AND expires_at"), bounds,
+				sqlstore.Swept{Flows: 1, Sessions: 1, Tokens: 3, Challenges: 4, ChallengeCounters: 5, Attempts: 6},
+			},
 		}
 		for failing := range len(steps) + 1 {
-			s, want := &scripted{}, sqlstore.Swept{Flows: 1, Sessions: 1, Tokens: 3, Challenges: 4, ChallengeCounters: 5, Attempts: 6}
+			s, want := &scripted{}, sqlstore.Swept{Flows: 1, Sessions: 1, Tokens: 3, Challenges: 4, ChallengeCounters: 5, Attempts: 6, PendingTOTP: 7}
 			for i, step := range steps {
 				if i == failing {
 					s.replies, want = append(s.replies, reply{err: errScripted}), step.swept
@@ -143,7 +147,7 @@ func TestSweep_StatementsAndCounts(t *testing.T) {
 				requirePlaceholders(t, d, r)
 			}
 		}
-		one := &scripted{replies: []reply{nothing, nothing, nothing, nothing, nothing, nothing}}
+		one := &scripted{replies: []reply{nothing, nothing, nothing, nothing, nothing, nothing, nothing}}
 		if swept, err := sqlstore.Sweep(soon(t), one.handle(t, d), now, 1); err != nil || swept != (sqlstore.Swept{}) || one.ran[0].args[1] != int64(1) {
 			t.Errorf("dialect %d: Sweep with a limit of 1 = (%+v, %v)", d, swept, err)
 		}
