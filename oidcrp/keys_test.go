@@ -252,7 +252,7 @@ func TestKeys_RefetchFloorSharedURL(t *testing.T) {
 	res, err = w.signedBy(newKey(t), `{"alg":"ES256","kid":"unknown"}`)
 	w.broken(t, res, err)
 	res, err = w.signedBy(newKey(t), `{"alg":"ES256","kid":"unknown"}`)
-	w.invalid(t, res, err, audit.ReasonSignature)
+	w.broken(t, res, err) // the floor is closed, and what the provider publishes is not known
 	if n := w.seen("/keys"); n != 2 {
 		t.Errorf("the key set was asked for %d times, want 2", n)
 	}

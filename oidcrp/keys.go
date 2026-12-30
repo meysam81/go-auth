@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rsa"
 	"encoding/json"
+	"math/big"
 	"slices"
 	"strings"
 	"time"
@@ -98,6 +99,8 @@ func parseKey(raw json.RawMessage) (signingKey, bool) {
 		if bits := public.N.BitLen(); bits < minRSA || bits > maxRSA {
 			return signingKey{}, false
 		}
+		// A modulus with leading zero octets keeps their length, which weigh does not see.
+		parsed.Key = &rsa.PublicKey{N: new(big.Int).SetBytes(public.N.Bytes()), E: public.E}
 	case *ecdsa.PublicKey, ed25519.PublicKey:
 	default: // a private or a symmetric key
 		return signingKey{}, false
@@ -156,7 +159,9 @@ func (c *Client) fetchKeys(from string) fetchDocument {
 // signed verifies the signature of raw and returns its payload. The key set is
 // read again, once, when no held key fits the token, or none verifies a token
 // that names no key: the provider may have rotated. Each of the two sets is held to
-// maxTried, so a refused sign-in costs at most 8 checks.
+// maxTried, so a refused sign-in costs at most 8 checks. While the last request for the
+// set failed, a token that the newest set cannot answer for is not refused: the error is
+// that of the request.
 func (c *Client) signed(ctx context.Context, p Provider, meta metadata, raw string, now time.Time) ([]byte, error) {
 	token, err := peek(raw, p.Issuer, p.Algorithms)
 	if err != nil {
@@ -164,7 +169,7 @@ func (c *Client) signed(ctx context.Context, p Provider, meta metadata, raw stri
 	}
 	at := place{kind: keysDocument, url: meta.jwks}
 	fetch := c.fetchKeys(meta.jwks)
-	doc, err := c.documents.get(ctx, at, now, fetch)
+	doc, err := c.documents.get(ctx, p.ID, at, now, fetch)
 	if err != nil {
 		return nil, err
 	}
@@ -174,11 +179,12 @@ func (c *Client) signed(ctx context.Context, p Provider, meta metadata, raw stri
 		return payload, err
 	}
 	fresh, again := c.documents.refetch(ctx, p.ID, at, doc, now, fetch)
-	switch {
-	case again != nil:
-		return nil, again
-	case fresh == nil:
-		return nil, err
+	if fresh != nil {
+		keys = fitting(fresh.keys, token, p.IssuerRule)
+		payload, err = verifyIDToken(ctx, raw, keys, p.Algorithms)
 	}
-	return verifyIDToken(ctx, raw, fitting(fresh.keys, token, p.IssuerRule), p.Algorithms)
+	if again != nil && payload == nil && (!token.named || len(keys) == 0) {
+		return nil, again
+	}
+	return payload, err
 }

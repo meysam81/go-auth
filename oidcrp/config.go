@@ -28,12 +28,14 @@ func LoopbackCookie() CookieMode { return CookieMode{kind: loopbackKind} }
 type Config struct {
 	// HTTP makes every outbound request. A RequestChosen provider is never served
 	// with a pinned client: the library cannot tell the two apart.
-	HTTP        *httpx.Client
-	Audit       audit.Logger
-	Cookie      CookieMode
-	FlowTTL     time.Duration // 1 to 15 minutes
-	HandoffTTL  time.Duration // 10 seconds to 2 minutes
-	MetadataTTL time.Duration // 1 minute to 24 hours: how long discovery and signing keys are reused
+	HTTP       *httpx.Client
+	Audit      audit.Logger
+	Cookie     CookieMode
+	FlowTTL    time.Duration // 1 to 15 minutes
+	HandoffTTL time.Duration // 10 seconds to 2 minutes
+	// MetadataTTL is how long discovery and signing keys are reused, 1 minute to 24 hours: up
+	// to twice that when the clock steps back in between.
+	MetadataTTL time.Duration
 	// ClockSkew is the tolerance on exp, iat and nbf, 1 second to 5 minutes. The
 	// provider writes iat after the now of Complete, so set it above the time a
 	// provider usually takes to answer: a slower one fails closed.

@@ -31,7 +31,7 @@ func TestCache_ConcurrentFetchesJoined(t *testing.T) {
 		got := make(chan *document, 32)
 		for range 32 {
 			go func() {
-				doc, err := d.get(t.Context(), place{url: "u"}, instant, counted(&n, time.Second, nil))
+				doc, err := d.get(t.Context(), "p", place{url: "u"}, instant, counted(&n, time.Second, nil))
 				if err != nil {
 					t.Error(err)
 				}
@@ -64,9 +64,9 @@ func TestCache_FirstCallerCancelled(t *testing.T) {
 			}
 			return doc, nil
 		}
-		go func() { _, err := d.get(ctx, place{url: "u"}, instant, detached); first <- err }()
+		go func() { _, err := d.get(ctx, "p", place{url: "u"}, instant, detached); first <- err }()
 		synctest.Wait()
-		go func() { _, err := d.get(t.Context(), place{url: "u"}, instant, detached); second <- err }()
+		go func() { _, err := d.get(t.Context(), "p", place{url: "u"}, instant, detached); second <- err }()
 		synctest.Wait()
 		cancel()
 		if err := <-first; !errors.Is(err, context.Canceled) {
@@ -83,21 +83,21 @@ func TestCache_FailureNotCached(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d, n := newDocuments(time.Hour), 0
 		fault := errors.New("no answer")
-		if doc, err := d.get(t.Context(), place{url: "u"}, instant, counted(&n, 0, fault)); !errors.Is(err, fault) || doc != nil {
+		if doc, err := d.get(t.Context(), "p", place{url: "u"}, instant, counted(&n, 0, fault)); !errors.Is(err, fault) || doc != nil {
 			t.Errorf("a failed fetch: %v, %v", doc, err)
 		}
-		if _, err := d.get(t.Context(), place{url: "u"}, instant, counted(&n, 0, nil)); err != nil || n != 2 {
+		if _, err := d.get(t.Context(), "p", place{url: "u"}, instant, counted(&n, 0, nil)); err != nil || n != 2 {
 			t.Errorf("after it: %v, %d fetches", err, n)
 		}
 		// A failed refetch keeps the document that is held.
-		tried, err := d.get(t.Context(), place{url: "u"}, instant, counted(&n, 0, nil))
+		tried, err := d.get(t.Context(), "p", place{url: "u"}, instant, counted(&n, 0, nil))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err = d.refetch(t.Context(), "p", place{url: "u"}, tried, instant, counted(&n, 0, fault)); !errors.Is(err, fault) {
 			t.Errorf("a failed refetch: %v", err)
 		}
-		if held, err := d.get(t.Context(), place{url: "u"}, instant, counted(&n, 0, nil)); err != nil || held != tried {
+		if held, err := d.get(t.Context(), "p", place{url: "u"}, instant, counted(&n, 0, nil)); err != nil || held != tried {
 			t.Errorf("after a failed refetch: %v, %v", held, err)
 		}
 	})
@@ -108,7 +108,7 @@ func TestCache_LeastRecentlyUsedLeaves(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d, n := newDocuments(time.Hour), 0
 		get := func(url string) {
-			if _, err := d.get(t.Context(), place{url: url}, instant, counted(&n, 0, nil)); err != nil {
+			if _, err := d.get(t.Context(), "of "+url, place{url: url}, instant, counted(&n, 0, nil)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -133,7 +133,7 @@ func TestCache_LeastRecentlyUsedLeaves(t *testing.T) {
 			t.Error("the least recently used document stayed")
 		}
 		// One URL as two kinds of document is two entries.
-		if _, err := d.get(t.Context(), place{kind: keysDocument, url: "1"}, instant, counted(&n, 0, nil)); err != nil || n != 2 {
+		if _, err := d.get(t.Context(), "p", place{kind: keysDocument, url: "1"}, instant, counted(&n, 0, nil)); err != nil || n != 2 {
 			t.Errorf("a key set is read from a discovery document: %v, %d fetches", err, n)
 		}
 	})
@@ -146,7 +146,7 @@ func TestCache_AgeIsADistance(t *testing.T) {
 	} {
 		d, n := newDocuments(time.Hour), 0
 		for _, now := range []time.Time{instant, instant.Add(age)} {
-			if _, err := d.get(t.Context(), place{url: "u"}, now, counted(&n, 0, nil)); err != nil {
+			if _, err := d.get(t.Context(), "p", place{url: "u"}, now, counted(&n, 0, nil)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -171,7 +171,7 @@ func TestCache_RefetchFloor(t *testing.T) {
 		}
 		return doc
 	}
-	tried, err := d.get(t.Context(), at, instant, counted(&n, 0, nil))
+	tried, err := d.get(t.Context(), "p", at, instant, counted(&n, 0, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestCache_RefetchJoins(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d, n := newDocuments(time.Hour), 0
 		at := place{url: "u"}
-		tried, err := d.get(t.Context(), at, instant, counted(&n, 0, nil))
+		tried, err := d.get(t.Context(), "p", at, instant, counted(&n, 0, nil))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -248,7 +248,7 @@ func TestCache_ReadAgainTakesOnePlace(t *testing.T) {
 	d := newDocuments(time.Minute)
 	at := place{kind: keysDocument, url: "https://issuer.test/keys"}
 	for range 3 {
-		d.hold(at, &document{})
+		d.hold("p", at, &document{fetched: instant})
 	}
 	if d.order.Len() != 1 || len(d.entries) != 1 {
 		t.Errorf("%d documents in the order, %d by place, want 1 and 1", d.order.Len(), len(d.entries))
