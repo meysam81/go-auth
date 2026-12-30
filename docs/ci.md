@@ -428,7 +428,7 @@ library version its `go.mod` requires. So, in this order:
 
    ```sh
    git fetch origin && git merge-base --is-ancestor \
-     "$(git log -1 --format=%H origin/v2 -- redisstore)" \
+     "$(git log -1 --format=%H origin/v2 -- :/redisstore)" \
      origin/release-please--branches--v2--components--redisstore
    ```
 
