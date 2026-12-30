@@ -393,8 +393,9 @@ From v1.1.2 on, v1 stored the unkeyed SHA-256 of the token, in base64url. v2 sto
 themselves, after one hour for a reset and one day for a verification unless you configured otherwise. Until then the
 application checks them with code of its own, or people ask for a new link.
 
-v1.1.0 and v1.1.1 stored the token itself. `Import` takes such a token into a manager without a `Config.Prefix`; v1
-stored no time of issue, so `IssuedAt` is the stored expiry less the lifetime you had configured.
+v1.1.0 and v1.1.1 stored the token itself. `Import` takes such a token into a manager without a `Config.Prefix`
+(`TestImport_TokenOfVersion1` of `token`); v1 stored no time of issue, so `IssuedAt` is the stored expiry less the
+lifetime you had configured.
 
 #### Sessions
 
@@ -414,9 +415,11 @@ a move everyone signs in once. To keep people signed in, write a family for each
 - `FederatedStandIn` is true only when you know that a provider allowed to stand in let the session in. Measure such a
   session against `amr.AnyFactor` in place of the floor, as `Mint` does for a federated method when the `Admitter`
   answers `FederatedStandsIn`.
-- `Fingerprint` is what `session.Manager.Fingerprint` answers for the subject. If a record without one is stored, every
-  request with its cookie is a server error. `ExpiresAt` is the instant you choose; no request compares it with
-  `Config.Lifetime`. `backfill` in `carried.go` shows the other fields that a record must have.
+- `Fingerprint` is what `session.Manager.Fingerprint` answers for the subject. Read it before the state that you judge
+  the session by (`TestBackfill_FactorEnrolledBetweenTheReadings`). If a record without one is stored, every request
+  with its cookie is a server error (`TestBackfill_WithoutAFingerprintEveryRequestFails`).
+- `ExpiresAt` is the instant you choose; no request compares it with `Config.Lifetime`. `backfill` in `carried.go` shows
+  the other fields that a record must have.
 - Write the family as pending with `Store.Create`, then call `Store.Activate`.
 
 #### JSON Web Tokens
@@ -460,8 +463,8 @@ Each provider has a redirect URI of its own: `oidcrp.Static` refuses two provide
 `SharedRedirect`, which is only for connections that a request chooses. v1 had one `Config.RedirectURL` for all of
 them, so register the new addresses with the providers before the switch.
 
-There is no preset for GitHub, and nothing has been tried against it; the row of `NewGitHubProvider` in the
-[parity table](#provider) says what is left to do.
+v2.0 has no preset for GitHub, and nothing here has been tried against it; the row of `NewGitHubProvider` in the
+[parity table](#provider) says what an application can do instead.
 
 ### Code
 
@@ -491,7 +494,7 @@ user, err := authenticator.Authenticate(ctx, email, password)
 res, err := policy.Verify(ctx, input, encoded)
 ```
 
-**A session.** The credential state is read first. A password that changes in between refuses the mint.
+**A session.** The fingerprint is read before the password. A password that changes in between refuses the mint.
 
 ```go
 sessions, err := session.NewManager(session.Config{Store: store, SessionTTL: 24 * time.Hour})
@@ -803,7 +806,7 @@ follows is the reason, or what to do instead.
 | `Client.GetAuthorizationURLWithBinding` | `Client.Begin` |
 | `Client.GetProvider`, `Client.ListProviders` | Removed. The application owns its resolver |
 | `Config.ClaimAllowlist` | `oidcrp.Provider.Claims`; what it lists is in `Verified.Claims` |
-| `Config.HTTPClient`, `DefaultHTTPClient`, `DefaultHTTPTimeout`, `DefaultMaxResponseBytes`, `ErrResponseTooLarge` | `httpx.Client`. An application that keeps a transport of its own sets `httpx.DialControl` on its dialer, as the `httpx` contract says; the scheme rule, the redirect rule and the body cap are then its own |
+| `Config.HTTPClient`, `DefaultHTTPClient`, `DefaultHTTPTimeout`, `DefaultMaxResponseBytes`, `ErrResponseTooLarge` | `httpx.Client`, the only client `oidcrp.Config.HTTP` takes. `httpx.Config` requires `Timeout`, at most 60 seconds, and `MaxResponseBytes`, at most 32 MiB; an answer over the cap is an infrastructure error. For requests of its own, an application that keeps its transport sets `httpx.DialControl` on the dialer, as the `httpx` contract says; the scheme rule, the redirect rule and the body cap are then its own |
 | `Config.Providers`, `Provider` | `oidcrp.Provider` values behind a `ProviderResolver` (`Static`) |
 | `Config.StateStore` | `store.FlowStore`, passed per call |
 | `DefaultStateTTL` | `oidcrp.Config.FlowTTL`, required, no default |
@@ -894,7 +897,7 @@ follows is the reason, or what to do instead.
 | `NewAppleProvider` | Removed, without a preset, and no test here runs against Apple. `oidcrp` refuses an answer by `form_post`, and does not make the signed token that v1 told you to generate as the client secret |
 | `NewAuth0Provider`, `NewGitLabProvider`, `NewOktaProvider` | `oidcrp.GenericOIDC(issuer)`; no test here runs against any of the three |
 | `NewDiscordProvider`, `NewLinkedInProvider`, `NewSlackProvider` | Removed, without a preset, and no test here runs against any of the three. `oidcrp.GenericOIDC(issuer)` is for a provider that speaks OpenID Connect; for another, see `NewOAuth2Provider` |
-| `NewGitHubProvider` | Not built. There is no GitHub preset, and nothing here has been tried against GitHub. An application that signs in with GitHub keeps v1 for it, or writes an `oidcrp.Provider` of its own and tests that |
+| `NewGitHubProvider` | Removed, without a preset: v2.0 has none for GitHub, and nothing here has been tried against GitHub. An application that signs in with GitHub keeps v1 for it, or writes an `oidcrp.Provider` of its own and tests that |
 | `NewGoogleProvider` | `oidcrp.Google()` |
 | `NewMicrosoftProvider` | `oidcrp.Microsoft()`: work and school accounts, with the issuer checked per tenant |
 | `NewOAuth2Provider`, `NewOAuth2ProviderWithClient`, `OAuth2Provider`, `OAuth2Provider.ExtractUserInfo`, `OAuth2Provider.GetOAuth2Config`, `OAuth2Provider.GetOIDCProvider`, `OAuth2Provider.Name` | An `oidcrp.Provider` with `Protocol: oidcrp.OAuth2` and its `Endpoints`. Its user endpoint answers an object with an `id`, its emails endpoint a list of objects with `email`, `primary` and `verified`. An account without an `id` is refused, and a list without exactly one primary entry gives no address |
