@@ -1,61 +1,70 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "changelog-sections": [
+    {
+      "section": "Features",
+      "type": "feat"
+    },
+    {
+      "section": "Bug Fixes",
+      "type": "fix"
+    },
+    {
+      "section": "Performance",
+      "type": "perf"
+    },
+    {
+      "section": "Reverts",
+      "type": "revert"
+    },
+    {
+      "section": "Build & Dependencies",
+      "type": "build"
+    },
+    {
+      "section": "Build & Dependencies",
+      "type": "deps"
+    },
+    {
+      "section": "Chores",
+      "type": "chore"
+    },
+    {
+      "section": "CI",
+      "type": "ci"
+    },
+    {
+      "section": "Documentation",
+      "type": "docs"
+    },
+    {
+      "section": "Refactoring",
+      "type": "refactor"
+    },
+    {
+      "section": "Tests",
+      "type": "test"
+    },
+    {
+      "section": "Styling",
+      "type": "style"
+    }
+  ],
   "packages": {
     ".": {
-      "changelog-sections": [
-        {
-          "section": "Features",
-          "type": "feat"
-        },
-        {
-          "section": "Bug Fixes",
-          "type": "fix"
-        },
-        {
-          "section": "Performance",
-          "type": "perf"
-        },
-        {
-          "section": "Reverts",
-          "type": "revert"
-        },
-        {
-          "section": "Build & Dependencies",
-          "type": "build"
-        },
-        {
-          "section": "Build & Dependencies",
-          "type": "deps"
-        },
-        {
-          "section": "Chores",
-          "type": "chore"
-        },
-        {
-          "section": "CI",
-          "type": "ci"
-        },
-        {
-          "section": "Documentation",
-          "type": "docs"
-        },
-        {
-          "section": "Refactoring",
-          "type": "refactor"
-        },
-        {
-          "section": "Tests",
-          "type": "test"
-        },
-        {
-          "section": "Styling",
-          "type": "style"
-        }
-      ],
+      "exclude-paths": ["redisstore"],
       "prerelease": true,
       "prerelease-type": "alpha",
       "release-type": "go",
       "versioning": "prerelease"
+    },
+    "redisstore": {
+      "bump-minor-pre-major": true,
+      "component": "redisstore",
+      "initial-version": "0.1.0",
+      "release-type": "go",
+      "tag-separator": "/"
     }
-  }
+  },
+  "separate-pull-requests": true
 }

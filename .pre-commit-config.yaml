@@ -73,6 +73,7 @@ repos:
           (?x)^(
             manifest.json|
             .oxlintrc.json|
+            release-please-config.json|
             renovate.json
           )$
   - repo: https://github.com/alessandrojcm/commitlint-pre-commit-hook
