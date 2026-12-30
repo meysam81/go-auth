@@ -51,11 +51,12 @@ func TestSigned_ANewerSetBesideAnOutage_CWE755(t *testing.T) {
 		fails   bool // the request of the third connection
 		want    string
 	}{
-		"the newer set lacks the key":                   {signingKey{id: "old", public: other}, named, true, "outage"},
-		"the newer set verifies no token without a kid": {signingKey{id: "old", public: other}, nil, true, "outage"},
-		"the newer set has the key":                     {signingKey{id: "new", public: public}, named, true, "accepted"},
-		"the newer set has another key of that id":      {signingKey{id: "new", public: other}, named, true, "refused"},
-		"the third request succeeds":                    {signingKey{id: "old", public: other}, named, false, "refused"},
+		"the newer set lacks the key":                        {signingKey{id: "old", public: other}, named, true, "outage"},
+		"the newer set verifies no token without a kid":      {signingKey{id: "old", public: other}, nil, true, "outage"},
+		"the newer set has the key":                          {signingKey{id: "new", public: public}, named, true, "accepted"},
+		"the newer set has the key of a token without a kid": {signingKey{id: "new", public: public}, nil, true, "accepted"},
+		"the newer set has another key of that id":           {signingKey{id: "new", public: other}, named, true, "refused"},
+		"the third request succeeds":                         {signingKey{id: "old", public: other}, named, false, "refused"},
 	} {
 		c := &Client{documents: newDocuments(time.Hour)}
 		d := c.documents
