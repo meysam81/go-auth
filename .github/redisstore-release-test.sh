@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Tests which pull requests redisstore-release.sh takes for a release of redisstore, and
-# which of them it refuses, in a repository of its own whose origin is a directory.
+# which of them it refuses, in a repository of its own whose origin is a directory. Then
+# tests the job redis-release of ci.yml: that it runs the script, and what it says of a
+# library version that lacks something redisstore uses.
 #
 #   .github/redisstore-release-test.sh
 #
-# Needs go and jq on PATH.
+# Needs go, jq and yq on PATH.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -126,5 +128,87 @@ if .github/redisstore-release.sh no-such-commit >/dev/null 2>&1; then
 else
   echo "ok a base that does not exist"
 fi
+
+# The steps of redis-release, read out of the workflow, so that a step that is taken away,
+# weakened or left out of a release fails here.
+jobs=$(yq -r '.jobs | @json' "$here/workflows/ci.yml")
+job() { jq -r --arg name "${2-}" ".[\"redis-release\"] | $1" <<<"$jobs"; }
+step() { # <name> <key>; a step that is not there gives a script that fails
+  job ".steps | map(select(.name == \$name)) | if length == 1 then .[0] | $2 else \"exit 1\" end" "$1"
+}
+is() { # <name> <got> <want>
+  if [ "$2" = "$3" ]; then echo "ok $1"; else
+    echo "FAIL $1: '$2', want '$3'"
+    failed=1
+  fi
+}
+check='A release of redisstore requires a released library'
+changed='Does this pull request change what the module requires?'
+build='Build and test without the replace'
+pull="github.event_name == 'pull_request'"
+is 'the check runs on every pull request' "$(step "$check" .if)" "$pull"
+is 'the check compares with the base' "$(step "$check" .run)" '.github/redisstore-release.sh HEAD^1'
+is 'the build is decided on every pull request' "$(step "$changed" '.id + " " + .if')" "changed $pull"
+is 'the build runs when it is needed' "$(step "$build" .if)" "steps.changed.outputs.run == 'true'"
+is 'no failure of the job is ignored' "$(job '[., .steps[] | select(has("continue-on-error"))] | length')" 0
+is 'ci-gate waits for the job' "$(jq '.["ci-gate"].needs | index("redis-release") != null' <<<"$jobs")" true
+
+for file in redisstore/go.mod redisstore/CHANGELOG.md .release-please-manifest.json; do
+  git reset -q --hard released
+  echo >>"$file"
+  git -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false commit -qam "$file"
+  : >"$tmp/output"
+  GITHUB_OUTPUT=$tmp/output bash -ec "$(step "$changed" .run)" >/dev/null
+  want=run=true
+  [[ $file == redisstore/* ]] || want=
+  is "a change of $file alone: '$want'" "$(cat "$tmp/output")" "$want"
+done
+
+# A library with two releases, of which the second has one more package and one more
+# function, and go as somebody has it who imports redisstore: no `replace`, an empty module
+# cache. Nothing is read from the network.
+mkdir -p "$tmp/library/store" "$tmp/library/redisstore"
+cd "$tmp/library"
+git init -q
+tag() {
+  git add -A
+  git -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false commit -qm "$1"
+  git -c tag.gpgsign=false tag "$1"
+}
+printf 'module github.com/meysam81/go-auth/v2\n\ngo 1.26.12\n' >go.mod
+touch go.sum
+printf 'package store\n\nfunc Old() {}\n' >store/store.go
+printf 'module github.com/meysam81/go-auth/redisstore\n\ngo 1.26.12\n
+require github.com/meysam81/go-auth/v2 v2.0.0-alpha.6\n
+replace github.com/meysam81/go-auth/v2 => ../\n' >redisstore/go.mod
+tag v2.0.0-alpha.6
+mkdir added
+printf 'package added\n\nfunc New() {}\n' >added/added.go
+printf 'func New() {}\n' >>store/store.go
+tag v2.0.0-alpha.7
+
+# b <name> <package it imports> <function it calls> <version it requires> <pass|fail> <what the output says>
+b() {
+  local name=$1 want=$5 says=$6 got=pass out
+  printf 'package redisstore\n\nimport "github.com/meysam81/go-auth/v2/%s"\n\nfunc init() { %s.%s() }\n' "$2" "$2" "$3" >redisstore/redisstore.go
+  requires "$4"
+  rm -rf "$tmp/runner" && mkdir "$tmp/runner"
+  out=$(RUNNER_TEMP=$tmp/runner GOMODCACHE=$tmp/modcache GOFLAGS=-modcacherw GOWORK=off GOPROXY=direct \
+    GOPRIVATE=github.com/meysam81 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$tmp/library.insteadOf" \
+    GIT_CONFIG_VALUE_0=https://github.com/meysam81/go-auth bash -ec "$(step "$build" .run)" 2>&1) || got=fail
+  if [ "$got" = "$want" ] && [[ $out == *"$says"* ]]; then
+    echo "ok $name"
+  else
+    echo "FAIL $name: $got, want $want with '$says'"
+    sed 's/^/  | /; s/::error/error/' <<<"$out"
+    failed=1
+  fi
+}
+b 'the required version has what the module uses' store Old v2.0.0-alpha.6 pass ''
+b 'the version is raised to the one that has the package' added New v2.0.0-alpha.7 pass ''
+b 'the required version lacks a package, and a newer one has it' added New v2.0.0-alpha.6 fail \
+  'requires github.com/meysam81/go-auth/v2 v2.0.0-alpha.6 and needs v2.0.0-alpha.7'
+b 'the required version lacks a function' store New v2.0.0-alpha.6 fail 'undefined: store.New'
+b 'the required version does not exist' store Old v2.0.0-alpha.8 fail 'v2.0.0-alpha.8'
 
 exit "$failed"

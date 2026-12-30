@@ -962,9 +962,16 @@ jobs:
           mkdir "$copy"
           cp -R go.mod go.sum redisstore "$copy" # a test reads the library's two files
           cd "$copy/redisstore"
-          go mod edit -dropreplace=github.com/meysam81/go-auth/v2
+          library=github.com/meysam81/go-auth/v2
+          go mod edit -dropreplace="$library"
+          required=$(go mod edit -json | jq -r --arg l "$library" '.Require[] | select(.Path == $l).Version')
           go mod tidy
-          go list -m github.com/meysam81/go-auth/v2
+          # tidy takes a newer version on its own when the required one lacks a package.
+          selected=$(go list -m -f '{{.Version}}' "$library")
+          if [ "$selected" != "$required" ]; then
+            echo "::error file=redisstore/go.mod::redisstore requires $library $required and needs $selected"
+            exit 1
+          fi
           go build ./...
           go vet ./...
           go test -race -count=1 -timeout 15m ./...
