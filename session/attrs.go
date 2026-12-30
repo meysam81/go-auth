@@ -72,17 +72,20 @@ func (m *Manager) sealAttrs(subject, family string, a Attrs) (keyring.Sealed, er
 	return sealed, nil
 }
 
-// openAttrs returns the attributes of r, and false when no key opens them, which
-// ends the use of the session: a value that was moved or altered is not told
-// from one under a key that was dropped.
-func (m *Manager) openAttrs(r *Record) (Attrs, bool) {
+// openAttrs returns the attributes of r, and false when they do not open under the
+// key they name, which ends the use of the session: they were moved or altered. A
+// key the ring lacks is an infrastructure failure.
+func (m *Manager) openAttrs(r *Record) (Attrs, bool, error) {
 	a := Attrs{Version: r.AttrsVersion, Rev: r.AttrsRev}
 	if len(r.Attrs) == 0 {
-		return a, true
+		return a, true, nil
+	}
+	if err := m.judgeable("the sealed attributes", r.Attrs); err != nil {
+		return Attrs{}, false, err
 	}
 	data, err := m.cfg.Ring.Open(purposeAttrs, owner(r.Subject, r.Family, r.AttrsVersion), r.Attrs)
 	a.Data = data
-	return a, err == nil
+	return a, err == nil, nil
 }
 
 // SetAttrs seals a and writes it by compare-and-set on a.Rev.

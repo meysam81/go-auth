@@ -34,8 +34,8 @@
 // block that commits before the second reading is seen by it. A revoke of the
 // subject ends a family that is written, and a revoke that lands before Create
 // finds none: without a change or a block beside it, that Mint goes on, as a
-// sign-in that starts after the revoke does. Each reading is judged in one order: the stamp, that every proof is still held and
-// backs its method, the account check, and the strength the held credentials and
+// sign-in that starts after the revoke does. Each reading is judged in one order: that every proof is still held and
+// backs its method, the stamp, the account check, and the strength the held credentials and
 // the application require. A refresh, a re-authentication and a restamp make the
 // same two readings.
 //
@@ -71,6 +71,14 @@
 // it: [Manager.ConfirmTicket] and a second request that asserts the key carry it
 // over.
 //
+// # Sessions of another system
+//
+// [Manager.Adopt] moves a live session of another system in, so that its client goes on
+// with the cookie it holds. It moves each one once: a backfill can run again after a key
+// rotation, and on several instances, and brings no session back that was ended here. Until
+// every session was moved, end one in the other system as well: one that was not moved yet
+// cannot be ended here.
+//
 // # Errors
 //
 // A refused Verify, VerifyFamily or Refresh matches [ErrInvalidSession]; a refused
@@ -78,7 +86,7 @@
 // [ErrRefused]. ErrRetry and [ErrConflict] ask for another try. Any other error is an
 // infrastructure failure: answer it as a fault, never as a sign-out, whatever it
 // wraps. A stored state or proof kind, and an outcome of Rotate, that this release
-// does not define is one. An error of a store, the reader or the account check that
+// does not define is one, and so is a value under a key the ring lacks. An error of a store, the reader or the account check that
 // carries a sentinel of any package of this module but store.ErrNotFound is kept as
 // text only, so an outage matches none of them. The one exception is an answer:
 // ErrPurged from Create, with no other sentinel beside it. An event that cannot be
@@ -128,20 +136,23 @@
 //     gains MFA only so, and keeps it only so once one of its passkeys is gone. Give
 //     Restamp a Before read before the write.
 //  11. Call [Manager.Sweep] at least once a minute: until then the newest rotated
-//     token of a family keeps the live one sealed beside it. Instances that share
+//     token of a family keeps the live one sealed beside it. A run that its deadline cut
+//     off is repeated, and the stores of this module go on from what it did. Instances that share
 //     a store use one rotation policy.
 //  12. Use one Manager per session store. After a credential store was restored
 //     from a backup, revoke every session: it brought old epochs back.
 //
 // Removing expired and ended families and stale pending ones is the application's
 // housekeeping. Never remove the tombstone of an erased subject, nor a rotated
-// token of a live family, which is what reuse is detected by.
+// token of a live family, which is what reuse is detected by, nor an adopted family before
+// its ExpiresAt, ended or not: the row is what refuses to adopt the session again.
 //
 // # Persisted formats
 //
 //	token                32 random bytes, unpadded base64url; never stored
 //	token digest         keyring.Digest of the token string, purpose session.token
-//	family id            16 random bytes, unpadded base64url
+//	family id            16 random bytes, unpadded base64url; of an adopted session the first
+//	                     16 of SHA-256 over Frame("go-auth/session/adopted/v1", token)
 //	fingerprint          base64url of a keyring.Digest, purpose session.fingerprint, of
 //	                     Frame(subject, epoch as 8 bytes, one part per kind that holds something),
 //	                     each part Frame(kind as 1 byte, ids in byte order)
@@ -153,15 +164,22 @@
 //
 // Integers are big-endian. The numbers of State, TokenState and amr.InputKind are
 // persisted. Deploy a new ring key to every instance as verify-only before it
-// becomes active, and retire a key only when everything made under it has expired:
-// a session under a key the ring lacks is refused, and nothing is revoked for it.
+// becomes active. An instance whose ring lacks the key of a stored value, or of a value a
+// request carries, answers an infrastructure failure: it refuses nobody, writes nothing and
+// records nothing. A token names no key, so there it is unknown: Verify and Refresh refuse
+// it, and End answers nil and ends nothing, so the session lives until another instance
+// ends it or it expires. Retire a key only when every session that began or was refreshed under
+// it has expired. A session that goes on under a newer key is no reason to go sooner: the
+// tokens it rotated under the old one are unknown from then on, and the reuse of a stolen one
+// ends nothing.
 //
 // # Limits
 //
 // A stolen cookie works until the session ends or its reuse is detected: tokens
 // are not bound to a key or a device. There is no limit on concurrent sessions,
 // no cache and no second lifetime profile; the first is built from List and
-// Revoke, the last from a second Manager and store. A response lost after a
+// Revoke, the last from a second Manager and store. Have such a limit: RevokeSubject and
+// List work through every session of the subject, ended ones too until they are swept. A response lost after a
 // re-authentication, or for longer than the grace window after a refresh, signs
 // the user out. The revision of the attributes is not authenticated: whoever
 // writes the database can put back an older sealed value of the same family.

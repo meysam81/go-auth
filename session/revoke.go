@@ -18,6 +18,12 @@ var (
 // End revokes the family a token belongs to, whatever the token's state. It is
 // the logout path. It returns nil for a token that names nothing.
 //
+// A token carries no key id. An instance whose ring lacks the key that a session was
+// written under cannot find that session, so its End answers nil too, and the session
+// lives until another instance ends it or it expires. The rule that prevents this: a key
+// reaches every instance before any instance writes under it. End answers nil as well for
+// a session of another system that [Manager.Adopt] has not moved yet.
+//
 // It applies no limit, fingerprint or account check, so a logout works with a
 // stale cookie, beside a running refresh, and after somebody else rotated the
 // token. An error that matches only [audit.ErrNotRecorded] means that the session
@@ -160,7 +166,10 @@ func (m *Manager) Purge(ctx context.Context, p Purger, subject string, now time.
 // Sweep erases sealed successors whose grace window has closed.
 //
 // Call it on a timer, at least once a minute: the interval bounds how long the
-// live token of a family stays recoverable from the database and the ring.
+// live token of a family stays recoverable from the database and the ring. When its
+// deadline cuts it off, what it erased stays erased, and the stores of this module go on
+// from there in the next run. The bound is then the time until a run has come round to
+// the family again.
 func (m *Manager) Sweep(ctx context.Context, r Rotator, now time.Time) (int, error) {
 	now, err := m.enter(now)
 	switch {
@@ -176,20 +185,4 @@ func (m *Manager) Sweep(ctx context.Context, r Rotator, now time.Time) (int, err
 		return 0, infra("erase the successors", err)
 	}
 	return erased, nil
-}
-
-// Digest returns the stored form of a token string under the active key, for an
-// application that writes families from an existing session table.
-func (m *Manager) Digest(token keyring.Secret) (keyring.Digest, error) {
-	if err := m.ready(); err != nil {
-		return nil, err
-	}
-	if !validToken(token.Reveal()) {
-		return nil, errors.New("session: a token is 22 to 128 base64url characters")
-	}
-	d, err := m.cfg.Ring.Digest(purposeToken, []byte(token.Reveal()))
-	if err != nil {
-		return nil, infra("digest the token", err)
-	}
-	return d, nil
 }

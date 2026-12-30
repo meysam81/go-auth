@@ -96,7 +96,7 @@ func TestReplay_PastDeadlineNoToken(t *testing.T) {
 	})
 }
 
-// A key this instance has not received yet, or has dropped, is no theft.
+// A successor that was altered in the database is no theft.
 func TestReplay_UnopenableNeverRevokes(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)

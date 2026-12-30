@@ -31,7 +31,9 @@ type ReauthRequest struct {
 	// Token and Ticket are set together, by the confirming request of a subject's
 	// first passkey only. Token replaces the verification of this request by the
 	// session middleware and must be the current token of Family. Ticket is what
-	// ConfirmTicket sealed in the registration request.
+	// ConfirmTicket sealed in the registration request. Keep it on the server: one that
+	// names a key the ring lacks is an infrastructure failure, which records no event,
+	// where any other that does not open is a refusal, which does.
 	Token  keyring.Secret
 	Ticket keyring.Sealed
 }
@@ -246,8 +248,14 @@ func (m *Manager) live(ctx context.Context, st Store, family, subject string, no
 	if err != nil {
 		return Record{}, Attrs{}, err
 	}
-	attrs, ok := m.openAttrs(&r)
-	if !ok || m.usable(&r, now) != audit.NoReason {
+	if m.usable(&r, now) != audit.NoReason {
+		return Record{}, Attrs{}, m.refuse(ctx, r.Family, audit.ReasonNotActive, "")
+	}
+	attrs, ok, err := m.openAttrs(&r)
+	if err != nil {
+		return Record{}, Attrs{}, err
+	}
+	if !ok {
 		return Record{}, Attrs{}, m.refuse(ctx, r.Family, audit.ReasonNotActive, "")
 	}
 	return r, attrs, nil
@@ -270,7 +278,7 @@ func (m *Manager) added(ctx context.Context, st Store, cr CredentialReader, req 
 	if err != nil {
 		return refused(err)
 	}
-	err = m.known(r.Fingerprint)
+	err = m.judgeable("the stored fingerprint", digestOf(r.Fingerprint))
 	if err != nil {
 		return refused(err)
 	}

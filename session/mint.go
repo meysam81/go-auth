@@ -227,6 +227,9 @@ func random(n int) string {
 // newToken returns a token and its digest.
 func (m *Manager) newToken() (string, keyring.Digest, error) {
 	token := random(tokenBytes)
-	d, err := m.Digest(keyring.NewSecret(token))
-	return token, d, err
+	d, err := m.cfg.Ring.Digest(purposeToken, []byte(token))
+	if err != nil {
+		return "", nil, infra("digest the token", err)
+	}
+	return token, d, nil
 }

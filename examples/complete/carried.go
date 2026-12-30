@@ -9,7 +9,6 @@ import (
 	"github.com/meysam81/go-auth/v2/amr"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/session"
-	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/totp"
 )
 
@@ -112,7 +111,10 @@ type oldSession struct {
 // backfill moves a session, and reports false for one that is not moved: one whose proofs
 // the account no longer holds, and one that is weaker than a sign-in must be now. Nothing
 // asks later: Verify compares the stamp and never the strength, so a session from a password
-// alone would go on beside a second factor.
+// alone would go on beside a second factor. It may run any number of times: one that was moved
+// before is not moved again, also when it was signed out here in between. Until every session
+// was moved, a sign-out and a change of a credential end the session in the old system too:
+// here nothing finds one that was not moved, and the next run would move it.
 func (a *app) backfill(ctx context.Context, old *oldSession) (bool, error) {
 	// The stamp is read first, as at a sign-in: a factor enrolled after it refuses the session.
 	stamp, err := a.sessions.Fingerprint(ctx, a, old.Subject)
@@ -127,28 +129,11 @@ func (a *app) backfill(ctx context.Context, old *oldSession) (bool, error) {
 	if !ok || !policy.Backed(old.Methods, held, h.state) || !policy.Satisfies(old.Methods, h.state.Floor()) {
 		return false, nil
 	}
-	digest, err := a.sessions.Digest(old.Cookie)
-	if err != nil {
-		return false, err
-	}
-	now := a.now()
-	family, err := store.NewFlowID()
-	if err != nil {
-		return false, err
-	}
-	// A new family begins pending, whoever writes it.
-	err = a.sessionStore.Create(ctx, session.Record{
-		Family: family, Subject: old.Subject, State: session.StatePending, Generation: 1,
-		Methods: old.Methods, Proofs: held, Fingerprint: stamp,
-		AuthTime: old.AuthTime, CreatedAt: old.CreatedAt, ActivateBy: now.Add(time.Minute), LastSeenAt: now, ExpiresAt: old.ExpiresAt,
-	}, session.TokenRow{Digest: digest, Family: family, Generation: 1, State: session.TokenPending, CreatedAt: now}, now)
-	if errors.Is(err, store.ErrDuplicate) || errors.Is(err, session.ErrPurged) {
-		return false, nil // moved before, or an account that is gone
-	}
-	if err != nil {
-		return false, err
-	}
-	return a.sessionStore.Activate(ctx, session.Activation{Family: family, Digest: digest}, now)
+	// It is moved once, whatever became of it since and whichever keys the ring holds by then.
+	return a.sessions.Adopt(ctx, a.sessionStore, session.AdoptRequest{
+		Token: old.Cookie, Subject: old.Subject, Methods: old.Methods, Proofs: held, Since: stamp,
+		AuthTime: old.AuthTime, CreatedAt: old.CreatedAt, ExpiresAt: old.ExpiresAt,
+	}, a.now())
 }
 
 // backing names the credentials behind the methods of an old session. The other system did

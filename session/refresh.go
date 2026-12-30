@@ -53,15 +53,15 @@ func (m *Manager) Refresh(ctx context.Context, st RotatingStore, cr CredentialRe
 	if reason := m.usable(&r, c.now); reason != audit.NoReason {
 		return Issued{}, m.invalid(ctx, r.Family, reason)
 	}
-	err = m.known(r.Fingerprint)
+	err = m.judgeable("the stored fingerprint", digestOf(r.Fingerprint))
 	if err != nil {
 		return Issued{}, err
 	}
-	attrs, ok := m.openAttrs(&r)
-	if !ok {
+	attrs, ok, unread := m.openAttrs(&r)
+	if unread == nil && !ok {
 		return Issued{}, m.invalid(ctx, r.Family, audit.ReasonMalformed)
 	}
-	f := &refresh{Manager: m, call: c, st: st, cr: cr, ad: ad, family: &r, attrs: attrs, presented: &t, basis: &basis{
+	f := &refresh{Manager: m, call: c, st: st, cr: cr, ad: ad, family: &r, attrs: attrs, unread: unread, presented: &t, basis: &basis{
 		phase: PhaseRefresh, subject: r.Subject, methods: r.Methods, proofs: r.Proofs,
 		since: r.Fingerprint, standIn: r.FederatedStandIn,
 	}}
@@ -84,6 +84,7 @@ type refresh struct {
 	ad        Admitter
 	family    *Record
 	attrs     Attrs
+	unread    error // why this instance cannot read the attributes; it hands out no token then
 	presented *TokenRow
 	basis     *basis
 }
@@ -95,6 +96,9 @@ func (f *refresh) rotate(ctx context.Context) (Issued, error) {
 	}
 	if _, err := f.admitted(ctx); err != nil {
 		return Issued{}, err
+	}
+	if f.unread != nil { // after what refuses, and before anything is written
+		return Issued{}, f.unread
 	}
 	token, row, res, err := f.next(ctx)
 	if err != nil {
@@ -193,15 +197,21 @@ func (f *refresh) replay(ctx context.Context, res RotateResult) (Issued, error) 
 	if err := f.answered(&res); err != nil {
 		return Issued{}, err
 	}
+	if err := f.judgeable("the sealed successor", res.Successor); err != nil {
+		return Issued{}, err
+	}
 	token, err := f.cfg.Ring.Open(purposeSuccessor, f.between(res.SuccessorDigest), res.Successor)
 	if err != nil {
-		return Issued{}, ErrRetry // a key that was dropped, or not received yet, is no sign of theft
+		return Issued{}, ErrRetry // a successor that was altered is no sign of theft
 	}
 	if !f.cfg.Ring.Verify(purposeToken, token, res.SuccessorDigest) {
 		return Issued{}, errors.New("session: the sealed successor is not the token of the digest beside it")
 	}
 	if _, err := f.admitted(ctx); err != nil {
 		return Issued{}, err
+	}
+	if f.unread != nil {
+		return Issued{}, f.unread
 	}
 	if err := f.refreshed(ctx, res.Generation, true); err != nil {
 		return Issued{}, err
