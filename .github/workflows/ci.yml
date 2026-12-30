@@ -318,6 +318,8 @@ jobs:
         run: .github/scheduled-report-test.sh
       - name: Test what each event of a pull request starts
         run: .github/ci-runs-test.sh
+      - name: Test which releases of redisstore are refused
+        run: .github/redisstore-release-test.sh
       # Also fails when a package has no line in .mutation-floor.
       - name: List the packages with a mutation floor
         id: mutation
@@ -910,7 +912,8 @@ jobs:
   # redisstore as its consumers get it: they ignore the `replace` that points at this
   # tree, so the library version it requires must exist and hold what it uses. The
   # check runs when a pull request changes that version or prepares a release, and
-  # passes without running otherwise: a skipped job would fail ci-gate.
+  # passes without running otherwise: a skipped job would fail ci-gate. A release also
+  # needs that version to be a released one (.github/redisstore-release.sh).
   redis-release:
     if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
     permissions:
@@ -934,13 +937,18 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Setup Go
-        if: steps.changed.outputs.run == 'true'
+        if: github.event_name == 'pull_request'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: redisstore/go.mod
           cache-dependency-path: |
             go.sum
             redisstore/go.sum
+      # The first parent of the merge commit is the base, as in api-diff. origin is read
+      # without a token.
+      - name: A release of redisstore requires a released library
+        if: github.event_name == 'pull_request'
+        run: .github/redisstore-release.sh HEAD^1
       - name: Start the server
         if: steps.changed.outputs.run == 'true'
         run: .github/redis-server.sh single redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
