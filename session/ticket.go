@@ -145,6 +145,10 @@ func (m *Manager) confirm(ctx context.Context, c *call, st Store, req *ReauthReq
 	if err != nil || row.Family != r.Family || row.State != TokenCurrent {
 		return unknown()
 	}
+	err = m.judgeable("the ticket", req.Ticket)
+	if err != nil {
+		return err
+	}
 	t, ok := m.openTicket(req, r, c.now)
 	if !ok {
 		return m.refuse(ctx, r.Family, audit.ReasonCredentialChanged, "")

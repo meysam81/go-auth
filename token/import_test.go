@@ -139,6 +139,33 @@ func TestImport_SpentSecretNeverRevives(t *testing.T) {
 	}
 }
 
+// What is left, pinned as documented: an instance whose ring lacks the key of the first
+// import sees neither that import nor that the secret was spent. With the key in its ring,
+// which is there before any instance writes under it, the second import is refused.
+func TestImport_WithoutTheKeyOfTheFirstImportSeesNone_CWE294(t *testing.T) {
+	t.Parallel()
+	k1, k2 := keyOf(t, "k1"), keyOf(t, "k2")
+	promoted, behind, received := bare(t, k2, k1), bare(t, k1), bare(t, k1, k2)
+	st := newSpy()
+	req := importRequest(hex.EncodeToString(random(t, 32)))
+	if err := promoted.Import(t.Context(), st, req, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := promoted.Consume(t.Context(), st, req.Token, now); err != nil {
+		t.Fatal(err)
+	}
+	wantAlreadyMoved(t, "where the key was received", received.Import(t.Context(), st, req, now))
+	g, err := received.Consume(t.Context(), st, req.Token, now)
+	wantRefused(t, "where the key was received", g, err)
+
+	if err = behind.Import(t.Context(), st, req, now); err != nil {
+		t.Fatalf("the documentation says that this import is not refused: %v", err)
+	}
+	if g, err = behind.Consume(t.Context(), st, req.Token, now); err != nil || g.Subject != subject {
+		t.Errorf("the documentation says that this is granted: %+v, %v", g, err)
+	}
+}
+
 // The attack: a faulty move takes one secret in for two accounts at once, from two
 // instances with another active key, and its holder is let into the one that the
 // store finds first (confused deputy, CWE-441). Two rows cannot say whose it is,

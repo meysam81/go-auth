@@ -203,12 +203,11 @@ func TestReauth_TicketBoundToFamilyGenerationProofAndWindow(t *testing.T) {
 	w.refusedConfirm("another subject", theirs, base, audit.ReasonCredentialChanged)
 	w.st.doctor = nil
 
-	k2 := newWorld(t, func(c *session.Config) { c.Ring = newRing(t, newKey(t, "k2", keyring.Active)) })
-	foreign, err := k2.ring.Seal("session.confirm", keyring.Frame([]byte(w.subject), []byte(i.Session.Family)), []byte("x"))
+	foreign, err := newRing(t, newKey(t, "k1", keyring.Active)).Seal("session.confirm", keyring.Frame([]byte(w.subject), []byte(i.Session.Family)), []byte("x"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.refusedConfirm("a key the ring dropped", w.confirm(i, foreign), base, audit.ReasonCredentialChanged)
+	w.refusedConfirm("another key of that id", w.confirm(i, foreign), base, audit.ReasonCredentialChanged)
 	garbage, err := w.ring.Seal("session.confirm", keyring.Frame([]byte(w.subject), []byte(i.Session.Family)), []byte("x"))
 	if err != nil {
 		t.Fatal(err)

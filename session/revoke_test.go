@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/meysam81/go-auth/v2/amr"
 	"github.com/meysam81/go-auth/v2/audit"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/session"
@@ -320,46 +319,6 @@ func TestSweep_Cutoff(t *testing.T) {
 	}
 	if _, err = w.verify(next.Token, base); err != nil {
 		t.Errorf("the head after a sweep: %v", err)
-	}
-}
-
-// An application that already has sessions moves them over without signing
-// anybody out.
-func TestDigest_AdoptsExistingTokens(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t)
-	for _, n := range []int{22, 128} {
-		token := keyring.NewSecret(strings.Repeat("Ab3_-", 26)[:n])
-		d, err := w.m.Digest(token)
-		if err != nil {
-			t.Fatal(err)
-		}
-		family := randomID(t, "adopted-")
-		r := session.Record{
-			Family: family, Subject: w.subject, State: session.StatePending, Generation: 1, Methods: []amr.Method{amr.PWD},
-			Proofs: []amr.Proof{{Kind: amr.PasswordInput, ID: w.pwd}}, Fingerprint: w.since(), AuthTime: exact, CreatedAt: exact,
-			ActivateBy: exact.Add(time.Minute), LastSeenAt: exact, ExpiresAt: exact.Add(lifetime),
-		}
-		row := session.TokenRow{Digest: d, Family: family, Generation: 1, State: session.TokenPending, CreatedAt: exact}
-		if err = w.st.mem.Create(w.ctx, r, row, exact); err != nil {
-			t.Fatal(err)
-		}
-		if ok, failed := w.st.mem.Activate(w.ctx, session.Activation{Family: family, Digest: d}, exact); !ok || failed != nil {
-			t.Fatal(ok, failed)
-		}
-		if _, err = w.verify(token, base); err != nil {
-			t.Errorf("an adopted token of %d characters: %v", n, err)
-		}
-		if _, err = w.tryRefresh(token, base); err != nil {
-			t.Errorf("its refresh: %v", err)
-		}
-	}
-	for _, token := range []string{"", strings.Repeat("a", 21), strings.Repeat("a", 129), strings.Repeat("a", 42) + "="} {
-		d, err := w.m.Digest(keyring.NewSecret(token))
-		requireInfra(t, "a token outside the grammar", err)
-		if d != nil {
-			t.Error("a digest beside the error")
-		}
 	}
 }
 

@@ -81,7 +81,7 @@ func (p Provider) discoveryURL() string {
 // Discovery section 4.3).
 func (c *Client) metadata(ctx context.Context, p Provider, now time.Time) (metadata, error) {
 	at := place{kind: metadataDocument, url: p.discoveryURL()}
-	doc, err := c.documents.get(ctx, at, now, func(ctx context.Context) (*document, error) {
+	doc, err := c.documents.get(ctx, p.ID, at, now, func(ctx context.Context) (*document, error) {
 		body, err := c.read(ctx, at.url)
 		if err != nil {
 			return nil, passed("read the discovery document", err)

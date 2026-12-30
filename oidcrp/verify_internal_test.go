@@ -90,12 +90,12 @@ func TestSigned_AtMostEightChecks(t *testing.T) {
 			}
 		}
 		c := &Client{documents: newDocuments(time.Hour)}
-		c.documents.hold(at, sets[0])
+		c.documents.hold(p.ID, at, sets[0])
 		ended := make(chan struct{})
 		close(ended)
 		c.documents.inflight[at] = &fetching{done: ended, doc: sets[1]}
 		reads := 0
-		payload, err := c.signed(waiting{t.Context(), func() { reads++; c.documents.hold(at, sets[2]) }}, p, metadata{jwks: at.url}, raw, instant)
+		payload, err := c.signed(waiting{t.Context(), func() { reads++; c.documents.hold(p.ID, at, sets[2]) }}, p, metadata{jwks: at.url}, raw, instant)
 		if accepted {
 			if err != nil || payload == nil {
 				t.Errorf("signed by key %d: %v", signerAt, err)

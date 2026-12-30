@@ -188,9 +188,11 @@ func FuzzKeySet(f *testing.F) {
 }
 
 // overBound walks valid JSON token by token and reports whether an object or an array has
-// more than most entries. It shares no code with bounded.
+// more than most entries. It shares no code with bounded. A number stays text, because
+// one that no float64 holds is valid JSON and would end the walk.
 func overBound(given []byte, most int) bool {
 	d := json.NewDecoder(bytes.NewReader(given))
+	d.UseNumber()
 	type level struct {
 		object bool
 		tokens int
@@ -233,7 +235,7 @@ func FuzzBounded(f *testing.F) {
 			for _, text := range [][]byte{text, slices.Concat([]byte(`{"a":[`), text, []byte(`,0],"b":0}`))} {
 				got := bounded(text)
 				if json.Valid(text) && got == overBound(text, maxMembers) {
-					t.Errorf("bounded(%.60q, %d copies) = %v", given, copies, got)
+					t.Errorf("bounded(%.60q of %d bytes, %d copies) = %v", given, len(given), copies, got)
 				}
 			}
 		}

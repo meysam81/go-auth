@@ -7,6 +7,48 @@ prereleases of v2, then [from v1 to v2](#from-v1-to-v2).
 
 Newest first.
 
+### Sessions adopted once, values under a key the ring lacks, and bounded caches
+
+`session.Manager.Digest` is gone; `session.Manager.Adopt` takes its place. No other signature, no store method and no
+stored value changes. `sqlstore` gains a schema step.
+
+- A backfill of sessions from another system calls `Adopt` for each of them, where it called `Digest` and then `Create`
+  and `Activate` of the store: pass the cookie value, the methods and proofs, the fingerprint and the three instants. It
+  answers false for a session that was moved before. A digest names the key that made it, so a backfill that ran again
+  after a key was promoted took a session it had moved before for a new one, and one that was signed out in between
+  worked again. `Adopt` gives the family an id that is made of the cookie value without a key, so that cannot happen
+  under any ring. Sessions that you moved with `Digest` are recognized while the ring holds the key they were moved
+  under: before you retire that key, stop running the backfill or remove the ended sessions from its source.
+  Give each session the same `ExpiresAt` on every run, and adopt only values from a cryptographic random source.
+- Until the backfill is complete, end a session in the other system as well: on a sign-out, on a revoke and on every
+  change of a credential. `End` answers nil for a cookie that was not moved yet and `RevokeSubject` does not reach its
+  session, so the next run would move it and the cookie would work. That is not new.
+- `session`: a value under a key the ring lacks is now a fault, which matches no sentinel and records no event. Before,
+  a `Since` and a `Ticket` were `ErrRefused` with `credential_changed`, sealed attributes were `ErrInvalidSession`, and
+  a sealed successor was `ErrRetry`. You see it only when a key became active before every instance had it, or after
+  a rollback to a ring without it.
+- `session.Manager.End` still answers nil for a token that names no session. A token carries no key id, so an instance
+  whose ring lacks the key that a session was written under cannot find that session: a sign-out there ends nothing, and
+  the session lives until another instance ends it or it expires. Ship a key to every instance before any instance
+  writes under it, and this does not happen.
+- `token.Manager.Import`: run it only where the ring holds every key in use. An instance that lacks the key of the first
+  import does not see that import, and a second one there lets a spent secret be used once more. That is not new.
+- `keyring`: retire a key only when every session that was refreshed under it has expired. A refresh gives a session a
+  token of the new key, but the tokens rotated under the old one are then unknown, and a stolen one no longer ends the
+  session. The package comment says so now; the behavior is not new.
+- `oidcrp`: after a request for a provider's key set failed, a sign-in whose key is not in the held set is an outage
+  until a set was read, a minute at most. It was `ErrInvalidCallback`, with a refusal in the log. No more requests are
+  made than before.
+- `oidcrp`: the cache of discovery documents and key sets holds at most 16 MiB, and 256 KiB of it for one provider. A
+  document over that is still used, and read again for every call: only one with an id or a name of more than a hundred
+  kilobytes gets there.
+- `redisstore.SessionStore.EraseSuccessors`, and so `session.Manager.Sweep`, goes on where a call that was cut off
+  stopped. Keep one `SessionStore` for the life of the process. A call after one that was cut off can take up to twice
+  as long as a whole one. A family the server cannot read is still an error, and no longer holds up the others.
+- `sqlstore`: step 2 of the schema adds two indexes, for `DeleteSubject` and for the sweep of the counters of
+  challenges. `Migrate` applies it; writes to the two tables wait while PostgreSQL builds them. With a migrator of your
+  own, copy the step from `Schema`. A release that knows step 1 goes on working beside it.
+
 ### `mfa` leaves a session with the passkey that verified the user
 
 `session.ReauthRequest` gains one optional field, `UserVerified`. No other signature and no stored format changes.
@@ -418,32 +460,35 @@ application checks them with code of its own, or people ask for a new link.
 
 v1.1.0 and v1.1.1 stored the token itself. `Import` takes such a token into a manager without a `Config.Prefix`
 (`TestImport_TokenOfVersion1` of `token`); v1 stored no time of issue, so `IssuedAt` is the stored expiry less the
-lifetime you had configured.
+lifetime you had configured. It refuses an `ExpiresAt` more than 30 days ahead (`TestImport_RefusesBadRequest` of
+`token`): for a token with a longer lifetime give an earlier one, or let people ask for a new link.
 
 #### Sessions
 
 v1 looks a session up by its id, by default 32 random bytes in base64url. v2 stores a keyed digest of the token. Without
-a move everyone signs in once. To keep people signed in, write a family for each live session:
+a move everyone signs in once. To keep people signed in, call `session.Manager.Adopt` for each live session:
 
-- `session.Manager.Digest` of the old id is the digest of the token row, and the cookie value goes on working. The id
-  must be 22 to 128 base64url characters, which a `Config.SessionIDBytes` of 16 to 96 gives, and the cookie a name
-  that you still read.
-- The record needs the methods of the sign-in and the exact credentials behind them. v1 recorded neither. **Do not move
+- `Token` is the old id, and the cookie value goes on working. The id must be 22 to 128 base64url characters, which a
+  `Config.SessionIDBytes` of 16 to 96 gives, and the cookie a name that you still read.
+- It moves each session once, so the backfill can run again: it answers false for one that was moved before, also when
+  that one was signed out since (`TestBackfill_AfterAPromotionRevivesNoSignedOutSession_CWE613`).
+- **Until every session was moved, end one in v1 as well**, on a sign-out and on every change of a credential. v2 cannot
+  end a session that was not moved yet, and the next run would move it.
+- The request needs the methods of the sign-in and the exact credentials behind them. v1 recorded neither. **Do not move
   a session whose proofs you cannot name.**
 - **Do not move a session that is weaker than a sign-in must be now.** Ask `amr.Policy.Backed` against the present state, and
   `amr.Policy.Satisfies` with its `Floor()`. `Verify` never asks for the floor, so a session from a password alone
   would go on beside a second factor (`TestBackfill_BelowFloorNotMoved`).
 - `CreatedAt` and `AuthTime` are those of the original sign-in, never of the move: whatever asks how fresh a sign-in is,
   such as `amr.Fresh`, reads them. One you do not know is an instant long past.
-- `FederatedStandIn` is true only when you know that a provider allowed to stand in let the session in. Measure such a
-  session against `amr.AnyFactor` in place of the floor, as `Mint` does for a federated method when the `Admitter`
-  answers `FederatedStandsIn`.
-- `Fingerprint` is what `session.Manager.Fingerprint` answers for the subject. Read it before the state that you judge
-  the session by (`TestBackfill_FactorEnrolledBetweenTheReadings`). If a record without one is stored, every request
-  with its cookie is a server error (`TestBackfill_WithoutAFingerprintEveryRequestFails`).
-- `ExpiresAt` is the instant you choose; no request compares it with `Config.Lifetime`. `backfill` in `carried.go` shows
-  the other fields that a record must have.
-- Write the family as pending with `Store.Create`, then call `Store.Activate`.
+- `Adopt` has no field for `FederatedStandIn`. Do not move a session that would meet the floor only because a provider
+  was allowed to stand in for the second factor: its person signs in again.
+- `Since` is what `session.Manager.Fingerprint` answers for the subject. Read it before the state that you judge
+  the session by (`TestBackfill_FactorEnrolledBetweenTheReadings`). `Adopt` refuses a request without one. If you write
+  a family yourself, one without it makes every request with its cookie a server error
+  (`TestBackfill_WithoutAFingerprintEveryRequestFails`).
+- `ExpiresAt` is the instant you choose, the same on every run; no request compares it with `Config.Lifetime`. `backfill`
+  in `carried.go` is an example.
 
 #### JSON Web Tokens
 

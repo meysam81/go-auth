@@ -264,6 +264,17 @@
 // ending the old one, the answer is an empty list although the subject was signed in all
 // the time. List is for showing sessions: to end them call RevokeSubject, which notices.
 //
+// # Sweeping the sealed successors
+//
+// EraseSuccessors looks at every session on the server, one command for each: 100,000 took
+// from 10 to 26 seconds on a shared machine. A call that its deadline cuts off is no loss.
+// The next one goes on where it stopped, so that every session is reached within the
+// commands of one pass, whatever part of a pass each call has the time for: with a deadline
+// of one second those 100,000 took 15 calls on a single node and 9 on a cluster of one
+// (measured on 8.12.2). Until a session is reached its live token can be read by whoever
+// holds the server and the ring, so give the calls of a minute the time of a pass, or make
+// them more often. The place is kept in the [SessionStore] and lost with it.
+//
 // # Moving the sessions to another node of a cluster
 //
 // All sessions are in one slot. From the moment that slot is marked as moving to another

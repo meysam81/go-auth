@@ -98,22 +98,25 @@ func (m *Manager) matches(subject string, s amr.CredentialState, ref amr.Fingerp
 	return err == nil && m.cfg.Ring.Verify(purposeFingerprint, message(subject, s), d)
 }
 
-// keyOf returns the key id a stored fingerprint names, false when it is not the
-// encoding of a digest.
-func keyOf(ref amr.Fingerprint) (string, bool) {
+// digestOf returns the digest ref encodes, nil when it encodes none.
+func digestOf(ref amr.Fingerprint) keyring.Digest {
 	d, err := strict.DecodeString(string(ref))
 	if err != nil {
-		return "", false
+		return nil
 	}
-	return keyring.Digest(d).KeyID()
+	return d
 }
 
-// known returns an infrastructure failure when the ring lacks the key the stored
-// fingerprint names. An instance that has not received a new key yet fails its
-// requests without ending anything.
-func (m *Manager) known(ref amr.Fingerprint) error {
-	if id, ok := keyOf(ref); !ok || !m.keys[id] {
-		return errors.New("session: the stored fingerprint names a key the ring does not hold")
+// keyed is a value that says which key made it.
+type keyed interface{ KeyID() (string, bool) }
+
+// judgeable returns an infrastructure failure when v names a key the ring lacks. An
+// instance that has not received a new key yet, or has dropped an old one too early,
+// cannot tell a good value from a bad one: it refuses nobody, writes nothing and records
+// no change of a credential. A value that names no key is the caller's to judge.
+func (m *Manager) judgeable(what string, v keyed) error {
+	if id, ok := v.KeyID(); ok && !m.keys[id] {
+		return errors.New("session: the key of " + what + " is not in the ring")
 	}
 	return nil
 }

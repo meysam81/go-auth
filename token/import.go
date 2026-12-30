@@ -27,8 +27,16 @@ type ImportRequest struct {
 // secret under any key of the ring, spent or not, the error matches
 // store.ErrDuplicate: the secret was moved before. Remove no key from the ring
 // while the plaintext source can still be read again, or a spent secret comes
-// back to life. Import logs nothing: it moves a grant that exists and makes
-// none.
+// back to life.
+//
+// The same happens on an instance whose ring lacks the key a secret was moved in
+// under, because it has not received that key yet or was rolled back: a second
+// Import there does not see the first, and a secret that was spent can be used once
+// more. Nothing in the store shows it. The rule of package keyring prevents it: a key
+// reaches every instance before any instance writes under it. Run Import on no
+// instance for which that does not hold.
+//
+// Import logs nothing: it moves a grant that exists and makes none.
 //
 // Move one secret in for exactly one subject: the store locks the subject and not
 // the secret, so two moves of one secret at once, for two subjects and by

@@ -171,9 +171,6 @@ func TestManager_NilAndZeroRefuse(t *testing.T) {
 		if _, err := m.Fingerprint(w.ctx, w.creds, w.subject); err == nil {
 			t.Errorf("%s: Fingerprint returned no error", name)
 		}
-		if _, err := m.Digest(keyring.NewSecret(strings.Repeat("a", 43))); err == nil {
-			t.Errorf("%s: Digest returned no error", name)
-		}
 		if got := m.Revocation(); got.Mode() != session.RevocationUnset || got.Bound() != 0 {
 			t.Errorf("%s: Revocation = %+v", name, got)
 		}
@@ -192,7 +189,12 @@ func everyMethod(w *world, req session.MintRequest, s session.Session, now time.
 	reauth := session.ReauthRequest{
 		Family: s.Family, Subject: s.Subject, Methods: req.Methods, Proofs: req.Proofs, Since: req.Since, AuthTime: req.AuthTime,
 	}
+	adopt := session.AdoptRequest{
+		Token: token, Subject: w.subject, Methods: req.Methods, Proofs: req.Proofs, Since: req.Since,
+		AuthTime: req.AuthTime, CreatedAt: req.AuthTime, ExpiresAt: base.Add(time.Hour),
+	}
 	return map[string]func() error{
+		"Adopt":          func() error { _, err := w.adopt(adopt, now); return err },
 		"Mint":           func() error { _, err := w.tryMint(req, now); return err },
 		"Verify":         func() error { _, err := w.verify(token, now); return err },
 		"VerifyFamily":   func() error { _, err := w.verifyFamily("family", now); return err },
@@ -242,7 +244,9 @@ func TestManager_NilDependencies(t *testing.T) {
 	req, ctx, tok := w.signIn(), w.ctx, i.Token
 	step := w.stepUp(i.Session, base)
 	restamp := session.RestampRequest{Family: i.Session.Family, Subject: w.subject, Before: w.creds.of(w.subject), Added: []amr.Proof{{Kind: amr.OtherInput, ID: []byte{1}}}}
+	adopt := w.carried()
 	for name, run := range map[string]func() error{
+		"Adopt":                   func() error { _, err := w.m.Adopt(ctx, nil, adopt, base); return err },
 		"Mint, store":             func() error { _, err := w.m.Mint(ctx, nil, w.creds, w.admit, req, base); return err },
 		"Mint, reader":            func() error { _, err := w.m.Mint(ctx, w.st, nil, w.admit, req, base); return err },
 		"Mint, admitter":          func() error { _, err := w.m.Mint(ctx, w.st, w.creds, nil, req, base); return err },

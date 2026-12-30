@@ -210,7 +210,7 @@ func TestSchema_DocumentedTextIsTheSchema(t *testing.T) {
 			indexes++
 		}
 	}
-	if tables != 15 || indexes != 11 {
-		t.Errorf("docs/design.md documents %d tables and %d indexes, want 15 and 11", tables, indexes)
+	if tables != 15 || indexes != 13 {
+		t.Errorf("docs/design.md documents %d tables and %d indexes, want 15 and 13", tables, indexes)
 	}
 }

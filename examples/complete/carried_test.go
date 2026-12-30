@@ -347,8 +347,9 @@ func TestBackfill_FactorEnrolledBetweenTheReadings(t *testing.T) {
 	}
 }
 
-// A moved session without the stamp of its account is stored and made active like any other,
-// and then every request with its cookie is a server error: no answer about the session.
+// A session that an application writes itself, without the stamp of its account, is stored and
+// made active like any other, and then every request with its cookie is a server error: no
+// answer about the session. Adopt refuses such a request.
 func TestBackfill_WithoutAFingerprintEveryRequestFails(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -360,7 +361,7 @@ func TestBackfill_WithoutAFingerprintEveryRequestFails(t *testing.T) {
 		t.Fatal("the account does not back a password")
 	}
 	cookie := rand.Text()
-	digest, err := w.app.sessions.Digest(keyring.NewSecret(cookie))
+	digest, err := w.app.ring.Digest("session.token", []byte(cookie))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,5 +424,44 @@ func TestMigration_RecoverKeepsASheetThatCanProve(t *testing.T) {
 	err := w.app.recoverAccount(t.Context(), a.id)
 	if h := a.holdings(); !errors.Is(err, errHasFactor) || h.sheet == nil || h.user.Invalidated {
 		t.Fatalf("recover answers %v, sheet kept %t, password ended %t", err, h.sheet != nil, h.user.Invalidated)
+	}
+}
+
+// The backfill runs again after a key of the ring was promoted, as on a redeploy during a
+// rotation. A session that was moved before is not moved a second time, and a cookie that
+// was signed out does not work again, neither beside the old key nor once that has left.
+func TestBackfill_AfterAPromotionRevivesNoSignedOutSession_CWE613(t *testing.T) {
+	t.Parallel()
+	k1 := keyring.Key{ID: "k1", Secret: randomKey(), State: keyring.Active}
+	k2 := keyring.Key{ID: "k2", Secret: randomKey(), State: keyring.Active}
+	w := newWorld(t, ringOf(t, k1))
+	a := w.account()
+	at := w.now().Add(-time.Hour).Truncate(time.Microsecond).UTC()
+	cookie := rand.Text()
+	old := &oldSession{
+		Cookie: keyring.NewSecret(cookie), AuthTime: at, CreatedAt: at, ExpiresAt: at.Add(12 * time.Hour), Subject: a.id,
+		Methods: []amr.Method{amr.PWD},
+	}
+	b := w.browser()
+	b.jar[sessionCookie] = cookie
+	captured := b.copied()
+	if moved, err := w.app.backfill(t.Context(), old); err != nil || !moved || !b.signedIn() {
+		t.Fatalf("the first run: moved %t, %v", moved, err)
+	}
+	promoted, alone := w.anotherWith(ringOf(t, k2, k1)), w.anotherWith(ringOf(t, k2))
+	if moved, err := promoted.app.backfill(t.Context(), old); err != nil || moved {
+		t.Errorf("a session that was moved before is moved a second time: %t, %v", moved, err)
+	}
+	if !b.on(promoted).signedIn() {
+		t.Error("the run after the promotion ended the session")
+	}
+	b.on(promoted).post("/signout", struct{}{}).want(http.StatusOK)
+	for name, instance := range map[string]*world{"the old ring": w, "promoted": promoted, "the old key gone": alone} {
+		if moved, err := instance.app.backfill(t.Context(), old); err != nil || moved {
+			t.Errorf("%s: a session that was signed out is moved again: %t, %v", name, moved, err)
+		}
+		if captured.on(instance).signedIn() {
+			t.Errorf("%s: the signed-out cookie is signed in again", name)
+		}
 	}
 }

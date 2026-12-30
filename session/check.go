@@ -112,12 +112,20 @@ func (m *Manager) check(ctx context.Context, cr CredentialReader, ad Admitter, b
 }
 
 // judge applies the check of one reading in its order and stops at the first
-// failure: the stamp, the proofs and what they back, the account check, the
+// failure: the proofs and what they back, the stamp, the account check, the
 // strength. A changed credential is therefore found before a floor it raised.
 func (m *Manager) judge(ctx context.Context, ad Admitter, b *basis, state amr.CredentialState) (verdict, error) {
 	v := verdict{state: state}
-	// Backed also requires every proof to be held and not suspended.
-	if !m.matches(b.subject, state, b.since) || !m.cfg.Policy.Backed(b.methods, b.proofs, state) {
+	// Backed also requires every proof to be held and not suspended. It needs no key, so
+	// it refuses before a stamp that this instance cannot judge is a fault.
+	if !m.cfg.Policy.Backed(b.methods, b.proofs, state) {
+		v.reason = audit.ReasonCredentialChanged
+		return v, nil
+	}
+	if err := m.judgeable("the fingerprint of the request", digestOf(b.since)); err != nil {
+		return verdict{}, err
+	}
+	if !m.matches(b.subject, state, b.since) {
 		v.reason = audit.ReasonCredentialChanged
 		return v, nil
 	}
@@ -259,7 +267,7 @@ func named(p *amr.Proof) bool {
 // wellFormedRecord judges the form of a record whose ids were compared. The
 // error names the field, never its value.
 func wellFormedRecord(r *Record) error {
-	_, stamped := keyOf(r.Fingerprint)
+	_, stamped := digestOf(r.Fingerprint).KeyID()
 	switch {
 	case r.State != StatePending && r.State != StateActive && r.State != StateRevoked:
 		return malformed("family", "State")

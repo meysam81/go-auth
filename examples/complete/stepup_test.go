@@ -204,20 +204,13 @@ func (a *account) graft(b *browser) {
 	}
 	ctx, now, app := a.w.t.Context(), a.w.now(), a.w.app
 	stamp := a.stamp()
-	cookie, family := rand.Text(), rand.Text()
-	digest, err := app.sessions.Digest(keyring.NewSecret(cookie))
-	if err != nil {
-		a.w.t.Fatal(err)
-	}
-	err = app.sessionStore.Create(ctx, session.Record{
-		Family: family, Subject: a.id, State: session.StatePending, Generation: 1, Methods: methods, Proofs: held, Fingerprint: stamp,
-		AuthTime: now, CreatedAt: now, ActivateBy: now.Add(time.Minute), LastSeenAt: now, ExpiresAt: now.Add(time.Hour),
-	}, session.TokenRow{Digest: digest, Family: family, Generation: 1, State: session.TokenPending, CreatedAt: now}, now)
-	if err != nil {
-		a.w.t.Fatal(err)
-	}
-	if ok, activateErr := app.sessionStore.Activate(ctx, session.Activation{Family: family, Digest: digest}, now); activateErr != nil || !ok {
-		a.w.t.Fatalf("activate: %t, %v", ok, activateErr)
+	cookie := rand.Text()
+	moved, err := app.sessions.Adopt(ctx, app.sessionStore, session.AdoptRequest{
+		Token: keyring.NewSecret(cookie), Subject: a.id, Methods: methods, Proofs: held, Since: stamp,
+		AuthTime: now, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+	}, now)
+	if err != nil || !moved {
+		a.w.t.Fatalf("the session of the set-up: %t, %v", moved, err)
 	}
 	b.jar[sessionCookie] = cookie
 	if !b.signedIn() {

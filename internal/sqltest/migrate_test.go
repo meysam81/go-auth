@@ -23,6 +23,9 @@ import (
 // libraryTables is how many tables Migrate creates: those of the steps and its own.
 const libraryTables = 15
 
+// newest is the schema version this release makes.
+const newest = 2
+
 func (p *pool) migrate(tb testing.TB) error {
 	tb.Helper()
 	return sqlstore.Migrate(tb.Context(), p.DB, p.d.dialect)
@@ -65,7 +68,7 @@ func TestMigrate_ConcurrentStarts(t *testing.T) {
 						t.Errorf("start %d: %v", i, err)
 					}
 				}
-				pools[0].requireVersion(t, 1)
+				pools[0].requireVersion(t, newest)
 				if n := pools[0].tables(t); n != libraryTables {
 					t.Errorf("%d tables, want %d", n, libraryTables)
 				}
@@ -102,7 +105,7 @@ func startsTogether(t *testing.T, d db, rules ...*rule) {
 	if lock != want || !slices.Equal(ran, wantRan) {
 		t.Errorf("the second start waited for the lock %q after %q, want %q after %q", lock, ran, want, wantRan)
 	}
-	admin.requireVersion(t, 1)
+	admin.requireVersion(t, newest)
 }
 
 func TestMigrate_SecondStartWaitsForTheLock(t *testing.T) {
@@ -213,8 +216,8 @@ func TestMigrate_StartsTogetherOnASQLiteFile(t *testing.T) {
 						t.Errorf("start %d again: %v", i, err)
 					}
 				}
-				if got, err := sqlstore.SchemaVersion(t.Context(), pools[0], sqlstore.SQLite); err != nil || got != 1 {
-					t.Fatalf("SchemaVersion = (%d, %v), want 1", got, err)
+				if got, err := sqlstore.SchemaVersion(t.Context(), pools[0], sqlstore.SQLite); err != nil || got != newest {
+					t.Fatalf("SchemaVersion = (%d, %v), want %d", got, err, newest)
 				}
 			}
 		})
@@ -419,7 +422,7 @@ func TestMigrate_TwiceChangesNothing(t *testing.T) {
 		if err := p.migrate(t); err != nil {
 			t.Fatal(err)
 		}
-		p.requireVersion(t, 1)
+		p.requireVersion(t, newest)
 		if n := p.count(t, "goauth_schema WHERE id = 1 AND readable_from = 1"); n != 1 {
 			t.Errorf("%d records of the version, want 1 that says readable from 1", n)
 		}
@@ -434,7 +437,7 @@ func TestMigrate_NewerSchema(t *testing.T) {
 		for _, tc := range []struct {
 			version, readable int
 			accepted          bool
-		}{{99, 1, true}, {99, 2, false}, {2, 2, false}, {-1, 0, false}, {1, 0, false}, {0, 1, false}} {
+		}{{99, 1, true}, {99, newest + 1, false}, {newest + 1, newest + 1, false}, {-1, 0, false}, {1, 0, false}, {0, 1, false}} {
 			setVersion(t, p, tc.version, tc.readable)
 			if err := p.migrate(t); (err == nil) != tc.accepted {
 				t.Errorf("version %d readable from %d: Migrate = %v, want accepted %v", tc.version, tc.readable, err, tc.accepted)
@@ -531,7 +534,7 @@ func TestSchemaVersion_Table(t *testing.T) {
 		if err := p.migrate(t); err != nil {
 			t.Fatal(err)
 		}
-		p.requireVersion(t, 1)
+		p.requireVersion(t, newest)
 		setVersion(t, p, 0, 0)
 		p.requireVersion(t, 0)
 		setVersion(t, p, -1, 0)
@@ -601,7 +604,7 @@ func TestMigrate_FailureLeavesNothing(t *testing.T) {
 		if event < 28 {
 			t.Errorf("%d events failed in turn, want one for each statement and both ends", event-1)
 		}
-		p.requireVersion(t, 1)
+		p.requireVersion(t, newest)
 		if n := p.tables(t); n != libraryTables {
 			t.Errorf("%d tables, want %d", n, libraryTables)
 		}
@@ -628,7 +631,7 @@ func TestMigrate_UsesTheSearchPath(t *testing.T) {
 	if err := p.migrate(t); err != nil {
 		t.Fatal(err)
 	}
-	p.requireVersion(t, 1)
+	p.requireVersion(t, newest)
 	if tables, rows := p.tables(t), p.count(t, "goauth_flows"); tables != libraryTables || rows != 0 {
 		t.Errorf("the other schema has %d tables and %d flows, want %d and none", tables, rows, libraryTables)
 	}
@@ -687,7 +690,7 @@ func TestMigrate_NeedsTheRightToCreate(t *testing.T) {
 	t.Parallel()
 	p := onPostgres.migrated(t, options{})
 	mustExec(t, p, `SET ROLE pg_read_all_data`)
-	p.requireVersion(t, 1)
+	p.requireVersion(t, newest)
 	if err := p.migrate(t); err == nil || !strings.Contains(err.Error(), "version table") {
 		t.Errorf("Migrate without the right to create = %v, want it to fail on the version table", err)
 	}

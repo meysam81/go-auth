@@ -1,13 +1,16 @@
 package sqlstore
 
 import (
-	_ "embed" // schema_v1.sql is embedded into schemaV1
+	_ "embed" // the steps are embedded from their files
 	"fmt"
 	"strings"
 )
 
 //go:embed schema_v1.sql
 var schemaV1 string
+
+//go:embed schema_v2.sql
+var schemaV2 string
 
 // Migration is one append-only schema step.
 type Migration struct {
@@ -28,6 +31,7 @@ func Schema(d Dialect) ([]Migration, error) {
 	}
 	return []Migration{
 		{Version: 1, Name: "every store of the library", Statements: statements(schemaV1, d), ReadableFrom: 1},
+		{Version: 2, Name: "the subject of a token and the end of a counter's window", Statements: statements(schemaV2, d), ReadableFrom: 1},
 	}, nil
 }
 

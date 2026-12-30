@@ -132,7 +132,7 @@ func TestKeys_DroppedKeyRefusesWithoutRevoking(t *testing.T) {
 	requireInfra(t, "a stamp", err)
 	// The rows are found by another key's digest only when the store is asked with
 	// it, so what the ring cannot read is shown to it here.
-	fresh, err := w.m.Digest(i.Token)
+	fresh, err := w.ring.Digest("session.token", []byte(i.Token.Reveal()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,11 +140,11 @@ func TestKeys_DroppedKeyRefusesWithoutRevoking(t *testing.T) {
 	stale := w.creds.of(w.subject)
 	w.st.doctor = func(r *session.Record, _ *session.TokenRow) { r.Fingerprint = stamp }
 	_, err = w.verifyFamily(i.Session.Family, base)
-	w.requireRefusal("attributes", err, session.ErrInvalidSession, audit.ReasonMalformed, i.Session.Family)
+	requireInfra(t, "attributes", err)
 	w.st.doctor = nil
 	req := w.confirm(acting, ticket)
 	_, err = w.reauth(req, base)
-	w.requireRefusal("a ticket", err, session.ErrRefused, audit.ReasonUnknown, acting.Session.Family)
+	w.requireRefusal("a cookie under a dropped key", err, session.ErrRefused, audit.ReasonUnknown, acting.Session.Family)
 	if _, err = w.ring.Open("session.successor", keyring.Frame([]byte(i.Session.Family), rotated.Digest, fresh), rotated.Successor); err == nil {
 		t.Error("a successor opens without its key")
 	}
@@ -166,27 +166,6 @@ func TestKeys_DroppedKeyRefusesWithoutRevoking(t *testing.T) {
 	if again, err := w.tryRefresh(i.Token, base.Add(time.Second)); err != nil || again.Token.Reveal() != next.Token.Reveal() {
 		t.Errorf("the replay with the key back: %v", err)
 	}
-}
-
-// A successor sealed under a key this instance lacks is a retry. The instance
-// that has the key answers it.
-func TestKeys_SuccessorOfAnUnknownKeyIsRetry(t *testing.T) {
-	t.Parallel()
-	p := newPhases(t)
-	w := newWorld(t, func(c *session.Config) { c.Ring = p.first })
-	w.ring = p.first
-	i := w.mint()
-	w.refresh(i.Token, base)
-	foreign, err := p.last.Seal("session.successor", []byte("x"), []byte("x"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.use(p.old)
-	w.st.replay = func(r *session.RotateResult) { r.Successor = foreign }
-	_, err = w.tryRefresh(i.Token, base)
-	requireOnly(t, "a successor under a key not received yet", err, session.ErrRetry)
-	w.requireNoWrite("a successor under a key not received yet")
-	w.requireState("a successor under a key not received yet", i.Session.Family, session.StateActive)
 }
 
 // A re-authentication stamps the reading it judged under the active key, not the

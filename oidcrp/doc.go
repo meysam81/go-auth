@@ -83,10 +83,21 @@
 //
 // Every request goes through [httpx.Client.Do] of Config.HTTP, which follows no
 // redirect and caps the body. Discovery documents and key sets are cached per URL
-// for MetadataTTL, at most 1024 of them, and concurrent fetches are joined.
-// MetadataTTL is therefore the longest a withdrawn signing key stays trusted. A
+// for MetadataTTL, and concurrent fetches are joined. MetadataTTL is therefore the
+// longest a withdrawn signing key stays trusted, while the clock does not step back. A
 // key set is read again before its age when no held key fits a token, at most
-// once a minute for each provider.
+// once a minute for each provider. While the last request for it failed, whichever
+// provider made it, a token whose key the newest set lacks cannot be judged: it is an
+// infrastructure failure until a set has been read, and no refusal.
+//
+// The cache holds at most 1024 documents and 16 MiB, by what is kept of them: their
+// strings, which a provider may make as long as Config.HTTP lets a body be, and their
+// keys. Those one provider asked for take at most 256 KiB of it; one document over that
+// is used and not kept, and is then read for every call. A provider over its share loses
+// its own documents, and when all is full the one that holds the most gives way, so no
+// provider drives out another that holds less. What is too old leaves with the next call
+// of the client, a minute later at most. A document in flight is not counted: it is
+// bounded by the cap of the body and by how many flows the application lets begin.
 //
 // An object of more than 1024 members or a list of more than 1024 entries, at any depth
 // of any answer, the header and the claims of the ID token included, refuses that answer
@@ -182,4 +193,7 @@
 //     link again replaces the cookie of the entry flow under way.
 //   - A proven address is one the provider verified at some time.
 //   - A flow that was taken and then failed for an infrastructure reason is spent.
+//   - The age of a cached document is the distance between two instants the application
+//     passed. When its clock steps back after a fetch, a withdrawn signing key stays
+//     trusted for up to twice MetadataTTL.
 package oidcrp

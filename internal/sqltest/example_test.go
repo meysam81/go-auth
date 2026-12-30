@@ -29,7 +29,7 @@ func Example_sqlite() {
 		fmt.Println(err)
 	}
 	// Output:
-	// schema version 1
+	// schema version 2
 	// taken: state of the ceremony
 	// taken again: true
 }

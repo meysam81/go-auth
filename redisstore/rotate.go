@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/session"
+	"github.com/redis/go-redis/v9"
 )
 
 // rotateScript: KEYS family, index of the next digest, purging; ARGV now,
@@ -100,11 +103,32 @@ func (s *SessionStore) Rotate(ctx context.Context, r session.Rotation, now time.
 	return res, nil
 }
 
+// place is where in the keyspace EraseSuccessors stands. It lies in the store and not on
+// the server, so each instance has its own.
+type place struct {
+	mu     sync.Mutex // held for a whole call
+	node   string     // the address of the node that is scanned
+	cursor string     // of the next page: "" before the first one, "0" after the last
+	left   []string   // the keys of the last page that were not looked at
+}
+
+// forget begins again at the first page.
+func (p *place) forget(node string) { p.node, p.cursor, p.left = node, "", nil }
+
 // EraseSuccessors drops the sealed successors of tokens rotated before the instant
 // and returns how many it dropped, also beside an error. It scans the family keys on
 // the one node that holds them and runs one script for each family, so a family that
 // rotates meanwhile is never held up. While a cluster moves the sessions to another node
 // it can pass over some, without an error; a later call erases those.
+//
+// A call that fails, or that its deadline cuts off, leaves its place in the store, and the
+// next one goes on there, so calls of which none is ever finished still reach every family:
+// each within the commands of one pass, about one for a family, whatever part of them one
+// call has the time for. A call that is given the time finishes what is left and then goes
+// over all families once. A family that the server cannot read is reported and passed. Of
+// two calls at once on one store the second goes over all families by itself and leaves no
+// place. The place is lost with the process: a program that is started for each sweep must
+// give it the time of a whole pass.
 func (s *SessionStore) EraseSuccessors(ctx context.Context, rotatedBefore time.Time) (erased int, err error) {
 	defer func() { err = annotate("SessionStore.EraseSuccessors", err) }()
 	e := encoder{err: s.ready()}
@@ -116,30 +140,88 @@ func (s *SessionStore) EraseSuccessors(ctx context.Context, rotatedBefore time.T
 	if err != nil {
 		return 0, err
 	}
-	for cursor := "0"; ; {
-		v, err := send(ctx, node, "scan", cursor, "match", s.familyKey("*"), "count", 1000)
+	p := s.place
+	if p.mu.TryLock() {
+		defer p.mu.Unlock()
+	} else {
+		p = new(place)
+	}
+	if addr := node.Options().Addr; p.node != addr {
+		p.forget(addr)
+	}
+	for whole := p.cursor == ""; ; {
+		n, err := s.eraseLeft(ctx, p, before)
+		erased += n
+		if err != nil {
+			return erased, err
+		}
+		if p.cursor == "0" {
+			p.forget(p.node)
+			if whole {
+				return erased, nil
+			}
+			whole = true
+		}
+		if err := s.nextPage(ctx, node, p); err != nil {
+			return erased, err
+		}
+	}
+}
+
+// eraseLeft runs the script for each key that is left, and takes a key away once the
+// server has answered for it. A family it cannot read is passed: the next call would meet
+// it again in the same place. A server that is busy, loading or without memory, a replica
+// and a slot on the move answer an error too, which says nothing about the family.
+func (s *SessionStore) eraseLeft(ctx context.Context, p *place, before string) (erased int, err error) {
+	for len(p.left) > 0 {
+		v, err := eraseScript.run(ctx, s.client, p.left[:1], before)
+		if err != nil && !answers(err, "WRONGTYPE ") && !answers(err, "ERR ") {
+			return erased, err
+		}
+		p.left = p.left[1:]
 		if err != nil {
 			return erased, err
 		}
 		var d decoder
-		page := d.list(v, 2)
-		cursor = d.text("cursor of a scan", page[0])
-		keys := d.list(page[1], 0)
+		erased += int(d.integer(v))
 		if d.err != nil {
 			return erased, d.err
-		}
-		for _, key := range keys {
-			v, err := eraseScript.run(ctx, s.client, []string{d.text("key of a scan", key)}, before)
-			if err != nil {
-				return erased, err
-			}
-			erased += int(d.integer(v))
-		}
-		if d.err != nil {
-			return erased, d.err
-		}
-		if cursor == "0" {
-			return erased, nil
 		}
 	}
+	return erased, nil
+}
+
+// answers reports whether err is an answer of the server that begins with prefix.
+// redis.HasErrorPrefix does not see an ERR.
+func answers(err error, prefix string) bool {
+	answer, ok := errors.AsType[redis.Error](err)
+	return ok && strings.HasPrefix(answer.Error(), prefix)
+}
+
+// nextPage reads the keys of the next page. A cursor that the server refuses is given up.
+func (s *SessionStore) nextPage(ctx context.Context, node *redis.Client, p *place) error {
+	cursor := p.cursor
+	if cursor == "" {
+		cursor = "0"
+	}
+	v, err := send(ctx, node, "scan", cursor, "match", s.familyKey("*"), "count", 1000)
+	if err != nil {
+		if answers(err, "ERR invalid cursor") {
+			p.forget(p.node)
+		}
+		return err
+	}
+	var d decoder
+	page := d.list(v, 2)
+	next := d.text("cursor of a scan", page[0])
+	keys := d.list(page[1], 0)
+	left := make([]string, len(keys))
+	for i, key := range keys {
+		left[i] = d.text("key of a scan", key)
+	}
+	if d.err != nil {
+		return d.err
+	}
+	p.cursor, p.left = next, left
+	return nil
 }

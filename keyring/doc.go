@@ -71,16 +71,33 @@
 //
 //  1. Rotate in two phases. Ship the new key as VerifyOnly to every instance,
 //     then make it Active and the old one VerifyOnly. Promoting first lets an
-//     instance on the old ring meet a value under a key it does not have.
+//     instance on the old ring meet a value under a key it does not have. Such an
+//     instance cannot judge the value. Where the value names its key, the packages of
+//     this module answer an infrastructure failure, which refuses and ends nothing;
+//     an application asks KeyID before it takes a false of Verify or an [ErrOpen]
+//     for an answer about a person. A secret that somebody presents names no key: in
+//     packages token, challenge and recovery, as in session, one made under that key is
+//     refused there like an unknown one, and nothing is spent. A sign-out ends nothing
+//     there: End of package session answers nil for a session that was written under the
+//     key, which lives until another instance ends it or it expires. So a key reaches every
+//     instance before any instance writes under it.
 //  2. Rolling back from phase 2 to phase 1 is safe. Rolling back to a ring
-//     without the new key is not: everything made under that key is refused
-//     until it returns.
+//     without the new key is not: what was made under that key is refused, or
+//     fails, until it returns. Import of package token does not see there that it moved a
+//     secret before, and a second import lets a spent secret be used again: move secrets
+//     in only while the ring holds every key in use.
 //  3. Dropping an old key ends everything still made under it. A digest cannot
 //     be made again without its message, so wait out the longest lifetime that
 //     uses it: sessions, one-time tokens, budgets, recovery sheets. A sealed
 //     value can: Open, Seal, then replace it by compare-and-swap on the old
 //     bytes, for every row whose KeyID is not ActiveID. Recovery sheets have no
-//     lifetime, so their owners generate new ones first.
+//     lifetime, so their owners generate new ones first. A refresh token is no
+//     reason to go sooner: the session goes on under a token of the new key, but
+//     the tokens it rotated under the old one are found by nobody then, so whoever
+//     stole one and presents it is refused and the session does not end. Retiring a
+//     key early ends the detection of reuse for every token rotated under it. Wait
+//     for the longest lifetime of a session after the last instance made the new
+//     key active.
 //  4. Remove a compromised key at once, without a VerifyOnly phase. Whoever
 //     holds it and can write the database can forge digests, so everything
 //     under it must die. Treat the values it sealed as read.

@@ -88,7 +88,7 @@ func (m *Manager) verify(ctx context.Context, cr CredentialReader, touch Toucher
 	if reason := m.usable(r, now); reason != audit.NoReason {
 		return Session{}, m.invalid(ctx, r.Family, reason)
 	}
-	if err := m.known(r.Fingerprint); err != nil {
+	if err := m.judgeable("the stored fingerprint", digestOf(r.Fingerprint)); err != nil {
 		return Session{}, err
 	}
 	state, err := m.read(ctx, cr, r.Subject)
@@ -98,7 +98,10 @@ func (m *Manager) verify(ctx context.Context, cr CredentialReader, touch Toucher
 	if !m.matches(r.Subject, state, r.Fingerprint) || !held(state, r.Proofs) {
 		return Session{}, m.invalid(ctx, r.Family, audit.ReasonCredentialChanged)
 	}
-	attrs, ok := m.openAttrs(r)
+	attrs, ok, err := m.openAttrs(r)
+	if err != nil {
+		return Session{}, err
+	}
 	if !ok {
 		return Session{}, m.invalid(ctx, r.Family, audit.ReasonMalformed)
 	}

@@ -199,7 +199,7 @@ package shows up in review.
 
 | Removed                                                                  | Reason                                                                                                                                                                                                                                                                                                                       |
 | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provider/*` vendor constructors                                         | Configuration, not logic. An OpenID Connect provider needs an issuer URL; Google, Microsoft work and school accounts and GitHub are presets, which are data. Apple, GitLab, Discord, Slack and LinkedIn presets may come in v2.x. The constructors were untested in v1, and one (F-30) disabled issuer verification to work. |
+| `provider/*` vendor constructors                                         | Configuration, not logic. An OpenID Connect provider needs an issuer URL; Google and Microsoft have presets, which are data; v2.0 has no GitHub one (§6.12). Apple, GitLab, Discord, Slack and LinkedIn presets may come in v2.x. The constructors were untested in v1, and one (F-30) disabled issuer verification to work. |
 | `audit/wrapper.go`                                                       | 19 hand-mirrored decorators; F-22 and F-34 are the same defect twice. Replaced by events emitted from the primitives.                                                                                                                                                                                                        |
 | `storage/memory.go` from the public API                                  | Shipped an in-memory identity store as public API. Became `authtest`, a conformance harness.                                                                                                                                                                                                                                 |
 | `middleware/basic.go`                                                    | F-15.                                                                                                                                                                                                                                                                                                                        |
@@ -999,13 +999,21 @@ id and value, and `KeyID` finds the rows under an old key without any key.
 
 1. **Two phases.** Ship the new key as `VerifyOnly` to every instance, then make it
    `Active` and the old one `VerifyOnly`. Promoting first lets an instance on the old ring
-   meet a key it does not have.
+   meet a key it does not have. It cannot judge what was made under it: where the value names
+   its key the packages answer an infrastructure failure, never a refusal; a presented secret
+   names none, so `session`, `token`, `challenge` and `recovery` refuse it like an unknown one
+   and spend nothing, and a sign-out there ends nothing.
+   So a key reaches every instance before any instance writes under it.
 2. Rolling back from phase 2 to phase 1 is safe. Rolling back to a ring without the new key
-   refuses everything made under it.
+   refuses or fails everything made under it, and `token.Import` does not see there that it
+   moved a secret before (§6.6, rule 8).
 3. **Dropping an old key ends everything still made under it.** A digest cannot be re-made,
    so wait out the longest lifetime that uses it. A sealed value can: `Open`, `Seal`, then
    compare-and-swap on the old bytes, for every row whose `KeyID` is not `ActiveID()`.
-   Recovery sheets have no lifetime, so their owners regenerate them first.
+   Recovery sheets have no lifetime, so their owners regenerate them first. **Retiring a key
+   early ends reuse detection for the tokens rotated under it**: a session that refreshes goes
+   on under the new key, but its old rows are found by no digest any more, so a stolen one is
+   refused and ends nothing. Wait out the longest session after the last instance promoted.
 4. **A compromised key is removed at once**, with no `VerifyOnly` phase: whoever holds it
    and can write the database can forge digests. Its sealed values are treated as read.
 5. Losing every key ends every session, voids tokens, budgets, recovery sheets and sealed
@@ -1431,7 +1439,9 @@ both instants: issued before expiry, expiry after now and at most 30 days after 
    the digests to the store, which refuses if any is held, spent or not. A digest names its
    key, so a second run after a rotation would otherwise revive a spent secret. It logs
    nothing. **No ring key is removed while a moved secret's plaintext source can still be
-   read again.** **One secret is moved in for exactly one subject**, a duty of the caller:
+   read again.** **Residual:** an instance whose ring lacks the key of the first import does
+   not see it, and a second import there lets a spent secret be used once more. A key that
+   reaches every instance before any instance writes under it prevents that. **One secret is moved in for exactly one subject**, a duty of the caller:
    the lock is per subject, so two moves of one secret at once, for two subjects and under
    two active keys, do not see each other (measured on PostgreSQL 17.12, READ COMMITTED: two
    live records). Neither is granted while both are live and the ring holds both keys; once
@@ -2178,7 +2188,7 @@ func (m *Manager) SetAttrs(ctx context.Context, w AttrsWriter, s Session, a Attr
 func (m *Manager) List(ctx context.Context, l Lister, subject string, now time.Time) ([]Info, error)
 func (m *Manager) Purge(ctx context.Context, p Purger, subject string, now time.Time) error
 func (m *Manager) Sweep(ctx context.Context, r Rotator, now time.Time) (int, error)
-func (m *Manager) Digest(token keyring.Secret) (keyring.Digest, error) // for adopting tokens
+func (m *Manager) Adopt(ctx context.Context, st Store, req AdoptRequest, now time.Time) (bool, error) // a session of another system, once
 func (m *Manager) Revocation() Revocation
 
 type MintRequest struct {
@@ -2201,6 +2211,14 @@ type ReauthRequest struct {
 	UserVerified    amr.Proof       // the passkey that verified the user in this request, one of Proofs; or zero
 	Token           keyring.Secret  // with Ticket, only for the confirming request of a first passkey
 	Ticket          keyring.Sealed  // from ConfirmTicket
+}
+type AdoptRequest struct {
+	Token    keyring.Secret  // what the client holds, from a cryptographic random source
+	Subject  string
+	Methods  []amr.Method
+	Proofs   []amr.Proof
+	Since    amr.Fingerprint // read before Proofs
+	AuthTime, CreatedAt, ExpiresAt time.Time // of the session; ExpiresAt the same on every run
 }
 type RestampRequest struct {
 	Family, Subject string
@@ -2449,7 +2467,12 @@ fingerprint and its epoch are the fence while that revoke is late or lost.
 - Fingerprints are never compared as strings; the message is recomputed and
   verified under the key the stored value names, or every key promotion would
   end every session. A key the ring does not hold is an infrastructure failure,
-  never a refusal, so a half-rolled key ends nothing.
+  never a refusal, so a half-rolled key ends nothing. That holds for every value
+  that names its key: the stamp, a request's `Since`, the sealed attributes, the
+  sealed successor and the confirmation ticket. Nothing is written or recorded
+  for it. A session that has ended or is past a limit is refused all the same, and
+  where only the attributes cannot be read, so is one whose credentials changed, and
+  a token that was rotated away still ends its session.
 - The application raises the epoch in the same unit as every credential change:
   set, change, reset, invalidation, removal, enrolment, linking, a clone mark
   set or cleared. It only rises. Zero, like an unanswered kind, is an
@@ -2578,7 +2601,8 @@ a pending token refused):
   has revoked the family. A replay opens the sealed successor, verifies it
   against the head digest, applies the whole check once, records and returns the
   same successor, writing nothing; a successor that does not match the head is a
-  store fault (infrastructure), and one no key opens is retry and never revokes.
+  store fault (infrastructure), so is one under a key the ring lacks, and one that its
+  key does not open is retry and never revokes.
 
 The state machine, first matching row:
 
@@ -2684,7 +2708,12 @@ after the commit would cover a change that landed just before the read.
 
 `End` is logout: any token of the family, in any state, with no limit,
 fingerprint or admission check, so a stale cookie or a running refresh cannot
-keep a session alive; unknown tokens answer nil. A token re-authentication
+keep a session alive; unknown tokens answer nil. A token carries no key id, so
+an instance whose ring lacks the key a session was written under cannot find it:
+`End` answers nil there and the session lives until another instance ends it or
+it expires. A swept, purged or invented cookie looks the same, and a sign-out
+is no error for one. The order of a rotation prevents it: a key reaches every
+instance before any instance writes under it. A token re-authentication
 replaced names nothing, so a holder of a verified access token also calls
 `Revoke`. `Revoke` is subject-scoped, so
 a family id from a log ends nobody else's session, and answers alike for
@@ -2694,12 +2723,29 @@ the caller commits it, also inside its own transaction. `Revoke` and `End`
 record only when they ended something. `List` returns live families without
 attributes or digests. `Purge` leaves a tombstone so a racing mint cannot bring
 a session back. Expired
-and revoked rows are the application's housekeeping; tombstones and a live
-family's rotated rows are never removed.
+and revoked rows are the application's housekeeping; tombstones, a live family's
+rotated rows and an adopted family before its `ExpiresAt` are never removed.
 
 Attributes (at most 4096 bytes) are context, never authorization: sealed on the
 family row, zeroed by revoke and purge, never listed, never carried to a new
-sign-in; an unopenable value refuses the session.
+sign-in; a value its key does not open refuses the session, and one under a key the
+ring lacks is an infrastructure failure.
+
+`Adopt` moves a session of another system in, once. It looks the token up under
+every key of the ring, then creates the family under an id that is a hash of the
+token and needs no key. So a backfill can run any number of times: a session that
+was ended, erased or re-keyed here is never adopted again, after a promotion, after
+the first key was retired, and when instances with different rings run at once, since
+the id is the primary key of the families. It answers false for one that was moved
+before, for an expired one and for a purged subject. A store forgets a family once
+`ExpiresAt` has passed, and `Adopt` refuses to move one from then on, which is why
+that instant is the same on every run. The id tells whoever reads it nothing about a
+token of 128 random bits; it is no digest to look a token up by, and a token from a
+weaker source must not be adopted. Until every session was moved the application ends
+one in the other system as well, on a sign-out, a revoke and a change of a credential:
+`End` and `RevokeSubject` find none that was not moved, and the next run would move it.
+It checks neither strength nor admission: the
+application moves no session a sign-in would refuse.
 
 `LiveSessions` reads the family per request; an application's cache in front of
 the per-request store states its bound as `lag`, evicts on revoke, never extends
@@ -2742,17 +2788,18 @@ up to the database: on SQLite one holder on a second connection can keep it wait
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
 | token               | 32 random bytes, base64url; never stored                                                                                   | -                                    |
 | token digest        | `keyring.Digest` of the string, purpose `session.token`                                                                    | a removed key refuses                |
-| family id           | 16 random bytes, base64url                                                                                                 | -                                    |
+| family id           | 16 random bytes, base64url; adopted: of SHA-256 over `Frame("go-auth/session/adopted/v1", token)`                          | -                                    |
 | fingerprint         | base64url `keyring.Digest`, purpose `session.fingerprint`                                                                  | a removed key ends sessions under it |
-| sealed successor    | purpose `session.successor`, bound to family and both digests                                                              | unopenable: retry                    |
-| sealed attributes   | purpose `session.attrs`, bound to subject, family, version                                                                 | a removed key ends the session       |
+| sealed successor    | purpose `session.successor`, bound to family and both digests                                                              | unopenable: retry; no key: a fault   |
+| sealed attributes   | purpose `session.attrs`, bound to subject, family, version                                                                 | a removed key fails the session      |
 | record              | methods, proofs (kind and id), the stand-in flag, microsecond instants                                                     | input kinds are never renumbered     |
 | confirmation ticket | `keyring.Sealed`, `session.confirm`, AD `Frame(subject, family)`; version 1, generation, expiry, fingerprint, added proofs | lives at most 15 minutes             |
 
 The digest is over the token string, so existing tokens of 22 to 128 base64url
-characters can be adopted. Deploy a key verify-only everywhere before making it
-active; retire it only after everything made under it has expired or been
-re-made.
+characters can be adopted (`Adopt`). Deploy a key verify-only everywhere before making it
+active; retire it only after every session that began or was refreshed under it has
+expired. A session that goes on under a newer key is no reason to go sooner: the
+tokens it rotated under the old one end no session once that key is gone.
 
 #### What the application keeps to
 
@@ -2781,7 +2828,8 @@ re-made.
     (`UserVerified`), if one did: a session gains `mfa` only so, and keeps it only so once one of its
     passkeys is gone. A restamp gets a `Before` read before the write.
 11. `Sweep` at least once a minute: the last rotated row holds the live token
-    sealed until the next rotation or sweep. Instances sharing a store share one
+    sealed until the next rotation or sweep. A run its deadline cuts off is repeated;
+    each goes on where the last one stopped. Instances sharing a store share one
     rotation policy.
 12. One `Manager` per session store.
 
@@ -2804,7 +2852,8 @@ Dependencies: standard library, `keyring`, `audit`, `store`, `amr`.
 
 - No sender-constrained tokens or device binding: a stolen cookie works until
   the session ends or reuse is detected.
-- No concurrent-session limit (build it from `List` and `Revoke`), no built-in
+- No concurrent-session limit (build it from `List` and `Revoke`; a subject-wide revoke
+  works through every session the subject has, so an application should have one), no built-in
   cache, no re-sealing on demand, no second lifetime profile (use a second
   `Manager` and store).
 - The attribute revision is not authenticated: whoever writes the database can
@@ -3055,7 +3104,7 @@ func (p Provider) Validate() error // also run by Static, Begin, Complete and Lo
 func GenericOIDC(issuer string) Provider
 func Google() Provider
 func Microsoft() Provider // work and school accounts
-func GitHub() Provider    // the OAuth 2.0 profile
+// GitHub() is designed below and is not part of version 2.0.
 
 type ProviderResolver interface {
 	// Resolve returns store.ErrNotFound for an unknown id.
@@ -3153,7 +3202,11 @@ both set `SharedRedirect`; a resolver over rows keeps URIs distinct itself.
 A preset is a value, not a constructor with logic. The application adds `ID`,
 `Source`, `ClientID`, `ClientSecret` and `RedirectURI` and may change any field.
 
-| Field           | `GenericOIDC(issuer)` | `Google()`                             | `Microsoft()`                                                                           | `GitHub()`                       |
+**The GitHub preset is not part of version 2.0.** It needs the observed responses of
+real GitHub apps first, and it has no date. What this section says about it is its
+design, taken from GitHub's documentation and not tried against GitHub.
+
+| Field           | `GenericOIDC(issuer)` | `Google()`                             | `Microsoft()`                                                                           | `GitHub()`, not in 2.0           |
 | --------------- | --------------------- | -------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------- |
 | Protocol        | OIDC                  | OIDC                                   | OIDC                                                                                    | OAuth2                           |
 | Issuer          | the argument          | `https://accounts.google.com`          | `https://login.microsoftonline.com/{tenantid}/v2.0`                                     | `https://github.com/login/oauth` |
@@ -3331,10 +3384,20 @@ which serves logs and the choice whether to retry.
   1024 members or a list of more than 1024 entries (128 keys), in any answer of a
   provider, is refused without reading the rest.
 - Documents and keys are cached per URL for `MetadataTTL` (the longest a
-  withdrawn key stays trusted), at most 1024 URLs, failures not cached. An
-  unfitting key set is refetched at most once a minute per provider and URL, so
-  one connection cannot spend another's refetch. `go-oidc`'s remote key set,
-  which never ages a key, is not used.
+  withdrawn key stays trusted, while the clock does not step back), failures not
+  cached. The cache is bounded by count and by bytes: at most 1024 documents of
+  16 MiB together, weighed by what they hold, and at most 256 KiB for each provider
+  that asked for them. A heavier document is used and not kept. A provider over its
+  share loses its own; when the whole is full the provider that holds the most gives
+  way; a document two providers use leaves with neither of them alone. What is too
+  old leaves with the next call.
+- An unfitting key set is refetched at most once a minute per provider and URL, so
+  one connection cannot spend another's refetch. While the last request for the set
+  failed, whichever connection made it, a token whose key the newest set lacks is an
+  infrastructure failure and no refusal, until a set was read again; no request more is
+  made for it. That is asked at the moment the sign-in wants another set, also when
+  another sign-in has read one meanwhile and when the set is too heavy to be held. `go-oidc`'s remote
+  key set, which never ages a key, is not used.
 - All fetches go through `Config.HTTP` (no redirects, capped bodies). A private
   identity provider gets its own client with a pinned `httpx`, which must never
   serve a `RequestChosen` provider.
@@ -3408,6 +3471,8 @@ Residuals:
 - A proven address was verified once; a domain may since have changed hands.
 - The OAuth 2.0 profile has no signed statement or nonce.
 - A flow taken and then failed by infrastructure is spent.
+- The age of a document is a distance between two instants of the caller. When the clock
+  steps back after a fetch, a withdrawn key stays trusted for up to twice `MetadataTTL`.
 
 #### How it is proven
 
@@ -3420,7 +3485,7 @@ query, `SafeReturnPath`, discovery, key set, claims, user and email bodies, the
 hand-off code and payload decoders. The `store.FlowStore` suite and its mutant
 stores apply. A real Ory Hydra checks interoperability in CI.
 
-Built today: everything but the `GitHub()` preset.
+Built today: everything above but the `GitHub()` preset, which version 2.0 does not have.
 
 ### 6.13 `challenge`: the second step and step-up
 
@@ -5080,6 +5145,9 @@ CREATE TABLE goauth_webauthn_credentials (
   clone_suspected_at BIGINT
 );
 CREATE INDEX goauth_webauthn_credentials_owner ON goauth_webauthn_credentials (subject, rp_id);
+-- Step two, readable from step one: indexes for DeleteSubject and for the sweep of the counters.
+CREATE INDEX goauth_tokens_subject ON goauth_tokens (subject);
+CREATE INDEX goauth_challenge_counters_ends ON goauth_challenge_counters (window_ends);
 ```
 
 SQLite is the same text with `BYTEA` written `BLOB`, `BIGINT` written `INTEGER`, every `COLLATE "C"`
@@ -5149,7 +5217,11 @@ Out: MySQL (its time column and upsert differ; added when asked for); any users 
 prefix (an identifier from configuration in every statement); sharding and read replicas (every read must
 see every write). Residuals: flows are not indexed by subject, so a flow in flight outlives
 `DeleteSubject` for a few minutes; a challenge `Charge` racing it can leave a counter row, which only
-restricts; transactions writing for several subjects can deadlock, and the request is repeated.
+restricts; transactions writing for several subjects can deadlock, and the request is repeated. A revoke of a
+subject writes each of its sessions: for a subject with 1,000,000 of them its two updates took 26 and 4 s on
+PostgreSQL 17, all or nothing. A refresh reads every token of its family a few times: after 200,000 rotations
+43 to 99 ms for a statement. `Sweep` keeps the first bounded, since it deletes families that have expired, and the
+rotation cap and the lifetime the second; nothing here limits the sign-ins of one subject, so the application does.
 
 #### How it is proven
 
@@ -5246,7 +5318,12 @@ and every shard of a ring.
    and 24 hours, a constant, and is only extended.
 7. Instants stay exact integers: Lua's text conversion loses microseconds, so a script never stringifies
    a computed instant with it.
-8. A script error or timeout is an infrastructure failure; after a timeout the request counts as failed.
+8. **A sweep that is cut off converges.** `EraseSuccessors` keeps its place, the cursor and the keys of the page
+   it was in, in the store, so the next call goes on there and then over all families once. Each family is reached
+   within the commands of one pass, about one for a family, however few of them one call has the time for (measured
+   on 8.12.2 with 100,000 families and a deadline of one second: all were reached in 15 calls on a single node and in 9
+   on a cluster of one). The place is the instance's own and is lost with it.
+9. A script error or timeout is an infrastructure failure; after a timeout the request counts as failed.
    A constructor refuses a client that ignores the deadline of a context where its options show it:
    without `ContextTimeoutEnabled`, go-redis's default, or with a read or write timeout of -2, which
    puts no deadline on the socket. `session.Config.Deadline` would not bound a call to a server that hangs.
@@ -5731,8 +5808,8 @@ which the module proxy never forgets. Each has a pull request of its own, so tha
 a release of `redisstore` requires a released library version in `redisstore/go.mod`, which carries a
 `replace` for development, and the gate refuses one that does not. On `v0` an incompatible change of
 `redisstore` raises its minor version. `docs/ci.md` has the order and the command of the dry run.
-Before the first beta, by hand: a release-please dry run, and one observed GitHub
-callback with `iss` from each app type, on success and on denial (§6.12).
+Before the first beta, by hand: a release-please dry run. Version 2.0 has no GitHub preset; §6.12 says
+what one needs first.
 
 **Attackers, not mocks.** `authtest/webauthntest` has a virtual authenticator that forges a wrong origin,
 RP ID hash, challenge or type and sets any flag or counter. `authtest/oidcrptest` is a mock identity
@@ -5800,8 +5877,8 @@ security fixes for twelve months from the `v2.0.0` release, with the end date st
   enrolment, a conversion with its `Import`, a removal that would leave only suspended factors, the
   operator) is one transaction that raises the epoch and is never undone by a rerun. The complete example
   carries `TestMigration_UnconvertedSecondFactorIsNotPasswordOnly` and its siblings.
-- v1 sessions are not accepted as they are: everyone signs in again, unless the application backfills each
-  live session id as a token digest (`session.Manager.Digest`), with the methods and proofs that back it, so
+- v1 sessions are not accepted as they are: everyone signs in again, unless the application moves each
+  live session in once (`session.Manager.Adopt`), with the methods and proofs that back it, so
   that cookies survive; a session whose proofs the application cannot name is not moved, nor one whose
   methods do not meet the present floor, since `Verify` never applies it
   (`TestBackfill_BelowFloorNotMoved`). Access and refresh
@@ -5909,8 +5986,9 @@ Numbers are never reused.
     enter; and a take names the kind of flow it wants.** A client cannot burn an application's flow, or
     another ceremony's, by naming it.
 28. **TOTP is written here on the standard library**, against the RFC 6238 vectors, and draws no QR code.
-29. **Provider presets are data:** generic OpenID Connect, Google, Microsoft work and school accounts, and
-    GitHub over plain OAuth 2.0, each tested against a mock provider. No vendor constructors, no vendor
+29. **Provider presets are data:** generic OpenID Connect, Google, and Microsoft work and school accounts,
+    each tested against a mock provider; plain OAuth 2.0 is a protocol of `oidcrp`, and its GitHub preset is
+    not part of 2.0. No vendor constructors, no vendor
     branches in the handshake.
 30. **`sqlstore` is a package of this module, on `database/sql` with no driver, and owns a `goauth_` schema;
     the Redis stores are their own module on a `v0` line.** A consumer of the library compiles no driver and
