@@ -574,6 +574,9 @@ func sessionTexts() []variant {
 		text("RekeyKeepsPendingRow", "Rekey", dropForRekey.instead("state IN (1, 2)", "state = 1")),
 		text("RekeyKeepsRowsInsideWindow", "Rekey", dropForRekey.without(" OR rotated_at >= :since")),
 		text("RekeyWindowExclusive", "Rekey", dropForRekey.instead("rotated_at >= :since", "rotated_at > :since")),
+		text("RekeyKeepsTheMethods", "Rekey", rekeyFamily.instead("methods = :methods", "methods = coalesce(methods, :methods)")),
+		text("RekeyAddsToTheMethods", "Rekey", rekeyFamily.instead("methods = :methods",
+			"methods = substr(:methods, 1, length(:methods) - 1) || ',' || substr(methods, 2)")),
 
 		text("RevokeFoldsSubject", "SubjectsCompareAsBytes", foldSubject(revokeFamily)),
 		text("RevokePadsSubject", "SubjectsCompareAsBytes", revokeFamily.instead(padded("subject", ":subject"))),

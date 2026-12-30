@@ -784,6 +784,15 @@ func brokenRekeys() []broken {
 			}
 			return ok, err
 		}},
+		// A session that keeps what it proved before the re-key says more than its proofs.
+		{name: "RekeyKeepsTheMethods", fails: "Rekey", rekey: func(s *brokenStore, k session.Rekey, now time.Time) (bool, error) {
+			k.Methods = s.held(k.Family).Methods
+			return s.rightRekey(k, now)
+		}},
+		{name: "RekeyAddsToTheMethods", fails: "Rekey", rekey: func(s *brokenStore, k session.Rekey, now time.Time) (bool, error) {
+			k.Methods = slices.Concat(k.Methods, s.held(k.Family).Methods)
+			return s.rightRekey(k, now)
+		}},
 		{name: "RekeyIgnoresGeneration", fails: "RekeyRefused", rekey: func(s *brokenStore, k session.Rekey, now time.Time) (bool, error) {
 			k.Generation = s.held(k.Family).Generation
 			return s.rightRekey(k, now)

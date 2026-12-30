@@ -232,6 +232,7 @@ func (w *world) confirm(i session.Issued, ticket []byte) session.ReauthRequest {
 	return session.ReauthRequest{
 		Family: i.Session.Family, Subject: w.subject, Token: i.Token, Ticket: slices.Clone(ticket),
 		Methods: []amr.Method{amr.HWK, amr.MFA}, Proofs: []amr.Proof{{Kind: amr.PasskeyInput, ID: keyID}},
+		UserVerified: amr.Proof{Kind: amr.PasskeyInput, ID: keyID},
 	}
 }
 

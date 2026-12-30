@@ -162,7 +162,7 @@ func ExampleManager_ConfirmTicket() {
 	// The next request carries a verified assertion of the passkey.
 	confirmed, err := m.Reauthenticate(ctx, sessions, a, session.AdmitAll(), session.ReauthRequest{
 		Family: issued.Session.Family, Subject: "user-1", Token: issued.Token, Ticket: ticket,
-		Methods: []amr.Method{amr.HWK, amr.MFA}, Proofs: []amr.Proof{passkey},
+		Methods: []amr.Method{amr.HWK, amr.MFA}, Proofs: []amr.Proof{passkey}, UserVerified: passkey,
 	}, now)
 	fmt.Println(confirmed.Session.Methods, err)
 	// Output:

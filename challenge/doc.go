@@ -190,7 +190,8 @@
 //  14. A step-up authorizes the request that completes it. Perform the action in
 //     that request. Pass the completion to session.Reauthenticate when the token of
 //     the session is to be renewed, and always after a change of a credential that
-//     keeps the acting session.
+//     keeps the acting session. If a passkey verified the user in it, name that
+//     passkey as UserVerified of the request, or the session does not gain MFA.
 //  15. Before spending, answer from the state an account that cannot finish: one
 //     without a password that offers no passkey that verifies the user, and one
 //     whose every second factor is suspended with no recovery code left. The first
