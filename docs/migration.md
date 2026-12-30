@@ -7,6 +7,29 @@ prereleases of v2, then [from v1 to v2](#from-v1-to-v2).
 
 Newest first.
 
+### `mfa` leaves a session with the passkey that verified the user
+
+`session.ReauthRequest` gains one optional field, `UserVerified`. No other signature and no stored format changes.
+
+To gain or keep `mfa` through a passkey, name the passkey that verified the user in this request; without the name that
+passkey counts as one factor, and a session that rests on it alone is single-factor. Do it on every `ReauthRequest` whose
+request verified an assertion, the one with a `Ticket` included. With `v` the `webauthn.Verified`:
+`if slices.Contains(v.Methods, amr.MFA) { req.UserVerified = v.Proof }`.
+
+- Without the name, `Reauthenticate` keeps `mfa` only when the session has it already and every passkey the session
+  recorded is still among the proofs. It drops `mfa` from a step-up that verified the user and does not say so, and when
+  a passkey of the session was removed, replaced or left out by you. That holds also when the session had two passkeys
+  and one is left, because it does not record which of them verified the user. Before, `mfa` stayed, and a security key
+  that only tests presence could go on as two factors.
+- What is left must still meet the floor: a password and a passkey do, a passkey alone does not, and the call is then
+  refused with `factor_required`, so the person signs in again.
+- The passkey must be in `Proofs`, so naming the one you have just removed keeps nothing. Never name one that was only
+  verified earlier: the library cannot tell.
+- A session that rests on a password and a code keeps its strength. A step-up of it with a passkey must name the passkey
+  to add `mfa`.
+- Nothing changes for `Mint`, `Refresh` and `Restamp`, or for a request that keeps every passkey of a session that has
+  `mfa`. Read what was kept from the `Methods` of the returned `Session`.
+
 ### A Redis client that keeps deadlines, and stores that fail half-way
 
 No signature changes.
@@ -449,8 +472,10 @@ v1 that the authenticator kept discoverable sends the old handle, and is refused
 
 Such a credential works as a second factor, and signs in by itself where the authenticator kept it discoverable. It
 counts as one factor until it has been used once in a `BeginSecondFactor` with `TrustUserVerification`, beside the
-password; from then on an assertion that verified the user counts as two. A user id is easier to guess than the
-random handle of v2; [section 5 of the design](design.md#5-errors-and-enumeration) says what that gives away.
+password; from then on an assertion that verified the user counts as two. A session that is already open gains that only
+when its `ReauthRequest` [names the passkey](#mfa-leaves-a-session-with-the-passkey-that-verified-the-user). A user id is
+easier to guess than the random handle of v2; [section 5 of the design](design.md#5-errors-and-enumeration) says what
+that gives away.
 
 #### Sign-in through a provider
 

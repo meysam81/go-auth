@@ -25,6 +25,10 @@
 // that slows a recovery down, never enters a set. An application's own method
 // backs a session only once its [Factor] names an Input.
 //
+// [MFA] is part of the assertion that verified the user, and a set does not say which
+// one that was. Backed cannot tell when it is gone: whoever takes a passkey out of the
+// proofs takes MFA out too, unless another assertion gave it.
+//
 // A recovery code is a method only while its sheet is held, so an exchange that
 // used a code does not replace the sheet before its session is minted. A
 // session that rests on a sheet ends when the sheet is replaced or removed. The

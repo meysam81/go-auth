@@ -629,6 +629,7 @@ func (a *app) confirmKey(ctx context.Context, q *request[assertionBody]) (any, e
 	now := a.now()
 	issued, err := a.sessions.Reauthenticate(ctx, a.sessionStore, a, a, session.ReauthRequest{
 		Family: c.Family, Subject: c.Subject, Methods: v.Methods, Proofs: []amr.Proof{v.Proof}, Token: cookie, Ticket: c.Ticket,
+		UserVerified: verifiedNow(provenBy(v.Proof, v.Methods...)),
 	}, now)
 	if err != nil {
 		return refused(err)

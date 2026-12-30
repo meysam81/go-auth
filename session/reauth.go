@@ -20,6 +20,14 @@ type ReauthRequest struct {
 	Proofs   []amr.Proof     // required: the same, see Reauthenticate
 	Since    amr.Fingerprint // required: read before the proof, or after the application's own change; empty with Ticket
 	AuthTime time.Time       // required, not after now; see Reauthenticate; zero with Ticket
+	// UserVerified names the passkey whose assertion verified the user in this request:
+	// the Proof of a Verified of package webauthn whose Methods hold MFA. Leave it zero when
+	// there is none. Without it a session never gains MFA, and loses it once one of its
+	// passkeys is gone, see Reauthenticate; the field adds no method, Methods has MFA as well.
+	// Setting it, the application asserts that; the library cannot check when the assertion
+	// was made or whether it verified the user. It checks that this is a passkey, one of
+	// Proofs, and so one the subject holds; anything else is ignored.
+	UserVerified amr.Proof
 	// Token and Ticket are set together, by the confirming request of a subject's
 	// first passkey only. Token replaces the verification of this request by the
 	// session middleware and must be the current token of Family. Ticket is what
@@ -81,6 +89,14 @@ func (r *RestampRequest) check() error {
 // build them from what the subject holds now: such a list passes every check and
 // proves nothing. AuthTime moves only when this request verified a credential the
 // subject held before its own change; otherwise pass the session's.
+//
+// MFA belongs to the assertion that verified the user, and the session does not record
+// which of its passkeys made it. So MFA stays in Methods in two cases only: UserVerified
+// names a passkey of Proofs that gave it in this request, or the session has it now and
+// none of its passkeys is missing. Otherwise it is dropped, also from a request that was
+// built before another one of the same session dropped it, and from the same call made
+// again. The methods that are left must still meet the floor, or the call is refused with
+// factor_required; those of the returned [Session] say what was kept.
 //
 // A refusal is a [RefusedError]. [ErrRetry] means a refresh won: call again with the
 // same proof. Any other error is a fault. What is left of the session depends on where
@@ -145,11 +161,40 @@ func (m *Manager) Reauthenticate(ctx context.Context, st Store, cr CredentialRea
 			return Issued{}, err
 		}
 	}
+	if !userVerified(&r, &req, b.proofs) {
+		b.methods = slices.DeleteFunc(b.methods, func(method amr.Method) bool { return method == amr.MFA })
+	}
 	first, err := m.check(ctx, cr, ad, b)
 	if err != nil {
 		return Issued{}, err
 	}
 	return m.rekey(ctx, c, st, cr, ad, b, &first, &r, attrs)
+}
+
+// userVerified reports whether an MFA of the session on proofs has an assertion behind it:
+// that of the passkey req names among its own proofs, not among those a ticket adds from r,
+// or the one r has its MFA from, while each passkey of r stays. A record without MFA gives
+// none: another request of the session may have dropped it, and then nothing in r says so.
+// One that holds MFA and no passkey, which takes a policy that rests a passkey method on
+// another kind of credential, has none either.
+func userVerified(r *Record, req *ReauthRequest, proofs []amr.Proof) bool {
+	among := func(proofs []amr.Proof, p amr.Proof) bool {
+		return slices.ContainsFunc(proofs, func(q amr.Proof) bool { return sameProof(p, q) })
+	}
+	if req.UserVerified.Kind == amr.PasskeyInput && among(req.Proofs, req.UserVerified) {
+		return true
+	}
+	backed := false
+	for _, p := range r.Proofs {
+		if p.Kind != amr.PasskeyInput {
+			continue
+		}
+		if !among(proofs, p) {
+			return false
+		}
+		backed = true
+	}
+	return backed && slices.Contains(r.Methods, amr.MFA)
 }
 
 // Restamp moves a live session to a new token and fingerprint after the acting

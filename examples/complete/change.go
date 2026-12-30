@@ -396,6 +396,7 @@ func (a *app) reauthenticate(ctx context.Context, w http.ResponseWriter, r *http
 		now := a.now()
 		req := session.ReauthRequest{Family: s.Family, Subject: s.Subject, Since: since, AuthTime: s.AuthTime}
 		req.Methods, req.Proofs = surviving(&s, k.proven, state)
+		req.UserVerified = verifiedNow(k.proven)
 		if k.held {
 			req.AuthTime = now
 		}
@@ -444,6 +445,19 @@ func (a *app) clear(w http.ResponseWriter, r *http.Request) {
 	if err := a.cookie.Clear(w, r); err != nil {
 		a.log.Error("a cookie could not be cleared", "error", err)
 	}
+}
+
+// verifiedNow names the passkey that verified the user in this request, if one did. A session
+// gains mfa only by that name, and keeps it only so once one of its passkeys is gone. A
+// request may be stepped up with the passkey it removes: that one is no longer among the
+// proofs, and the session manager ignores it.
+func verifiedNow(proven []challenge.Proven) amr.Proof {
+	for _, p := range proven {
+		if p.Proof.Kind == amr.PasskeyInput && slices.Contains(p.Methods, amr.MFA) {
+			return p.Proof
+		}
+	}
+	return amr.Proof{}
 }
 
 // surviving is what a session goes on with: its own methods and proofs, less those whose

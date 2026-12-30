@@ -27,7 +27,8 @@ func TestEnrol_FirstPasskeyFromPasswordSession(t *testing.T) {
 	if !b.signedIn() || w.familyOf(b) != family {
 		t.Fatal("the session did not go on, or is another one")
 	}
-	if m := b.me().Methods; !slices.Contains(m, amr.PWD) || !slices.Contains(m, amr.HWK) {
+	// The new passkey verified the user, and the session has that only because the request named it.
+	if m := b.me().Methods; !slices.Contains(m, amr.PWD) || !slices.Contains(m, amr.HWK) || !slices.Contains(m, amr.MFA) {
 		t.Errorf("the session proves %q", m)
 	}
 	b.post("/account/passkeys/confirm", assertionBody{Response: confirm}).refused(http.StatusUnauthorized, "passkey") // once
@@ -375,6 +376,31 @@ func TestRemove_LongCredentialID(t *testing.T) {
 		t.Fatalf("%d passkeys", len(shown))
 	}
 	b.post("/account/passkeys/remove", keyBody{Key: shown[0].ID, Proofs: a.prove(b, actionRemoveKey, shown[0].ID)}).want(http.StatusOK)
+}
+
+// The passkey that verified the user at the sign-in is removed, stepped up with another one
+// that verified the user now. The session records no assertion but the first, so it goes on
+// only because the request says which passkey it was.
+func TestRemove_ThePasskeyOfTheSession(t *testing.T) {
+	t.Parallel()
+	for name, by := range map[string]int{"stepped up with the other one": 1, "stepped up with itself": 0} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			a := w.account(withPasskey, noPassword)
+			a.addKey(passkeyConfig, false)
+			b := a.signedIn()
+			gone := a.keys[0]
+			out := into[outcome](a.removeKey(b, gone, a.keyProof(b, actionRemoveKey, gone.id, a.keys[by])).want(http.StatusOK))
+			goesOn := by == 1
+			if out.SignInAgain == goesOn || b.signedIn() != goesOn {
+				t.Fatalf("sign in again: %v, signed in: %v, want the session to go on: %v", out.SignInAgain, b.signedIn(), goesOn)
+			}
+			if goesOn && !slices.Contains(b.me().Methods, amr.MFA) {
+				t.Errorf("methods %v: the passkey that verified the user is not counted", b.me().Methods)
+			}
+		})
+	}
 }
 
 func TestRemove_PasskeySessionEnds(t *testing.T) {

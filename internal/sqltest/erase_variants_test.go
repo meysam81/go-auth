@@ -577,7 +577,7 @@ func TestVariants_EveryBrokenStoreOfTheSuites(t *testing.T) {
 		}
 		t.Logf("%s: %d broken stores here, for %d in the source", dir, len(variants), len(stores))
 	}
-	if got := fmt.Sprint(len(allSessionVariants()), len(allChallengeVariants())); got != "129 227" {
-		t.Errorf("the suites have %s broken stores here, want 129 and 227", got)
+	if got := fmt.Sprint(len(allSessionVariants()), len(allChallengeVariants())); got != "131 227" {
+		t.Errorf("the suites have %s broken stores here, want 131 and 227", got)
 	}
 }

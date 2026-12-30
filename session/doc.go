@@ -123,8 +123,10 @@
 //  9. Log out with End, then clear the cookie.
 //  10. Give Reauthenticate the session's own surviving proofs and what this
 //     request proved, never a list built from what is held now. Move AuthTime only
-//     when this request verified a credential held before the change. Give Restamp
-//     a Before read before the write.
+//     when this request verified a credential held before the change. Name the passkey
+//     that verified the user in this request, if one did, as UserVerified: a session
+//     gains MFA only so, and keeps it only so once one of its passkeys is gone. Give
+//     Restamp a Before read before the write.
 //  11. Call [Manager.Sweep] at least once a minute: until then the newest rotated
 //     token of a family keeps the live one sealed beside it. Instances that share
 //     a store use one rotation policy.

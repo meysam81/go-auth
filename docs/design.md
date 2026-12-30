@@ -2198,6 +2198,7 @@ type ReauthRequest struct {
 	Proofs          []amr.Proof  // the same
 	Since           amr.Fingerprint // empty with Ticket
 	AuthTime        time.Time       // zero with Ticket
+	UserVerified    amr.Proof       // the passkey that verified the user in this request, one of Proofs; or zero
 	Token           keyring.Secret  // with Ticket, only for the confirming request of a first passkey
 	Ticket          keyring.Sealed  // from ConfirmTicket
 }
@@ -2622,6 +2623,19 @@ what this request proved, never a list built from current state, which would
 prove nothing. `AuthTime` moves only when this request verified a credential held
 before the change, or a stolen session could restart, with each change, every window measured from it.
 
+The modifier leaves with its assertion. `mfa` says that one assertion verified the user, and a session
+does not record which of its passkeys made it. So `mfa` stays in `Methods` in two cases only: `UserVerified`
+names a passkey, one of `Proofs`, that gave it in this request, or the record has `mfa` and every passkey it
+records is still among the proofs. Otherwise it is dropped, and the methods that are left are judged as
+always. A session with two passkeys that loses one therefore loses `mfa` too, whichever it was, until a
+request names an assertion that verified the user. A record without `mfa` lends none, because another request
+of the session may have dropped it: a request that was built before that, or is made again after `ErrRetry`,
+does not bring it back. The name is the application's word: that the assertion was made now, and verified the
+user, cannot be checked. A name that is no passkey, or is not among the request's own `Proofs`, is ignored
+and is no error, because a request may be stepped up with the passkey it removes. It never adds a method. A
+refresh, a restamp and a confirming request keep every proof of the record, and an `mfa` it has with them; a
+confirming request gains `mfa` by the name of its own passkey, not by one that the record brings.
+
 1. `Get`: active, inside limits, the subject's own. The stored stamp is not
    compared, the application's change just moved it. With `Token`, it must also be the family's current
    token, and `Ticket` must open for this subject and family, name the record's generation, be younger than
@@ -2763,8 +2777,9 @@ re-made.
 9. Log out with `End`.
 10. Re-authentication gets surviving proofs plus new ones (with a ticket, only the new ones) and moves
     `AuthTime`
-    only for a credential held before; a restamp gets a `Before` read before the
-    write.
+    only for a credential held before. It names the passkey that verified the user in this request
+    (`UserVerified`), if one did: a session gains `mfa` only so, and keeps it only so once one of its
+    passkeys is gone. A restamp gets a `Before` read before the write.
 11. `Sweep` at least once a minute: the last rotated row holds the live token
     sealed until the next rotation or sweep. Instances sharing a store share one
     rotation policy.
@@ -2824,11 +2839,14 @@ stand-in each have their own attack test (`TestReauth_ByTokenRefusesStampStaleBe
 `TestReauth_RekeyErrorAndTheRevokeFails`,
 `TestReauth_ByTokenRefusesChangeBetweenCommitAndRecord`, `TestReauth_ByTokenWithoutTicketRefused`,
 `TestReauth_ByTokenRefusesCallerAuthTime`, `TestReauth_TicketBoundToFamilyGenerationProofAndWindow`,
+`TestReauth_MFADoesNotOutliveItsAssertion_CWE287`, `TestReauth_ANameThatBacksNothing_CWE287`,
+`TestReauth_AStaleRequestDoesNotRestoreTheMark_CWE287`,
+`TestReauth_ACallMadeAgainDoesNotRestoreTheMark_CWE287`,
+`TestReauth_AConfirmingRequestNamesItsOwnPasskey_CWE287`,
 `TestRestamp_RefusesEpochRaisedTwice`, `TestRestamp_SuspendedAddedProvesNothing`, `TestReplay_AdmitRefusalRevokes`,
 `TestRefresh_StandInWithdrawnForOneProvider`, `TestFederated_StandInWithdrawalRevokes`,
-`TestFederated_StandInWithdrawnBetweenCallbackAndRedeem`). Fuzz targets: the token grammar and the
-fingerprint
-encoding.
+`TestFederated_StandInWithdrawnBetweenCallbackAndRedeem`). Fuzz targets: the token grammar, the
+fingerprint encoding, the ticket, a sequence of calls, and `mfa` over a sequence of re-authentications.
 
 Built today: the suite and its in-memory store. The runs on SQLite and PostgreSQL are in the SQL
 test module, `internal/sqltest` (`TestSessionStore_PassesSuite`), those on Redis in the module `redisstore`, in a test of the same name.
@@ -3767,7 +3785,8 @@ flight one failed attempt and a new sign-in.
 13. **Mint after `Complete`:** the other order lets one proof mint twice.
 14. **A step-up authorises the request that completes it.** The completion goes to
     `session.Reauthenticate` when the token is renewed, and always after a credential change that keeps the
-    acting session.
+    acting session. If a passkey verified the user in it, the request names that passkey (`UserVerified`), or
+    the session does not gain `mfa`.
 15. **Before spending, answer from the state an account that cannot finish:** no password and no
     user-verifying passkey offered is "unavailable", with or without a second factor, and is offered the
     mailed link that sets a password. A held second factor that cannot be proved (every entry suspended, no
