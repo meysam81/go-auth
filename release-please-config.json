@@ -62,6 +62,7 @@
       "bump-minor-pre-major": true,
       "component": "redisstore",
       "initial-version": "0.1.0",
+      "prerelease": true,
       "release-type": "go",
       "tag-separator": "/"
     }

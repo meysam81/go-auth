@@ -406,6 +406,9 @@ is in the changelog of `redisstore` alone, one that touches both is in both. Wha
   `1.0.0` comes from setting `release-as` for that package, when it is decided.
   Set a version there, inside its package, and never with a `Release-As` footer: a commit
   that touches both packages would give both that version.
+- `prerelease` of `redisstore`: GitHub marks its `v0` releases as prereleases, so the
+  library's stable release keeps the "Latest" label. The version stays `0.1.0`, without a
+  suffix. From `1.0.0` on the key marks nothing.
 
 **Releasing `redisstore`.** A tag of it is for good, and its consumers build with the
 library version its `go.mod` requires. So, in this order:
@@ -416,8 +419,7 @@ library version its `go.mod` requires. So, in this order:
    The `replace` stays. `redis-release` builds and tests the module without it and must
    pass; if it fails, `redisstore` needs something the library has not released.
 3. Merge the release pull request of `redisstore`. Step 2 is in its changelog, so
-   release-please has rewritten it on top of step 2. GitHub shows the new release as the
-   repository's latest; the release page is corrected by hand.
+   release-please has rewritten it on top of step 2.
 
    The checks run on the pull request, not on the push that makes the tag, and nothing
    requires its branch to be current. So merge it only when it contains the last change of
@@ -437,10 +439,10 @@ is the order being enforced, not a fault. Step 1 gives it a conflict in
 Once `go.mod` requires a released version, a change that needs nothing newer is released
 with step 3 alone.
 
-The release commit of `redisstore` changes that manifest too, so it is not one that touches
-only `redisstore/`: release-please lists it in the library's next changelog, under chores,
-and opens the library's next release pull request for it. Leave that one open until the
-library has a change of its own to release.
+The two packages share one configuration and one manifest, so the release commit of
+`redisstore` is not one that touches only `redisstore/`: release-please lists it in the
+library's next changelog, under chores, and opens the library's next release pull request
+for it. Leave that one open until the library has a change of its own to release.
 
 To see what a change of the configuration does, run the version of release-please that
 the action in `ci.yml` contains, in a clone made for it, because `--local` checks out
