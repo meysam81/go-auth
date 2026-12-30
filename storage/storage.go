@@ -126,6 +126,12 @@ type UserStore interface {
 // Every secret reaching this interface has already been hashed or encrypted by
 // the library. Nothing an implementation persists is a bearer value that can be
 // replayed against the library by whoever reads the table.
+//
+// A store that holds WebAuthn credentials and is shared by more than one
+// webauthn.Authenticator value, in one process or in several, should also
+// implement the optional WebAuthnCounterStore. Without it, the library's check
+// for a cloned authenticator holds within one Authenticator value only: two of
+// them answering the same credential at the same moment can both accept it.
 type CredentialStore interface {
 	// StorePasswordHash stores a password hash for a user.
 	// The value is a bcrypt digest and must be stored byte-for-byte.
@@ -152,6 +158,13 @@ type CredentialStore interface {
 	// The signature counter is the only signal a cloned authenticator produces,
 	// so an implementation must persist the value it is given rather than
 	// discarding an update it considers uninteresting.
+	//
+	// This write is unconditional, so it cannot refuse a counter whose check has
+	// gone stale. A store that more than one webauthn.Authenticator value shares
+	// should also implement WebAuthnCounterStore, which the library then uses
+	// instead when it records an assertion. Without it, two assertions of one
+	// credential answered at the same moment by two of them can both be accepted,
+	// and a clone goes undetected.
 	UpdateWebAuthnCredential(ctx context.Context, credential *WebAuthnCredential) error
 
 	// DeleteWebAuthnCredential removes a WebAuthn credential.
@@ -224,6 +237,56 @@ type CredentialStore interface {
 	// ErrInvalidBackupCode for an unknown code, ErrBackupCodeUsed for a consumed
 	// one, and ErrNotFound when the user has no enrolment.
 	UseBackupCode(ctx context.Context, userID string, code string) error
+}
+
+// WebAuthnCounterStore is an OPTIONAL interface for a CredentialStore that can
+// update a WebAuthn signature counter atomically.
+//
+// auth/webauthn looks for it with a type assertion on the CredentialStore it is
+// configured with and, when it is there, records an accepted assertion through
+// it rather than through UpdateWebAuthnCredential. That is what makes the clone
+// check hold across Authenticator values, in one process or in several: the
+// counter is written only while it is still the one the check was made against.
+//
+// A wrapper that embeds the CredentialStore interface hides this one, because Go
+// promotes only the methods of the embedded interface: to forward it, declare
+// CompareAndSwapWebAuthnCounter on the wrapper and call the inner store's (for
+// *InMemoryCredentialStore, that of its WebAuthnCounters value). A type that
+// embeds a store with this method inherits it, and one that also overrides
+// UpdateWebAuthnCredential should override this method too.
+type WebAuthnCounterStore interface {
+	// CompareAndSwapWebAuthnCounter writes the new signature counter of a
+	// credential, provided the stored counter is still expected.
+	//
+	// expected is the counter the library read from this store and judged the
+	// assertion against. credential.SignCount is the new one, always above it.
+	//
+	// credential is the record GetWebAuthnCredentials returned, with the changes
+	// made; it is the implementation's to keep. Its ID and UserID name the row and
+	// are always set, UserID to the user ID that GetWebAuthnCredentials was called
+	// with. The swap must write SignCount and Metadata: the library keeps the
+	// passkey's backup flags in Metadata, among whatever else is there. No other
+	// field differs from what was read, so writing the others is allowed and not
+	// needed. UpdatedAt is the store's to stamp.
+	//
+	// It returns true when it wrote. It returns false with a nil error, having
+	// changed nothing, when no stored credential has that ID, that user and that
+	// counter: another assertion got there first, or the credential was deleted.
+	// The library then reads again and decides, up to 8 swaps in all, so
+	// GetWebAuthnCredentials must already show the change that caused the false;
+	// neither call may be served by a lagging replica. A non-nil error means the
+	// store failed; it is not retried and fails the sign-in.
+	//
+	// The comparison and the write must be one atomic step. In SQL that is one
+	// statement, and the answer is whether it affected one row:
+	//
+	//	UPDATE webauthn_credentials
+	//	SET sign_count = $new, metadata = $metadata
+	//	WHERE id = $id AND user_id = $user AND sign_count = $expected
+	//
+	// A counter is an unsigned 32-bit number, so the column must be wider than a
+	// signed 32-bit integer (BIGINT).
+	CompareAndSwapWebAuthnCounter(ctx context.Context, credential *WebAuthnCredential, expected uint32) (bool, error)
 }
 
 // SessionStore defines the interface for ephemeral session storage.

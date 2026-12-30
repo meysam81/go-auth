@@ -6,8 +6,9 @@ Scope: the whole module, `v1.1.1` as the baseline.
 
 This document is the register of every security defect found in go-auth — the
 original audit of v1.1.1 (F-01 … F-23), what writing the missing WebAuthn tests
-turned up (F-24 … F-29), and what two independent adversarial reviews found in
-the fix work itself (F-30 … F-34) — together with the architectural decision
+turned up (F-24 … F-29), what two independent adversarial reviews found in
+the fix work itself (F-30 … F-34), and what was found after release (F-35
+and the concurrent counter check that follows it) — together with the architectural decision
 that reshapes the library around them and the plan that closes them. It is
 written to be read by someone who has to review the resulting diff.
 
@@ -855,6 +856,38 @@ The general rule this finding establishes, and the one v2 is designed around: a
 security question whose wrong answer is a bypass must not be answered from
 optional wiring.
 
+### Two assertions at the same moment could both pass the counter check
+
+**Medium · CWE-367 · `auth/webauthn/webauthn.go` · proof: exec**
+
+The counter check F-25 added read the stored counter, compared it with the one in
+the assertion, and wrote the new value back with nothing guarding the steps
+between. Two assertions of one credential that ran at the same time were both
+measured against the same stored value, so both passed. A clone used at the same
+moment as the genuine authenticator was therefore accepted without
+`ErrCredentialCloned`, and the later write could also leave the lower of two
+counters on record.
+
+It takes a private key that has already been extracted and a sign-in timed to
+overlap the genuine one. What was lost is the detection of that clone, not the
+verification of the signature.
+
+**Status: fixed, with a residual that depends on the store.**
+
+- Inside one `Authenticator` value, assertions of one credential are serialized,
+  and the counter is read again and judged under that lock. A lock exists only
+  while an assertion holds it or waits for it, and waiting ends with the
+  context.
+- Across `Authenticator` values, in one process or in several,
+  `storage.WebAuthnCounterStore` is an optional interface with one atomic
+  compare-and-set. The library uses it when the credential store implements it.
+  A lost compare-and-set is judged again against the new counter, so a genuine
+  second sign-in is not reported as a clone.
+- **Residual:** a store that does not implement it keeps the unconditional
+  write. Two assertions answered at the same moment by two `Authenticator`
+  values can still both be accepted there.
+  `TestWebAuthn_CloneInAnotherProcessIsMissedWithoutTheOptionalStore` pins that.
+
 ---
 
 ## 4. Release strategy
@@ -883,6 +916,7 @@ whose correct form only exists after the removals.
 | --------------------------------------------------------- | ----- | -------------------------------------------------------------------------------------------------------------------- |
 | F-01 … F-21 fixes                                         | v1.x  | signature-preserving                                                                                                 |
 | F-24 … F-28 (WebAuthn) and F-31 … F-34 (fix-work defects) | v1.x  | signature-preserving                                                                                                 |
+| Concurrent WebAuthn counter check                         | v1.x  | signature-preserving; an optional store interface                                                                    |
 | F-29 (WebAuthn enumeration oracle)                        | v2    | collapsing two exported sentinels changes behaviour invisibly; the real fix needs an RP secret and the API to set it |
 | Deprecation markers                                       | v1.x  | gives downstream a full release of warning                                                                           |
 | `session.Manager.Rotate`                                  | v1.x  | new method, additive                                                                                                 |
@@ -1157,6 +1191,7 @@ remediation.
 | 16  | WebAuthn ceremonies in flight across the deploy fail                  | expected; one ceremony                                       |
 | 17  | GitHub sign-in for an account with no public email                    | request `user:email` and check `/user/emails`                |
 | 18  | The unbound OIDC entry points still carry F-16                        | move to the `…WithBinding` pair                              |
+| 19  | Concurrent assertions of one passkey are checked one at a time        | implement `WebAuthnCounterStore` on a shared store           |
 
 ### 1. Every first-time OIDC sign-in is refused (F-01)
 
@@ -1407,6 +1442,30 @@ caller gets. Move to `GetAuthorizationURLWithBinding` /
 `HandleCallbackWithBinding`, store `AuthorizationRequest.Binding` in a cookie
 (see `BindingCookieName`), and present it at the callback.
 
+### 19. Concurrent WebAuthn assertions, and shared credential stores
+
+- Nothing has to change for existing code to compile and to keep signing users
+  in. Of two assertions of one credential that present the same non-zero counter
+  at the same moment, one is now refused with `ErrCredentialCloned`. Two that both
+  present 0 against a stored 0 are both accepted, as before: that authenticator
+  never counts.
+- An assertion that advances a counter reads the user's credentials at least once
+  more, at most 9 times in all. An authenticator that reports no counter costs
+  what it did before.
+- If that further read fails, the answer is `ErrSignCountNotPersisted` with the
+  store's error wrapped.
+- If the credential was deleted before that further read, the answer is
+  `ErrAuthenticationFailed`. It used to be whatever the store's update of a
+  missing record led to: `ErrSignCountNotPersisted` when it reported one, and a
+  successful sign-in when it did not.
+- An assertion that has to wait for another one of the same credential returns
+  the context's error if the context ends first.
+- If more than one `Authenticator` value shares your credential store, in one
+  process or in several, implement `storage.WebAuthnCounterStore`: one method,
+  one conditional `UPDATE` in SQL. Without it the check holds inside each
+  `Authenticator` value only. `examples/complete/main.go` has one for
+  PostgreSQL.
+
 ### What did not change
 
 Every exported signature, every exported symbol, every exported field type and
@@ -1486,6 +1545,9 @@ than none:
 - **F-30** — `NewMicrosoftProvider` verifies no issuer. Accepted, documented at
   the constructor, and compensated only by a `tid` check the application must
   perform itself.
+- **The concurrent counter check** — over a credential store that does not implement
+  `storage.WebAuthnCounterStore`, it holds within one
+  `Authenticator` value only.
 - **F-15, F-22, and the v2 column of §4** — the `basic` middleware, the audit
   wrapper and the `UserStore` coupling are deprecated, not gone. F-01's real fix
   is the v2 removal of find-or-create; what shipped in v1 is a set of refusals

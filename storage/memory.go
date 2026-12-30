@@ -316,26 +316,71 @@ func (s *InMemoryCredentialStore) UpdateWebAuthnCredential(ctx context.Context, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	existing := s.ownedWebAuthnCredential(credential)
+	if existing == nil {
+		return ErrNotFound
+	}
+
+	replaceWebAuthnCredential(existing, credential)
+
+	return nil
+}
+
+// WebAuthnCounters returns the store's atomic counter update.
+//
+// It is a separate value rather than a method of the store so that a type
+// embedding *InMemoryCredentialStore and overriding UpdateWebAuthnCredential
+// does not inherit a second write path around its override. auth/webauthn asks
+// for it when it is given the store itself; such a type can opt in by
+// implementing WebAuthnCounterStore.
+func (s *InMemoryCredentialStore) WebAuthnCounters() WebAuthnCounterStore {
+	return inMemoryWebAuthnCounters{store: s}
+}
+
+type inMemoryWebAuthnCounters struct {
+	store *InMemoryCredentialStore
+}
+
+// CompareAndSwapWebAuthnCounter implements WebAuthnCounterStore.
+func (c inMemoryWebAuthnCounters) CompareAndSwapWebAuthnCounter(ctx context.Context, credential *WebAuthnCredential, expected uint32) (bool, error) {
+	c.store.mu.Lock()
+	defer c.store.mu.Unlock()
+
+	existing := c.store.ownedWebAuthnCredential(credential)
+	if existing == nil || existing.SignCount != expected {
+		return false, nil
+	}
+
+	replaceWebAuthnCredential(existing, credential)
+
+	return true, nil
+}
+
+// ownedWebAuthnCredential returns the stored record credential refers to, or nil
+// when there is none or it names a different owner. The caller must hold the
+// lock.
+func (s *InMemoryCredentialStore) ownedWebAuthnCredential(credential *WebAuthnCredential) *WebAuthnCredential {
 	existing, exists := s.webauthnCredsByID[string(credential.ID)]
-	if !exists {
-		return ErrNotFound
+	if !exists || (credential.UserID != "" && credential.UserID != existing.UserID) {
+		return nil
 	}
 
-	if credential.UserID != "" && credential.UserID != existing.UserID {
-		return ErrNotFound
-	}
+	return existing
+}
 
+// replaceWebAuthnCredential overwrites a stored record in place, keeping its
+// owner and creation time. The caller must hold the write lock.
+//
+// The per-user slice and the by-ID index hold the same pointer, so writing
+// through it keeps the two views from drifting apart.
+func replaceWebAuthnCredential(existing, credential *WebAuthnCredential) {
 	credential.UpdatedAt = time.Now()
 
 	updated := cloneWebAuthnCredential(credential)
 	updated.UserID = existing.UserID
 	updated.CreatedAt = existing.CreatedAt
 
-	// The per-user slice and the by-ID index hold the same pointer, so writing
-	// through it keeps the two views from drifting apart.
 	*existing = *updated
-
-	return nil
 }
 
 // DeleteWebAuthnCredential removes a credential by ID, or returns ErrNotFound.

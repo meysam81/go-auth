@@ -238,6 +238,31 @@ func (s *PostgresCredentialStore) UpdateWebAuthnCredential(ctx context.Context, 
 	return err
 }
 
+// The library finds the interface with a type assertion, so a method that stopped
+// matching it would be ignored without a word. This makes it a build failure.
+var _ storage.WebAuthnCounterStore = (*PostgresCredentialStore)(nil)
+
+// CompareAndSwapWebAuthnCounter implements storage.WebAuthnCounterStore: the
+// counter moves only if it is still the one the library checked against, so a
+// cloned authenticator is caught even when another Authenticator, in this process
+// or in another one, answers it.
+func (s *PostgresCredentialStore) CompareAndSwapWebAuthnCounter(ctx context.Context, cred *storage.WebAuthnCredential, expected uint32) (bool, error) {
+	metadata, err := json.Marshal(cred.Metadata)
+	if err != nil {
+		return false, fmt.Errorf("failed to marshal credential metadata: %w", err)
+	}
+	result, err := s.db.ExecContext(ctx,
+		`UPDATE webauthn_credentials SET sign_count = $1, metadata = $2, updated_at = NOW()
+		 WHERE id = $3 AND user_id = $4 AND sign_count = $5`,
+		cred.SignCount, metadata, cred.ID, cred.UserID, expected,
+	)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	return affected == 1, err
+}
+
 func (s *PostgresCredentialStore) DeleteWebAuthnCredential(ctx context.Context, credentialID []byte) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM webauthn_credentials WHERE id = $1`, credentialID)
 	return err

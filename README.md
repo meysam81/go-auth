@@ -832,10 +832,21 @@ Behaviour worth knowing before you wire this into a sign-in page:
   the sign-in). It is the only signal WebAuthn produces for a duplicated private
   key — everything else about a clone verifies perfectly. An authenticator that
   reports 0 on both sides is exempt, as the spec requires.
+- **A credential store shared by several `Authenticator` values, in one process
+  or in several, should implement `storage.WebAuthnCounterStore`**, an optional
+  interface with one atomic compare-and-set of the counter. Assertions of one
+  credential are serialized inside one `Authenticator` value whatever the store
+  offers, but only the store can stop two of them from accepting the same counter
+  at the same moment. A wrapper that embeds the `CredentialStore` interface hides
+  the optional one, and has to declare its method and forward it.
+  `examples/complete` implements it for PostgreSQL.
 - **A failed counter write fails the ceremony** with `ErrSignCountNotPersisted`,
   which does _not_ wrap `ErrAuthenticationFailed`: the credential proved itself,
   your storage did not. Alert on it; a dropped counter write blinds the clone
-  detector for that credential permanently.
+  detector for that credential permanently. A failure of the read made just
+  before that write is reported the same way, with the store's error wrapped. A
+  credential deleted while the ceremony ran is not a storage fault: by that read
+  it is gone, and the answer is `ErrAuthenticationFailed`.
 - **`BeginLogin` discloses account existence.** It returns `ErrUserNotFound` for
   an unknown identifier and `ErrCredentialNotFound` for a known account with no
   passkey. That is an enumeration oracle on an unauthenticated endpoint, it is a
