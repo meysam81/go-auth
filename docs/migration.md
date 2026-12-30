@@ -154,6 +154,9 @@ No call changes its signature, and a store that keeps its contract needs no chan
 - `authtest/sessiontest` fails a `session.Store` that answers a zero instant with a plain no: `Activate`,
   `Rekey`, `Rotate`, `List`, `SetAttrs`, `Revoke` and `RevokeSubject` return an error there. The contract
   asked for it before; the suite now checks it.
+- `authtest/sessiontest` has one more subtest for a store that rotates, `EraseSuccessorsCountsWhatItDropped`, and a
+  store of your own must pass it: `EraseSuccessors` writes and counts only the tokens that still hold a successor, not
+  every one that was rotated. In SQL, add `AND successor IS NOT NULL` to its update.
 - `challenge` refuses a `Proven` whose proof is of a kind `amr` does not define, as a programming error.
   Only a `Policy` that names such a number could pass one before. Use `amr.OtherInput` for a credential
   the library has no kind for.
@@ -1006,11 +1009,13 @@ follows is the reason, or what to do instead.
 | `ErrBackupCodeUsed`, `ErrExpired`, `ErrInvalidBackupCode`, `ErrTokenRevoked` | Removed. One sentinel per failure in each package |
 | `ErrNotFound` | `store.ErrNotFound` |
 | `InMemoryCredentialStore`, `NewInMemoryCredentialStore` | The memory stores of `authtest`, one sub-package per contract, for tests only |
+| `InMemoryCredentialStore.WebAuthnCounters` | `webauthntest.NewMemoryStore` |
 | `InMemoryOIDCStateStore`, `InMemoryOIDCStateStore.DeleteState`, `InMemoryOIDCStateStore.GetState`, `InMemoryOIDCStateStore.StoreState`, `NewInMemoryOIDCStateStore`, `OIDCState`, `OIDCStateStore`, `OIDCStateStore.DeleteState`, `OIDCStateStore.GetState`, `OIDCStateStore.StoreState`, `OIDCState.BindingHash`, `OIDCState.CodeVerifier`, `OIDCState.CreatedAt`, `OIDCState.Metadata`, `OIDCState.Nonce`, `OIDCState.Provider`, `OIDCState.RedirectURL` | `store.FlowStore` and `store.Flow`; memory store in `flowtest` |
 | `InMemorySessionStore`, `InMemorySessionStore.CreateSession`, `InMemorySessionStore.DeleteSession`, `InMemorySessionStore.GetSession`, `InMemorySessionStore.RefreshSession`, `InMemorySessionStore.UpdateSession`, `InMemoryTokenStore`, `InMemoryTokenStore.RevokeAllUserTokens`, `InMemoryTokenStore.RevokeRefreshToken`, `InMemoryTokenStore.StoreRefreshToken`, `InMemoryTokenStore.ValidateRefreshToken`, `NewInMemorySessionStore`, `NewInMemoryTokenStore` | `sessiontest.NewMemoryStore` |
 | `InMemoryUserStore`, `InMemoryUserStore.CreateUser`, `InMemoryUserStore.DeleteUser`, `InMemoryUserStore.GetUserByEmail`, `InMemoryUserStore.GetUserByID`, `InMemoryUserStore.GetUserByUsername`, `InMemoryUserStore.UpdateUser`, `NewInMemoryUserStore`, `User`, `UserStore`, `UserStore.CreateUser`, `UserStore.DeleteUser`, `UserStore.GetUserByEmail`, `UserStore.GetUserByID`, `UserStore.GetUserByUsername`, `UserStore.UpdateUser`, `User.CreatedAt`, `User.EmailVerified`, `User.Email`, `User.ID`, `User.Metadata`, `User.Name`, `User.ProviderSubject`, `User.Provider`, `User.UpdatedAt`, `User.Username` | Removed. The application owns its user table |
 | `SessionData`, `SessionData.CreatedAt`, `SessionData.Email`, `SessionData.ExpiresAt`, `SessionData.Metadata`, `SessionData.Provider`, `SessionData.UserID`, `SessionStore`, `SessionStore.CreateSession`, `SessionStore.DeleteSession`, `SessionStore.GetSession`, `SessionStore.RefreshSession`, `SessionStore.UpdateSession` | `session.Record`, `TokenRow` and `session.Store` |
 | `TokenStore`, `TokenStore.RevokeAllUserTokens`, `TokenStore.RevokeRefreshToken`, `TokenStore.StoreRefreshToken`, `TokenStore.ValidateRefreshToken` | `session.Store` and `Rotator` |
+| `WebAuthnCounterStore`, `WebAuthnCounterStore.CompareAndSwapWebAuthnCounter` | `webauthn.CredentialStore` (`RecordAssertion`) |
 | `WebAuthnCredential`, `WebAuthnCredential.AAGUID`, `WebAuthnCredential.CreatedAt`, `WebAuthnCredential.ID`, `WebAuthnCredential.PublicKey`, `WebAuthnCredential.SignCount`, `WebAuthnCredential.Transports`, `WebAuthnCredential.UserID` | `webauthn.Credential` (`UserID` is `Subject`) |
 | `WebAuthnCredential.AttestationType`, `WebAuthnCredential.Metadata` | Removed. Attestation is `none`: the self attestation a client passes through unchanged (`packed`, no certificate, a zero AAGUID) is accepted and dropped, and every other format is refused. The backup flags are typed fields |
 | `WebAuthnCredential.UpdatedAt` | `Credential.LastUsedAt` |
