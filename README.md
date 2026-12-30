@@ -832,6 +832,12 @@ Behaviour worth knowing before you wire this into a sign-in page:
   the sign-in). It is the only signal WebAuthn produces for a duplicated private
   key — everything else about a clone verifies perfectly. An authenticator that
   reports 0 on both sides is exempt, as the spec requires.
+- **A credential store shared by several processes should implement
+  `storage.WebAuthnCounterStore`**, an optional interface with one atomic
+  compare-and-set of the counter. Assertions of one credential are serialized
+  inside one `Authenticator` whatever the store offers, but only the store can
+  stop two processes from accepting the same counter at the same moment.
+  `examples/complete` implements it for PostgreSQL.
 - **A failed counter write fails the ceremony** with `ErrSignCountNotPersisted`,
   which does _not_ wrap `ErrAuthenticationFailed`: the credential proved itself,
   your storage did not. Alert on it; a dropped counter write blinds the clone

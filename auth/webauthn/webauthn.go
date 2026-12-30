@@ -139,6 +139,12 @@ type Authenticator struct {
 	// challenge, the expiry stamped into the ceremony's own session record, and
 	// the hint sent to the browser, all the same value.
 	ceremonyTimeout time.Duration
+
+	// counterStore is credentialStore's atomic counter update, nil when it has
+	// none. counterLocks serializes the assertions of one credential inside this
+	// Authenticator, whichever the store offers.
+	counterStore storage.WebAuthnCounterStore
+	counterLocks *keyedLock
 }
 
 // Config configures the WebAuthn authenticator.
@@ -149,6 +155,10 @@ type Config struct {
 	RPOrigins     []string // e.g., ["https://example.com"]
 
 	// Storage
+	//
+	// A CredentialStore shared by more than one process, or by more than one
+	// Authenticator, should also implement storage.WebAuthnCounterStore; see
+	// FinishLogin for what is lost without it.
 	UserStore       storage.UserStore
 	CredentialStore storage.CredentialStore
 	SessionStore    storage.OIDCStateStore // For storing challenges
@@ -246,6 +256,8 @@ func NewAuthenticator(cfg Config) (*Authenticator, error) {
 		credentialStore: cfg.CredentialStore,
 		sessionStore:    cfg.SessionStore,
 		ceremonyTimeout: timeout,
+		counterStore:    resolveCounterStore(cfg.CredentialStore),
+		counterLocks:    newKeyedLock(),
 	}, nil
 }
 
@@ -401,6 +413,16 @@ func (a *Authenticator) BeginLogin(ctx context.Context, userID string) (*protoco
 // A successful return means more than "the signature verified": the credential
 // was resolved inside this user's own credential set, its signature counter
 // advanced, and that advance reached the credential store.
+//
+// Assertions of one credential are checked and recorded one at a time inside
+// this Authenticator, so of two that present the same counter at the same moment
+// one is refused with ErrCredentialCloned. Waiting for the other ends with ctx.
+//
+// Across processes, or across two Authenticators, that holds only when the
+// credential store implements storage.WebAuthnCounterStore. Over a store that
+// does not, a clone used at the same moment as the genuine authenticator, and
+// answered by another process, can be accepted without being detected. Implement
+// the interface on any store that more than one process shares.
 func (a *Authenticator) FinishLogin(ctx context.Context, sessionID string, response *protocol.ParsedCredentialAssertionData) (*storage.User, error) {
 	if response == nil {
 		// See FinishRegistration: nil is a caller mistake, not a panic.
@@ -422,7 +444,7 @@ func (a *Authenticator) FinishLogin(ctx context.Context, sessionID string, respo
 		return nil, ErrAuthenticationFailed
 	}
 
-	if err := a.recordAssertion(ctx, stored, credential, response); err != nil {
+	if err := a.recordAssertion(ctx, userID, stored, credential, response); err != nil {
 		return nil, err
 	}
 
@@ -434,8 +456,13 @@ func (a *Authenticator) FinishLogin(ctx context.Context, sessionID string, respo
 //
 // Order is deliberate: nothing is written until every refusal has had its say,
 // so a refused assertion cannot move the counter it is being measured against.
+//
+// The counter check here is a first pass over the record the ceremony was
+// verified against. The deciding one is in advanceCounter, on a record read
+// under the credential's lock.
 func (a *Authenticator) recordAssertion(
 	ctx context.Context,
+	userID string,
 	stored []*storage.WebAuthnCredential,
 	credential *webauthn.Credential,
 	response *protocol.ParsedCredentialAssertionData,
@@ -469,18 +496,7 @@ func (a *Authenticator) recordAssertion(
 		return nil
 	}
 
-	cred.SignCount = presented
-	// The backup state of a passkey changes over its life (it becomes backed up),
-	// so the record is refreshed while it is already being written. Backup
-	// eligibility cannot change -- an assertion that disagreed with the stored
-	// value was refused by ValidateLogin above.
-	setCredentialFlags(cred, credential.Flags)
-
-	if err := a.credentialStore.UpdateWebAuthnCredential(ctx, cred); err != nil {
-		return fmt.Errorf("%w: %w", ErrSignCountNotPersisted, err)
-	}
-
-	return nil
+	return a.advanceCounter(ctx, userID, credential, presented)
 }
 
 // DeleteCredential removes a WebAuthn credential.
