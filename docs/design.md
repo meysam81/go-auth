@@ -5708,8 +5708,11 @@ without its development `replace`. Container images are pinned by digest.
 
 **Releases.** release-please releases two packages: the library, and `redisstore` starting at `0.1.0` with
 the tag form `redisstore/v...`, because without an initial version its first release would be `1.0.0`,
-which the module proxy never forgets. `redisstore/go.mod` requires a released library version and carries a
-`replace` for development. Before the first beta, by hand: a release-please dry run, and one observed GitHub
+which the module proxy never forgets. Each has a pull request of its own, so that the library can go first:
+a release of `redisstore` requires a released library version in `redisstore/go.mod`, which carries a
+`replace` for development, and the gate refuses one that does not. On `v0` an incompatible change of
+`redisstore` raises its minor version. `docs/ci.md` has the order and the command of the dry run.
+Before the first beta, by hand: a release-please dry run, and one observed GitHub
 callback with `iss` from each app type, on success and on denial (§6.12).
 
 **Attackers, not mocks.** `authtest/webauthntest` has a virtual authenticator that forges a wrong origin,
