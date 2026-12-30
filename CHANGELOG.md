@@ -1,5 +1,77 @@
 # Changelog
 
+## [2.0.0-alpha.6](https://github.com/meysam81/go-auth/compare/v2.0.0-alpha.5...v2.0.0-alpha.6) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* close what the third review round found in sessions, the relying party and the Redis sweep ([#197](https://github.com/meysam81/go-auth/issues/197))
+* **session:** the multi-factor mark leaves with the passkey that backed it ([#195](https://github.com/meysam81/go-auth/issues/195))
+* close what the second review round found in the managers and the stores ([#191](https://github.com/meysam81/go-auth/issues/191))
+* refuse a foreign advance, end the family on a lost re-key, keep an outage an outage ([#184](https://github.com/meysam81/go-auth/issues/184))
+* **oauthrs,hydra:** close the gaps a review found at the HTTP edge ([#172](https://github.com/meysam81/go-auth/issues/172))
+* judge what a store, a key or a caller hands over before trusting it ([#171](https://github.com/meysam81/go-auth/issues/171))
+
+### Features
+
+* **challenge:** add second-factor and step-up challenges with budgets and the suite that proves their store ([#165](https://github.com/meysam81/go-auth/issues/165)) ([d974d48](https://github.com/meysam81/go-auth/commit/d974d48f5b2493fcc1cbc9da535d66e14f38b3dc))
+* **examples:** add the complete runnable example on sqlstore ([#188](https://github.com/meysam81/go-auth/issues/188)) ([2aa0873](https://github.com/meysam81/go-auth/commit/2aa0873007207e8fe5cc53c0da334a893cc15864))
+* **hash:** add argon2id password hashing with a bcrypt importer and equal-cost verification ([#154](https://github.com/meysam81/go-auth/issues/154)) ([2b769ea](https://github.com/meysam81/go-auth/commit/2b769ea23c1c0b335d99837a965c1ab4f2c719ac))
+* **httpmw:** add the session cookie, origin guards, client address and authentication middleware ([#166](https://github.com/meysam81/go-auth/issues/166)) ([f84a39f](https://github.com/meysam81/go-auth/commit/f84a39f66e71825b5c08146ee2db6300c6fd6479))
+* **httpx:** add the public-address client and the pinned internal client ([#189](https://github.com/meysam81/go-auth/issues/189)) ([9d1c3b9](https://github.com/meysam81/go-auth/commit/9d1c3b9b0e4fa3429ca4cfbc8c11ea9dcee9d2c9))
+* **oidcrp:** add the relying-party handshake, its presets and a mock provider that attacks it ([#190](https://github.com/meysam81/go-auth/issues/190)) ([99f4af7](https://github.com/meysam81/go-auth/commit/99f4af7366e6c89e3dbd011efebb2fd21f349519))
+* **recovery:** add single-use recovery codes with keyed digests and an atomic spend ([#162](https://github.com/meysam81/go-auth/issues/162)) ([af63a2d](https://github.com/meysam81/go-auth/commit/af63a2dc8e1f16b7943bfc15ca92626134bc6c08))
+* **redisstore:** add flow, session and attempt stores on Redis as a separate module ([#170](https://github.com/meysam81/go-auth/issues/170)) ([ab87247](https://github.com/meysam81/go-auth/commit/ab8724792baa6042bc48dabb9dbee7c2360d9bb3))
+* **sqlstore:** add the flow and WebAuthn stores on SQLite and PostgreSQL, with their schema and migrator ([#167](https://github.com/meysam81/go-auth/issues/167)) ([b037c2c](https://github.com/meysam81/go-auth/commit/b037c2cf1b537765815d97e3c9348abc58366ea2))
+* **sqlstore:** add the session and challenge stores, subject erasure and the sweep ([#175](https://github.com/meysam81/go-auth/issues/175)) ([435ff52](https://github.com/meysam81/go-auth/commit/435ff525d49e0b56cd765223a98996be2856c2f4))
+* **sqlstore:** add the token, attempt, TOTP and recovery stores on SQLite and PostgreSQL ([#173](https://github.com/meysam81/go-auth/issues/173)) ([e0e13bf](https://github.com/meysam81/go-auth/commit/e0e13bf50956b121a5669a0dabc569ddf1fac38c))
+* **token:** add one-time tokens and the suite that proves their store ([#161](https://github.com/meysam81/go-auth/issues/161)) ([6742c89](https://github.com/meysam81/go-auth/commit/6742c898977421929543f1cce4ba9fc6b6524cb2))
+* **totp:** add TOTP enrolment and verification with a durable replay guard ([#160](https://github.com/meysam81/go-auth/issues/160)) ([b521c5f](https://github.com/meysam81/go-auth/commit/b521c5f1bf73b40bc41870b6786455a1b29cf68f))
+
+
+### Bug Fixes
+
+* close what the second review round found in the managers and the stores ([#191](https://github.com/meysam81/go-auth/issues/191)) ([329bc0d](https://github.com/meysam81/go-auth/commit/329bc0d9274e758290f32727daea1057e2fbc07a))
+* close what the third review round found in sessions, the relying party and the Redis sweep ([#197](https://github.com/meysam81/go-auth/issues/197)) ([8c25e8f](https://github.com/meysam81/go-auth/commit/8c25e8fc564a1eda5a6170f023650ad26b011473))
+* judge what a store, a key or a caller hands over before trusting it ([#171](https://github.com/meysam81/go-auth/issues/171)) ([2f80807](https://github.com/meysam81/go-auth/commit/2f8080743d0f02b50ad6c811bcdf99ff9187a300))
+* **oauthrs,hydra:** close the gaps a review found at the HTTP edge ([#172](https://github.com/meysam81/go-auth/issues/172)) ([9f1e8a8](https://github.com/meysam81/go-auth/commit/9f1e8a83af98fcb5207c45b2fb8c63d33d3f4af5))
+* **redisstore:** a clock step shorter than a day hides no session from a revoke ([#178](https://github.com/meysam81/go-auth/issues/178)) ([d4b7dcf](https://github.com/meysam81/go-auth/commit/d4b7dcf816a4e6422001e87128fb90e4b9fc0226))
+* **redisstore:** a revoke of a subject cannot be starved by sign-ins from an instance ahead ([#174](https://github.com/meysam81/go-auth/issues/174)) ([6f33d5d](https://github.com/meysam81/go-auth/commit/6f33d5db82d0685b3c47449633ddfb60b0f869da))
+* refuse a foreign advance, end the family on a lost re-key, keep an outage an outage ([#184](https://github.com/meysam81/go-auth/issues/184)) ([dc9de62](https://github.com/meysam81/go-auth/commit/dc9de62020732ad2d35b010a87ce964bd07c22fd))
+* **session:** the multi-factor mark leaves with the passkey that backed it ([#195](https://github.com/meysam81/go-auth/issues/195)) ([7073c4f](https://github.com/meysam81/go-auth/commit/7073c4f11179b3ef8101fceebc46101acda05ab2))
+* **sqlstore,authtest:** close what the race and differential reviews of the stores found ([#187](https://github.com/meysam81/go-auth/issues/187)) ([b747853](https://github.com/meysam81/go-auth/commit/b7478537f09ca46ca35224707a503190d0502e95))
+
+
+### Build & Dependencies
+
+* **deps:** port the passkeys e2e suite to chromedp 0.24 ([#159](https://github.com/meysam81/go-auth/issues/159)) ([7792f16](https://github.com/meysam81/go-auth/commit/7792f16009d33486fe484d0f07de18352f6c55f5))
+* **deps:** update actions/create-github-app-token action to v3.4.0 (v2) ([#185](https://github.com/meysam81/go-auth/issues/185)) ([90d72c3](https://github.com/meysam81/go-auth/commit/90d72c34e11611e37169e84a309bd6a2418b54d3))
+* **deps:** update dependency golangci/golangci-lint to v2.16 (v2) ([#186](https://github.com/meysam81/go-auth/issues/186)) ([bdf1641](https://github.com/meysam81/go-auth/commit/bdf1641cab54315f2880dafe747257c7c96ee1b6))
+* **deps:** update module github.com/chromedp/cdproto to v0.161.7 (v2) ([#183](https://github.com/meysam81/go-auth/issues/183)) ([ad912d7](https://github.com/meysam81/go-auth/commit/ad912d7a43018a6f59a65624c5c3a3689f1c2b90))
+* put the compiled package first in .dependency-footprint ([#155](https://github.com/meysam81/go-auth/issues/155)) ([5e7fc6d](https://github.com/meysam81/go-auth/commit/5e7fc6d45230526465c8c9bd17ce5504cf51fd40))
+
+
+### CI
+
+* close the gaps a review found in the gates ([#169](https://github.com/meysam81/go-auth/issues/169)) ([ab336fb](https://github.com/meysam81/go-auth/commit/ab336fb966c3b317d70bf50d7479bc1f49cb21fe))
+* cover the Redis module with the boundary, floor and mutation gates, and open the release pull request with the app token ([#179](https://github.com/meysam81/go-auth/issues/179)) ([669c55c](https://github.com/meysam81/go-auth/commit/669c55c3a2a836cbdc4097cee1280e3d75055f52))
+* release the Redis module with the release tool, after the library it requires ([#193](https://github.com/meysam81/go-auth/issues/193)) ([ba7debb](https://github.com/meysam81/go-auth/commit/ba7debbf8a9f405af44b449596f053e0b965fb15))
+
+
+### Documentation
+
+* describe the move from v1, and update the README and the security policy ([#192](https://github.com/meysam81/go-auth/issues/192)) ([5a757e0](https://github.com/meysam81/go-auth/commit/5a757e00a3512d8b80ca29135f1fccbeba02eebe))
+
+
+### Refactoring
+
+* **sqlstore:** move the helpers every store needs into the shared internal kit ([#168](https://github.com/meysam81/go-auth/issues/168)) ([e9544ea](https://github.com/meysam81/go-auth/commit/e9544eabef84d6e5befd68fd62031f7284ad1e9e))
+
+
+### Tests
+
+* **totp:** search printed errors for codes without their addresses ([#164](https://github.com/meysam81/go-auth/issues/164)) ([d243799](https://github.com/meysam81/go-auth/commit/d243799548c4db1ce8360c769b6321978c89b47d))
+
 ## [2.0.0-alpha.5](https://github.com/meysam81/go-auth/compare/v2.0.0-alpha.4...v2.0.0-alpha.5) (2026-12-25)
 
 
