@@ -82,7 +82,7 @@ go-jose, `golang.org/x/oauth2` and `golang.org/x/crypto/chacha20poly1305`.
 
 [`redisstore`](https://pkg.go.dev/github.com/meysam81/go-auth/redisstore) holds flows, sessions and
 attempt counts on Redis 7 or later, a single node or a cluster. It is a module of its own, so the library
-pulls in no Redis client, and it has no release yet. Read what a failover and a step of the server's clock
+pulls in no Redis client, and it is versioned and released by itself, with tags of the form `redisstore/v...`. Read what a failover and a step of the server's clock
 lose before you use it.
 
 ## Install
