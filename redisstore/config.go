@@ -36,8 +36,12 @@ type Config struct {
 type FlowStore struct{ space }
 
 // SessionStore is a [session.Store] with every capability of the contract but a
-// shared transaction. Make one with [NewSessionStore].
-type SessionStore struct{ space }
+// shared transaction. Make one with [NewSessionStore], and keep it: it remembers where a
+// sweep that was cut off stopped.
+type SessionStore struct {
+	space
+	place *place
+}
 
 // Counter is an [attempt.Counter] and an [attempt.Peeker]. Its keys expire, so
 // it needs no sweep. Make one with [NewCounter].
@@ -72,7 +76,7 @@ func NewSessionStore(cfg Config) (*SessionStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &SessionStore{sp}, nil
+	return &SessionStore{space: sp, place: new(place)}, nil
 }
 
 // NewCounter returns a Counter. It refuses a nil client, one that ignores the deadline

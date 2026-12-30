@@ -198,7 +198,7 @@ func (s *server) stores(t testing.TB, c redis.UniversalClient) *stores {
 func (s *stores) over(c redis.UniversalClient) *stores {
 	out := *s
 	sp := space{client: c, prefix: s.prefix}
-	out.flows, out.sessions, out.counts = &FlowStore{sp}, &SessionStore{sp}, &Counter{sp}
+	out.flows, out.sessions, out.counts = &FlowStore{sp}, &SessionStore{space: sp, place: new(place)}, &Counter{sp}
 	return &out
 }
 

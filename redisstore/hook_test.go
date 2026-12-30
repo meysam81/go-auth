@@ -23,8 +23,9 @@ type watch struct {
 	each   func(n int, cmd redis.Cmder) // run before every command
 	stop   int                          // when above zero, every command from this number on fails unsent
 
-	fail func(cmd redis.Cmder) bool                 // when it answers true the command fails unsent
-	say  func(cmd redis.Cmder) (reply any, ok bool) // answers in place of the server
+	fail   func(cmd redis.Cmder) bool                 // when it answers true the command fails unsent
+	refuse func(cmd redis.Cmder) error                // when it answers an error, that is the server's
+	say    func(cmd redis.Cmder) (reply any, ok bool) // answers in place of the server
 
 	mu   sync.Mutex
 	ran  int
@@ -62,6 +63,11 @@ func (w *watch) next(cmd redis.Cmder) error {
 	w.mu.Unlock()
 	if w.stop > 0 && n >= w.stop || w.fail != nil && w.fail(cmd) {
 		return errStopped
+	}
+	if w.refuse != nil {
+		if err := w.refuse(cmd); err != nil {
+			return err
+		}
 	}
 	if run != nil {
 		run(cmd)
