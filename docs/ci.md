@@ -129,7 +129,8 @@ takes the place of the first. `.github/ci-runs-test.sh` evaluates the conditions
   must refuse or report: `.github/mutation-floor-test.sh`,
   `.github/coverage-floor-test.sh`, `.github/floor-changes-test.sh`,
   `.github/dependency-footprint-test.sh`, `.github/scheduled-report-test.sh`,
-  `.github/ci-runs-test.sh` and `.github/redisstore-release-test.sh`.
+  `.github/ci-runs-test.sh` and `.github/redisstore-release-test.sh`, which also runs
+  the steps of `redis-release` against a library made for it.
 - **The real server.** `hydra-interop` runs `internal/interop`, the tests of
   `hydra`, `oauthrs` and `oidcrp` against a real Ory Hydra, pinned by digest: the
   bodies and statuses the packages compare, whole authorization-code flows, and
@@ -244,7 +245,8 @@ too: run `go mod tidy` there (Renovate does it with `gomodTidyAll`).
   tree; a consumer's build ignores the `replace`. When a pull request changes that
   `go.mod` or the module's changelog, `redis-release` drops the `replace` in a copy
   and builds and tests it, so a change that needs something newer than the required
-  version fails there. The same job refuses a release of `redisstore` whose `go.mod`
+  version fails there, also when `go mod tidy` would find it in a newer release by
+  itself. The same job refuses a release of `redisstore` whose `go.mod`
   requires a pseudo-version, or a version of the library without a tag
   (`.github/redisstore-release.sh`); "Releasing `redisstore`" below has the order.
   `api-diff` compares the module's API with the base like the
@@ -402,6 +404,8 @@ is in the changelog of `redisstore` alone, one that touches both is in both. Wha
   release is `1.0.0`; without the second an incompatible change makes it `1.0.0`. The
   module proxy forgets neither. On `v0` an incompatible change raises the minor version;
   `1.0.0` comes from setting `release-as` for that package, when it is decided.
+  Set a version there, inside its package, and never with a `Release-As` footer: a commit
+  that touches both packages would give both that version.
 
 **Releasing `redisstore`.** A tag of it is for good, and its consumers build with the
 library version its `go.mod` requires. So, in this order:
@@ -414,6 +418,17 @@ library version its `go.mod` requires. So, in this order:
 3. Merge the release pull request of `redisstore`. Step 2 is in its changelog, so
    release-please has rewritten it on top of step 2. GitHub shows the new release as the
    repository's latest; the release page is corrected by hand.
+
+   The checks run on the pull request, not on the push that makes the tag, and nothing
+   requires its branch to be current. So merge it only when it contains the last change of
+   `redisstore/`, which this command says by succeeding, and its checks are green on that
+   commit. If it fails, wait for the job `release-please` of the last push, or run it again:
+
+   ```sh
+   git fetch origin && git merge-base --is-ancestor \
+     "$(git log -1 --format=%H origin/v2 -- redisstore)" \
+     origin/release-please--branches--v2--components--redisstore
+   ```
 
 The release pull request of `redisstore` is open from its first unreleased commit on, and
 its `ci-gate` is red for as long as `go.mod` requires a commit between two releases. That
@@ -429,11 +444,14 @@ library has a change of its own to release.
 
 To see what a change of the configuration does, run the version of release-please that
 the action in `ci.yml` contains, in a clone made for it, because `--local` checks out
-another branch and resets it. `v2` in that clone is the branch with the change:
+another branch and resets it. `v2` in that clone is the branch with the change. A dry run
+only reads, and `npx` fetches the dependencies of the tool without a lock file, so use a
+token that can only read. In a file, named by a path with a slash in it, it stays off the
+command line:
 
 ```sh
 npx release-please@17.6.0 release-pr --dry-run --trace --local --local-path=/tmp/dry-run \
-  --repo-url=meysam81/go-auth --target-branch=v2 --token="$(gh auth token)"
+  --repo-url=meysam81/go-auth --target-branch=v2 --token=./read-only-token
 ```
 
 **Versions.** For the library, release-please's `release-as` pins `2.0.0-alpha.1` and
