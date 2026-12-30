@@ -112,6 +112,10 @@ var (
 	// is then blind for that credential permanently. Reporting that as success
 	// hides the loss of the control, so the ceremony fails instead.
 	//
+	// It also covers the read FinishLogin makes just before that write, and a
+	// store that reports a changed counter on every attempt. The store's own error
+	// is wrapped beside it.
+	//
 	// It deliberately does NOT wrap ErrAuthenticationFailed. The credential
 	// proved itself; the relying party's own storage is what failed, so this is a
 	// server-side fault to alert on rather than a rejected user. Either way no
@@ -156,8 +160,8 @@ type Config struct {
 
 	// Storage
 	//
-	// A CredentialStore shared by more than one process, or by more than one
-	// Authenticator, should also implement storage.WebAuthnCounterStore; see
+	// A CredentialStore shared by more than one Authenticator value, in one
+	// process or in several, should also implement storage.WebAuthnCounterStore; see
 	// FinishLogin for what is lost without it.
 	UserStore       storage.UserStore
 	CredentialStore storage.CredentialStore
@@ -415,14 +419,23 @@ func (a *Authenticator) BeginLogin(ctx context.Context, userID string) (*protoco
 // advanced, and that advance reached the credential store.
 //
 // Assertions of one credential are checked and recorded one at a time inside
-// this Authenticator, so of two that present the same counter at the same moment
-// one is refused with ErrCredentialCloned. Waiting for the other ends with ctx.
+// this Authenticator value, so of two that present the same non-zero counter at
+// the same moment one is refused with ErrCredentialCloned. Two that both present
+// 0 against a stored 0 are both accepted, by design: that is an authenticator
+// that never counts, and it gives no clone signal at any time. Waiting for the
+// other assertion ends with ctx.
 //
-// Across processes, or across two Authenticators, that holds only when the
-// credential store implements storage.WebAuthnCounterStore. Over a store that
-// does not, a clone used at the same moment as the genuine authenticator, and
-// answered by another process, can be accepted without being detected. Implement
-// the interface on any store that more than one process shares.
+// Across two Authenticator values, in one process or in several, that holds only
+// when the credential store implements storage.WebAuthnCounterStore. Over a store
+// that does not, a clone used at the same moment as the genuine authenticator,
+// and answered by another Authenticator, can be accepted without being detected.
+// Implement the interface on any store that more than one of them shares.
+//
+// An assertion that advances the counter reads the user's credentials at least
+// once more after its signature verified, at most 9 times in all. If that read
+// fails, the answer is ErrSignCountNotPersisted wrapping the store's error. If
+// the credential is gone by then, deleted while the ceremony ran, the answer is
+// ErrAuthenticationFailed.
 func (a *Authenticator) FinishLogin(ctx context.Context, sessionID string, response *protocol.ParsedCredentialAssertionData) (*storage.User, error) {
 	if response == nil {
 		// See FinishRegistration: nil is a caller mistake, not a panic.

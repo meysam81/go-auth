@@ -25,29 +25,64 @@ import (
 // It is a failure limit, not a delay: no passing run waits for it.
 const raceDeadline = 30 * time.Second
 
-// readBarrierStore holds the first `parties` credential reads after arm until
-// all of them have been answered, so that many assertions are all measured
-// against the same stored counter.
+// readBarrierStore forces both halves of the race on the assertions that follow
+// arm.
+//
+// It holds the first `parties` credential reads until all of them have been
+// answered, so that every assertion starts from the same stored counter. It then
+// holds the first write until the competing assertion is either waiting for the
+// credential, which is what the lock makes it do, or has made its own second
+// read, which means that it is being judged against the counter the held write is
+// about to replace.
 type readBarrierStore struct {
 	storage.CredentialStore
 
 	mu       sync.Mutex
+	parties  int
+	reads    int
 	pending  int
+	held     bool
+	waiting  func() bool // reports whether an assertion waits for the credential
 	released chan struct{}
 }
 
-func (s *readBarrierStore) arm(parties int) {
+func (s *readBarrierStore) arm(parties int, waiting func() bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.parties = parties
 	s.pending = parties
+	s.reads = 0
+	s.held = true
+	s.waiting = waiting
 	s.released = make(chan struct{})
+}
+
+func (s *readBarrierStore) UpdateWebAuthnCredential(ctx context.Context, record *storage.WebAuthnCredential) error {
+	s.mu.Lock()
+	hold := s.held
+	s.held = false
+	s.mu.Unlock()
+
+	if hold {
+		if err := eventually("the competing assertion neither waited nor read again", func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+
+			return s.reads == 2*s.parties || s.waiting()
+		}); err != nil {
+			return err
+		}
+	}
+
+	return s.CredentialStore.UpdateWebAuthnCredential(ctx, record)
 }
 
 func (s *readBarrierStore) GetWebAuthnCredentials(ctx context.Context, userID string) ([]*storage.WebAuthnCredential, error) {
 	records, err := s.CredentialStore.GetWebAuthnCredentials(ctx, userID)
 
 	s.mu.Lock()
+	s.reads++
 	if s.pending == 0 {
 		s.mu.Unlock()
 
@@ -145,7 +180,8 @@ func (h *harness) sibling(t *testing.T) *harness {
 
 // TestWebAuthn_CloneSigningAtTheSameMomentIsRefused races a clone against the
 // genuine authenticator, both presenting the counter that follows the stored
-// one, with both reads of the stored credential finished before either is judged.
+// one, with both reads of the stored credential finished before either is judged,
+// and with the first write held until the other assertion has caught up with it.
 //
 // WebAuthn Level 3 §6.1.1: whichever is processed second presents a counter that
 // did not advance past the first, and is the clone signal.
@@ -168,7 +204,7 @@ func TestWebAuthn_CloneSigningAtTheSameMomentIsRefused(t *testing.T) {
 		h.signLogin(t, sa, "alice", next),
 	}
 
-	store.arm(len(logins))
+	store.arm(len(logins), func() bool { return h.auth.counterLocks.callersOn(string(sa.credID)) == len(logins) })
 
 	results := make(chan error, len(logins))
 	for _, login := range logins {

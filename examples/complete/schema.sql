@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS webauthn_credentials (
     public_key BYTEA NOT NULL,
     attestation_type VARCHAR(50),
     aaguid BYTEA,
-    sign_count INTEGER DEFAULT 0,
+    sign_count BIGINT DEFAULT 0, -- an unsigned 32-bit counter does not fit INTEGER
     transports TEXT[] DEFAULT '{}',
     metadata JSONB DEFAULT '{}',
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),

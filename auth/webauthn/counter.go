@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 
 	"github.com/go-webauthn/webauthn/webauthn"
@@ -57,7 +58,9 @@ func (a *Authenticator) advanceCounter(ctx context.Context, userID string, verif
 	for range maxCounterAttempts {
 		stored, err := a.credentialStore.GetWebAuthnCredentials(ctx, userID)
 		if err != nil {
-			return fmt.Errorf("failed to get credentials: %w", err)
+			// The assertion verified and its counter is not on record, which is what
+			// a failed write means too: the same alert, not a rejected user.
+			return fmt.Errorf("%w: failed to read the credential again: %w", ErrSignCountNotPersisted, err)
 		}
 
 		cred := findStoredCredential(stored, verified.ID)
@@ -70,15 +73,18 @@ func (a *Authenticator) advanceCounter(ctx context.Context, userID string, verif
 			return ErrCredentialCloned
 		}
 
-		expected := cred.SignCount
-		cred.SignCount = presented
+		// A copy: a store may hand out its own records, and writing the new
+		// counter into one would make the store compare it with itself.
+		updated := *cred
+		updated.Metadata = maps.Clone(cred.Metadata)
+		updated.SignCount = presented
 		// The backup state of a passkey changes over its life (it becomes backed
 		// up), so the record is refreshed while it is already being written.
 		// Backup eligibility cannot change -- an assertion that disagreed with the
 		// stored value was refused by ValidateLogin.
-		setCredentialFlags(cred, verified.Flags)
+		setCredentialFlags(&updated, verified.Flags)
 
-		written, err := a.writeCounter(ctx, cred, expected)
+		written, err := a.writeCounter(ctx, userID, &updated, cred.SignCount)
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrSignCountNotPersisted, err)
 		}
@@ -93,8 +99,12 @@ func (a *Authenticator) advanceCounter(ctx context.Context, userID string, verif
 
 // writeCounter persists cred. It reports false when the store found a counter
 // other than expected and wrote nothing.
-func (a *Authenticator) writeCounter(ctx context.Context, cred *storage.WebAuthnCredential, expected uint32) (bool, error) {
+func (a *Authenticator) writeCounter(ctx context.Context, userID string, cred *storage.WebAuthnCredential, expected uint32) (bool, error) {
 	if a.counterStore != nil {
+		// WebAuthnCounterStore promises the owner, whether or not the store fills
+		// it in when it reads.
+		cred.UserID = userID
+
 		return a.counterStore.CompareAndSwapWebAuthnCounter(ctx, cred, expected)
 	}
 

@@ -3,6 +3,8 @@ package storage_test
 import (
 	"bytes"
 	"context"
+	"maps"
+	"math"
 	"sync"
 	"testing"
 
@@ -23,8 +25,70 @@ func TestInMemoryCredentialStore_WebAuthnCounters(t *testing.T) {
 	})
 }
 
+// documentedCounterStore implements the swap from the doc comment of
+// storage.WebAuthnCounterStore and from nothing else: it writes the two fields the
+// comment says must be written, matches on the three the comment says must match,
+// and keeps everything else as stored.
+type documentedCounterStore struct {
+	storage.CredentialStore
+
+	mu  sync.Mutex
+	row storage.WebAuthnCredential
+}
+
+func (s *documentedCounterStore) StoreWebAuthnCredential(_ context.Context, userID string, record *storage.WebAuthnCredential) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.row = *record
+	s.row.UserID = userID
+
+	return nil
+}
+
+func (s *documentedCounterStore) GetWebAuthnCredentials(_ context.Context, userID string) ([]*storage.WebAuthnCredential, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.row.UserID != userID {
+		return []*storage.WebAuthnCredential{}, nil
+	}
+
+	row := s.row
+	row.Metadata = maps.Clone(row.Metadata)
+
+	return []*storage.WebAuthnCredential{&row}, nil
+}
+
+func (s *documentedCounterStore) CompareAndSwapWebAuthnCounter(_ context.Context, record *storage.WebAuthnCredential, expected uint32) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !bytes.Equal(s.row.ID, record.ID) || s.row.UserID != record.UserID || s.row.SignCount != expected {
+		return false, nil
+	}
+
+	s.row.SignCount = record.SignCount
+	s.row.Metadata = record.Metadata
+
+	return true, nil
+}
+
+// TestWebAuthnCounterStore_TheDocumentedShapeConforms keeps the doc comment
+// sufficient: an implementer who does what it says, and no more, passes.
+func TestWebAuthnCounterStore_TheDocumentedShapeConforms(t *testing.T) {
+	t.Parallel()
+
+	conformWebAuthnCounterStore(t, func() (storage.CredentialStore, storage.WebAuthnCounterStore) {
+		store := &documentedCounterStore{}
+
+		return store, store
+	})
+}
+
 // conformWebAuthnCounterStore is the contract of storage.WebAuthnCounterStore,
-// written against the interfaces only. newStore returns two views of one store.
+// written against the interfaces only. newStore returns two views of one empty
+// store that accepts credentials for the users "u1" and "u2".
 func conformWebAuthnCounterStore(t *testing.T, newStore func() (storage.CredentialStore, storage.WebAuthnCounterStore)) {
 	t.Helper()
 
@@ -55,7 +119,7 @@ func conformWebAuthnCounterStore(t *testing.T, newStore func() (storage.Credenti
 		return records[0]
 	}
 
-	t.Run("the whole record is written while the counter still holds", func(t *testing.T) {
+	t.Run("the counter and the metadata are written while the counter still holds", func(t *testing.T) {
 		t.Parallel()
 		store, counters := seed(t)
 
@@ -63,6 +127,7 @@ func conformWebAuthnCounterStore(t *testing.T, newStore func() (storage.Credenti
 		created := record.CreatedAt
 		record.SignCount = 6
 		record.Metadata["label"] = "phone"
+		record.Metadata["backed_up"] = true
 
 		swapped, err := counters.CompareAndSwapWebAuthnCounter(ctx, record, 5)
 		if err != nil || !swapped {
@@ -70,11 +135,32 @@ func conformWebAuthnCounterStore(t *testing.T, newStore func() (storage.Credenti
 		}
 
 		got := read(t, store)
-		if got.SignCount != 6 || got.Metadata["label"] != "phone" || !bytes.Equal(got.PublicKey, []byte("pk")) {
+		if got.SignCount != 6 || got.Metadata["label"] != "phone" || got.Metadata["backed_up"] != true || !bytes.Equal(got.PublicKey, []byte("pk")) {
 			t.Fatalf("stored record = %+v, want the one written", got)
 		}
 		if got.UserID != "u1" || !got.CreatedAt.Equal(created) {
 			t.Fatalf("owner or creation time changed: %+v", got)
+		}
+	})
+
+	t.Run("the counter goes up to the largest one there is", func(t *testing.T) {
+		t.Parallel()
+		store, counters := seed(t)
+
+		record := read(t, store)
+		for _, next := range []uint32{1<<31 - 1, 1 << 31, math.MaxUint32} {
+			expected := record.SignCount
+			record.SignCount = next
+
+			swapped, err := counters.CompareAndSwapWebAuthnCounter(ctx, record, expected)
+			if err != nil || !swapped {
+				t.Fatalf("swap from %d to %d = %t, %v, want true, nil", expected, next, swapped, err)
+			}
+
+			record = read(t, store)
+			if record.SignCount != next {
+				t.Fatalf("stored counter = %d, want %d", record.SignCount, next)
+			}
 		}
 	})
 

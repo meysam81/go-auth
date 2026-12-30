@@ -244,7 +244,8 @@ var _ storage.WebAuthnCounterStore = (*PostgresCredentialStore)(nil)
 
 // CompareAndSwapWebAuthnCounter implements storage.WebAuthnCounterStore: the
 // counter moves only if it is still the one the library checked against, so a
-// cloned authenticator is caught even when another process answers it.
+// cloned authenticator is caught even when another Authenticator, in this process
+// or in another one, answers it.
 func (s *PostgresCredentialStore) CompareAndSwapWebAuthnCounter(ctx context.Context, cred *storage.WebAuthnCredential, expected uint32) (bool, error) {
 	metadata, err := json.Marshal(cred.Metadata)
 	if err != nil {

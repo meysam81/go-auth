@@ -111,10 +111,17 @@ func (l *keyedLock) size() int {
 // observes the condition itself, so it is right on a machine of any speed, and
 // reports an overlap that never happened as an error.
 func waitForCallers(a *Authenticator, id []byte, n int) error {
+	return eventually(fmt.Sprintf("never saw %d assertions on the credential at once", n), func() bool {
+		return a.counterLocks.callersOn(string(id)) == n
+	})
+}
+
+// eventually returns once the condition holds, or an error after raceDeadline.
+func eventually(failure string, condition func() bool) error {
 	deadline := time.Now().Add(raceDeadline)
-	for a.counterLocks.callersOn(string(id)) != n {
+	for !condition() {
 		if time.Now().After(deadline) {
-			return fmt.Errorf("never saw %d assertions on the credential at once", n)
+			return errors.New(failure)
 		}
 		runtime.Gosched()
 	}
@@ -214,8 +221,12 @@ func TestWebAuthn_CounterThatNeverSettlesFailsClosed(t *testing.T) {
 		t.Errorf("a storage fault was reported as an authentication failure: %v", err)
 	}
 
-	if store.calls != maxCounterAttempts {
-		t.Errorf("attempts = %d, want %d", store.calls, maxCounterAttempts)
+	// Written out, not taken from the constant: a raised bound has to be raised
+	// here too. Each attempt is two store round trips an authenticated client can
+	// make the relying party pay for.
+	const wantAttempts = 8
+	if store.calls != wantAttempts {
+		t.Errorf("attempts = %d, want %d", store.calls, wantAttempts)
 	}
 
 	assertNoLocksHeld(t, h.auth)
@@ -336,8 +347,13 @@ func TestWebAuthn_FailureUnderTheLockLeavesTheCredentialUsable(t *testing.T) {
 			return nil
 		}
 
-		if err := h.present(context.Background(), login); !errors.Is(err, errBackend) || errors.Is(err, ErrAuthenticationFailed) {
-			t.Fatalf("err = %v, want the store's own error and no authentication failure", err)
+		err := h.present(context.Background(), login)
+		if !errors.Is(err, ErrSignCountNotPersisted) || !errors.Is(err, errBackend) {
+			t.Fatalf("err = %v, want ErrSignCountNotPersisted wrapping the store's error", err)
+		}
+
+		if errors.Is(err, ErrAuthenticationFailed) {
+			t.Errorf("a storage fault was reported as an authentication failure: %v", err)
 		}
 
 		assertNoLocksHeld(t, h.auth)
@@ -439,9 +455,116 @@ func TestWebAuthn_CredentialDeletedDuringTheCeremonyIsRefused(t *testing.T) {
 	}
 
 	err := h.present(context.Background(), login)
-	if !errors.Is(err, ErrAuthenticationFailed) || errors.Is(err, ErrCredentialCloned) {
-		t.Fatalf("err = %v, want ErrAuthenticationFailed and no clone report", err)
+	if !errors.Is(err, ErrAuthenticationFailed) || errors.Is(err, ErrCredentialCloned) || errors.Is(err, ErrSignCountNotPersisted) {
+		t.Fatalf("err = %v, want ErrAuthenticationFailed, with no clone report and no storage fault", err)
 	}
+}
+
+// liveRecordStore hands out pointers to its own records, as a map-backed store
+// does, and leaves UserID empty on them.
+type liveRecordStore struct {
+	storage.CredentialStore
+
+	records  []*storage.WebAuthnCredential
+	swapUser string
+}
+
+func (s *liveRecordStore) StoreWebAuthnCredential(_ context.Context, _ string, record *storage.WebAuthnCredential) error {
+	kept := *record
+	kept.UserID = ""
+	s.records = append(s.records, &kept)
+
+	return nil
+}
+
+func (s *liveRecordStore) GetWebAuthnCredentials(context.Context, string) ([]*storage.WebAuthnCredential, error) {
+	return s.records, nil
+}
+
+func (s *liveRecordStore) CompareAndSwapWebAuthnCounter(_ context.Context, record *storage.WebAuthnCredential, expected uint32) (bool, error) {
+	s.swapUser = record.UserID
+
+	kept := findStoredCredential(s.records, record.ID)
+	if kept == nil || kept.SignCount != expected {
+		return false, nil
+	}
+
+	kept.SignCount = record.SignCount
+	kept.Metadata = record.Metadata
+
+	return true, nil
+}
+
+// TestWebAuthn_StoreThatHandsOutItsLiveRecordsIsNotReportedAsCloned signs in over
+// a store whose reads alias its state. Writing the new counter into such a record
+// before the compare-and-set makes the store see a counter that already moved,
+// and an honest sign-in comes back as a clone.
+func TestWebAuthn_StoreThatHandsOutItsLiveRecordsIsNotReportedAsCloned(t *testing.T) {
+	t.Parallel()
+
+	store := &liveRecordStore{CredentialStore: storage.NewInMemoryCredentialStore()}
+	h := newHarness(t, harnessOpts{creds: store})
+	h.addUser(t, "alice")
+	sa := h.enroll(t, "alice")
+
+	for counter := uint32(1); counter <= 2; counter++ {
+		if err := h.present(context.Background(), h.signLogin(t, sa, "alice", counter)); err != nil {
+			t.Fatalf("honest sign-in at counter %d: %v", counter, err)
+		}
+
+		if got := storedSignCount(t, h, "alice", sa.credID); got != counter {
+			t.Fatalf("stored sign count = %d, want %d", got, counter)
+		}
+	}
+
+	if store.swapUser != "alice" {
+		t.Errorf("the record passed to the swap names user %q, want the credential's owner even when the store leaves it empty", store.swapUser)
+	}
+
+	if err := h.present(context.Background(), h.signLogin(t, sa, "alice", 2)); !errors.Is(err, ErrCredentialCloned) {
+		t.Fatalf("repeated counter: err = %v, want ErrCredentialCloned", err)
+	}
+}
+
+// TestWebAuthn_RefusedWriteLeavesALiveRecordUntouched checks the metadata too:
+// the backup flags travel in a map, which a shallow copy would still share.
+func TestWebAuthn_RefusedWriteLeavesALiveRecordUntouched(t *testing.T) {
+	t.Parallel()
+
+	live := &liveRecordStore{CredentialStore: storage.NewInMemoryCredentialStore()}
+	store := &failingUpdateStore{CredentialStore: live}
+	h := newHarness(t, harnessOpts{creds: store})
+	h.addUser(t, "alice")
+	sa := h.enroll(t, "alice")
+
+	delete(live.records[0].Metadata, metaKeyBackupState)
+
+	if err := h.present(context.Background(), h.signLogin(t, sa, "alice", 1)); !errors.Is(err, ErrSignCountNotPersisted) {
+		t.Fatalf("err = %v, want ErrSignCountNotPersisted", err)
+	}
+
+	if got := live.records[0].SignCount; got != 0 {
+		t.Errorf("sign count of the stored record = %d after a refused write, want 0", got)
+	}
+
+	if _, ok := live.records[0].Metadata[metaKeyBackupState]; ok {
+		t.Error("the stored record's metadata changed although the write was refused")
+	}
+}
+
+// failingUpdateStore embeds the CredentialStore interface, so it also hides the
+// optional interface of whatever it wraps.
+type failingUpdateStore struct{ storage.CredentialStore }
+
+func (*failingUpdateStore) UpdateWebAuthnCredential(context.Context, *storage.WebAuthnCredential) error {
+	return errors.New("credential store unavailable")
+}
+
+// forwardingStore is the same kind of wrapper with the optional interface passed
+// on, as the doc comment of storage.WebAuthnCounterStore tells one to.
+type forwardingStore struct {
+	storage.CredentialStore
+	storage.WebAuthnCounterStore
 }
 
 // TestWebAuthn_AssertionsOfOtherCredentialsDoNotWait completes one user's
@@ -502,6 +625,11 @@ func TestWebAuthn_CounterStoreIsUsedOnlyWhenTheStoreItselfOffersIt(t *testing.T)
 		{name: "store implementing the interface", store: newCounterHookStore(), want: true},
 		{name: "wrapper of the in-memory store", store: &brokenCounterStore{InMemoryCredentialStore: storage.NewInMemoryCredentialStore()}, want: false},
 		{name: "store without the interface", store: &updateHookStore{}, want: false},
+		{name: "wrapper of the CredentialStore interface", store: &failingUpdateStore{CredentialStore: newCounterHookStore()}, want: false},
+		{name: "wrapper that forwards it", store: &forwardingStore{
+			CredentialStore:      storage.NewInMemoryCredentialStore(),
+			WebAuthnCounterStore: storage.NewInMemoryCredentialStore().WebAuthnCounters(),
+		}, want: true},
 	}
 
 	for _, tc := range tests {
