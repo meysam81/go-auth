@@ -205,6 +205,17 @@
 // keys of [Counter] name no subject either: their windows close and are swept, and a mark
 // stays until [Counter.Unmark].
 //
+// # Volume
+//
+// A revoke of a subject writes every session it has in one transaction, and Purge deletes
+// them so. For a subject with 1,000,000 sessions the two updates of a revoke took 26 and 4
+// seconds (measured on PostgreSQL 17). A refresh reads every token of its family, those
+// that were rotated too: after 200,000 rotations 43 to 99 ms for each statement on
+// PostgreSQL 17, and 55 to 95 ms on SQLite. [Sweep] keeps both bounded, because it deletes
+// a session with its tokens once it has expired: the first by the sign-ins in one lifetime,
+// the second by the rotations in one, which session.Rotating bounds too. Neither this
+// package nor session limits the sessions of one subject: the application does.
+//
 // # What the application keeps
 //
 //   - Call [Sweep] on a schedule, until it deletes nothing. The instant is the present
