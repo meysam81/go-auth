@@ -128,8 +128,9 @@ takes the place of the first. `.github/ci-runs-test.sh` evaluates the conditions
 - **The gates.** `packages` first feeds the scripts behind the gates what they
   must refuse or report: `.github/mutation-floor-test.sh`,
   `.github/coverage-floor-test.sh`, `.github/floor-changes-test.sh`,
-  `.github/dependency-footprint-test.sh`, `.github/scheduled-report-test.sh` and
-  `.github/ci-runs-test.sh`.
+  `.github/dependency-footprint-test.sh`, `.github/scheduled-report-test.sh`,
+  `.github/ci-runs-test.sh` and `.github/redisstore-release-test.sh`, which also runs
+  the steps of `redis-release` against a library made for it.
 - **The real server.** `hydra-interop` runs `internal/interop`, the tests of
   `hydra`, `oauthrs` and `oidcrp` against a real Ory Hydra, pinned by digest: the
   bodies and statuses the packages compare, whole authorization-code flows, and
@@ -154,7 +155,8 @@ takes the place of the first. `.github/ci-runs-test.sh` evaluates the conditions
   compare medians with each other, never with a number of seconds, and measure a
   case outside the band again. The step fails when either did not run.
 - **The release.** `release-please` tags and releases with the workflow's own token,
-  and opens or updates the release pull request with the token of a GitHub App (the
+  and opens or updates the release pull requests, one for the library and one for
+  `redisstore`, with the token of a GitHub App (the
   variable `RELEASE_APP_CLIENT_ID` and the secret `RELEASE_APP_PRIVATE_KEY`), because a
   pull request opened with the workflow's token starts no checks. Without the App it
   falls back to that token, and the pull request waits for a `ci-gate` that never
@@ -239,13 +241,16 @@ too: run `go mod tidy` there (Renovate does it with `gomodTidyAll`).
   (`.github/dependency-footprint.sh -w redisstore`), and `checks` holds it to its package
   boundary.
 
-  Its `go.mod` requires a merged commit of the library and replaces it with this
+  Its `go.mod` requires a version of the library and replaces it with this
   tree; a consumer's build ignores the `replace`. When a pull request changes that
   `go.mod` or the module's changelog, `redis-release` drops the `replace` in a copy
   and builds and tests it, so a change that needs something newer than the required
-  version fails there. `api-diff` compares the module's API with the base like the
+  version fails there, also when `go mod tidy` would find it in a newer release by
+  itself. The same job refuses a release of `redisstore` whose `go.mod`
+  requires a pseudo-version, or a version of the library without a tag
+  (`.github/redisstore-release.sh`); "Releasing `redisstore`" below has the order.
+  `api-diff` compares the module's API with the base like the
   library's; while it is on `v0`, an undeclared incompatible change is a warning.
-  It has no release configuration yet.
 
 - `examples/complete` (modernc.org/sqlite) is a runnable application and carries the
   tests of the rules that no package can test for itself. The job `example` runs them
@@ -387,7 +392,71 @@ v2 is built on the `v2` branch, and its alpha and beta tags are cut there.
 `main` keeps v1, and v1 fixes keep landing there, until `v2.0.0`; v1 then
 continues on the `v1` branch for twelve months of security fixes.
 
-**Versions.** release-please's `release-as` pins `2.0.0-alpha.1` and
+release-please releases two packages from this repository, each with a pull request, a
+changelog and tags of its own: the library (`v2...`, `CHANGELOG.md`) and `redisstore`
+(`redisstore/v...`, `redisstore/CHANGELOG.md`). A commit that touches only `redisstore/`
+is in the changelog of `redisstore` alone, one that touches both is in both. What
+`release-please-config.json` says for the two:
+
+- `separate-pull-requests`: without it the tool puts both releases into one pull request,
+  and neither can wait for the other.
+- `initial-version` and `bump-minor-pre-major` of `redisstore`: without the first its first
+  release is `1.0.0`; without the second an incompatible change makes it `1.0.0`. The
+  module proxy forgets neither. On `v0` an incompatible change raises the minor version;
+  `1.0.0` comes from setting `release-as` for that package, when it is decided.
+  Set a version there, inside its package, and never with a `Release-As` footer: a commit
+  that touches both packages would give both that version.
+- `prerelease` of `redisstore`: GitHub marks its `v0` releases as prereleases, so the
+  library's stable release keeps the "Latest" label. The version stays `0.1.0`, without a
+  suffix. From `1.0.0` on the key marks nothing.
+
+**Releasing `redisstore`.** A tag of it is for good, and its consumers build with the
+library version its `go.mod` requires. So, in this order:
+
+1. Merge the library's release pull request, and wait for its tag.
+2. In a pull request of its own, `build(redisstore): require v2.0.0-alpha.N of the library`,
+   raise that version: `cd redisstore && go mod edit -require=github.com/meysam81/go-auth/v2@v2.0.0-alpha.N && go mod tidy`.
+   The `replace` stays. `redis-release` builds and tests the module without it and must
+   pass; if it fails, `redisstore` needs something the library has not released.
+3. Merge the release pull request of `redisstore`. Step 2 is in its changelog, so
+   release-please has rewritten it on top of step 2.
+
+   The checks run on the pull request, not on the push that makes the tag, and nothing
+   requires its branch to be current. So merge it only when it contains the last change of
+   `redisstore/`, which this command says by succeeding, and its checks are green on that
+   commit. If it fails, wait for the job `release-please` of the last push, or run it again:
+
+   ```sh
+   git fetch origin && git merge-base --is-ancestor \
+     "$(git log -1 --format=%H origin/v2 -- :/redisstore)" \
+     origin/release-please--branches--v2--components--redisstore
+   ```
+
+The release pull request of `redisstore` is open from its first unreleased commit on, and
+its `ci-gate` is red for as long as `go.mod` requires a commit between two releases. That
+is the order being enforced, not a fault. Step 1 gives it a conflict in
+`.release-please-manifest.json`, which both releases change; step 2 clears it the same way.
+Once `go.mod` requires a released version, a change that needs nothing newer is released
+with step 3 alone.
+
+The two packages share one configuration and one manifest, so the release commit of
+`redisstore` is not one that touches only `redisstore/`: release-please lists it in the
+library's next changelog, under chores, and opens the library's next release pull request
+for it. Leave that one open until the library has a change of its own to release.
+
+To see what a change of the configuration does, run the version of release-please that
+the action in `ci.yml` contains, in a clone made for it, because `--local` checks out
+another branch and resets it. `v2` in that clone is the branch with the change. A dry run
+only reads, and `npx` fetches the dependencies of the tool without a lock file, so use a
+token that can only read. In a file, named by a path with a slash in it, it stays off the
+command line:
+
+```sh
+npx release-please@17.6.0 release-pr --dry-run --trace --local --local-path=/tmp/dry-run \
+  --repo-url=meysam81/go-auth --target-branch=v2 --token=./read-only-token
+```
+
+**Versions.** For the library, release-please's `release-as` pins `2.0.0-alpha.1` and
 `2.0.0-beta.1`, because prerelease versioning never changes type on its own. A
 pin is removed by the first commit after its release PR merges: removing it
 while that PR is open rewrites it to `2.0.0-alpha` with no number, and any other
