@@ -1,5 +1,32 @@
 # Changelog
 
+## [2.0.0-alpha.7](https://github.com/meysam81/go-auth/compare/v2.0.0-alpha.6...v2.0.0-alpha.7) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* close what the fourth review round found in the confirm path, the example's mail queue and the move guide ([#203](https://github.com/meysam81/go-auth/issues/203))
+
+### Features
+
+* **examples:** add the federated sign-in against the mock provider ([#201](https://github.com/meysam81/go-auth/issues/201)) ([05a57fd](https://github.com/meysam81/go-auth/commit/05a57fd12d764442aaeec71cfcd2f706f3757363))
+
+
+### Bug Fixes
+
+* close what the fourth review round found in the confirm path, the example's mail queue and the move guide ([#203](https://github.com/meysam81/go-auth/issues/203)) ([057e7b4](https://github.com/meysam81/go-auth/commit/057e7b473e69e73a8e47715d6027667446994f32))
+* **sqlstore:** sweep pending authenticators that expired, and close what the last QA left open ([#200](https://github.com/meysam81/go-auth/issues/200)) ([8ca9829](https://github.com/meysam81/go-auth/commit/8ca9829f42d84d6d7173991e7f59924f20c047a9))
+
+
+### Build & Dependencies
+
+* **redisstore:** require v2.0.0-alpha.6 of the library ([#198](https://github.com/meysam81/go-auth/issues/198)) ([671a854](https://github.com/meysam81/go-auth/commit/671a854e15b627bacfd7ea1c599dd3b2ad2db182))
+
+
+### CI
+
+* the gate of a description-only run repeats the verdict of the complete run ([#202](https://github.com/meysam81/go-auth/issues/202)) ([fb17acb](https://github.com/meysam81/go-auth/commit/fb17acbab15e248c2708520bba1551db49a8d405))
+
 ## [2.0.0-alpha.6](https://github.com/meysam81/go-auth/compare/v2.0.0-alpha.5...v2.0.0-alpha.6) (2026-12-30)
 
 
