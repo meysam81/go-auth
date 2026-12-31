@@ -241,11 +241,14 @@ func (a *app) send(ctx context.Context, which func(l *letter) bool) error {
 
 var errSlowSend = errors.New("a message was not sent within its deadline")
 
-// letters reads what is due. The untried go first: a round ends at a slow send, so the retries
-// of messages to one slow server would otherwise hold up everybody's.
+// letters reads what is due, first come, first served by the moment a letter became due: a new one
+// when it was made, one that was claimed before at its not_before. A round ends at a slow send, so
+// with the untried first, new letters to a slow server could keep a retry waiting without end, and
+// in the order of their making the retries to one could hold up an untried letter.
 func (a *app) letters(ctx context.Context) ([]letter, error) {
 	rows, err := a.db.QueryContext(ctx, `SELECT id, kind, address, subject, facts, send, attempts, charged FROM mail_queue
-WHERE not_before <= $1 ORDER BY attempts, created_at, id LIMIT $2`, a.now().UnixMicro(), lettersPerRound)
+WHERE not_before <= $1
+ORDER BY CASE WHEN not_before > created_at THEN not_before ELSE created_at END, id LIMIT $2`, a.now().UnixMicro(), lettersPerRound)
 	if err != nil {
 		return nil, err
 	}

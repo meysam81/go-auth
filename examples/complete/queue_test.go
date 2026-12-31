@@ -659,6 +659,49 @@ func TestMail_RetriesOfSlowLettersDoNotOvertakeAnUntriedOne(t *testing.T) {
 	}
 }
 
+// The other side of the test above: a new message to a slow server in every round must not keep a
+// retry waiting that was due before it.
+func TestMail_NewSlowLettersDoNotStarveARetry(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, withLimits(func(l *limits) { l.SendDeadline = 5 * time.Millisecond }))
+	advance := w.stopped()
+	const send, pause = 10 * time.Second, time.Second // the default deadline, and between two rounds
+	tries := 0
+	w.app.mail = transport(func(ctx context.Context, to, _, _ string) error {
+		if strings.HasPrefix(to, "slow") {
+			<-ctx.Done()
+			advance(send)
+			return ctx.Err()
+		}
+		tries++
+		if tries == 1 {
+			return errInjected
+		}
+		return nil
+	})
+	add := func(to string) {
+		if err := w.app.enqueue(t.Context(), w.app.db, letter{Kind: mailNotice, Address: to, Send: true}, facts{Notice: noticeChanged}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("honest@example.test")
+	if err := w.app.work(t.Context()); !errors.Is(err, errInjected) {
+		t.Fatalf("work: %v", err)
+	}
+	rounds := 0
+	for ; tries < 2 && rounds < 100; rounds++ {
+		add(fmt.Sprintf("slow%d@example.test", rounds))
+		if err := w.app.work(t.Context()); err != nil && !errors.Is(err, errSlowSend) {
+			t.Fatal(err)
+		}
+		advance(pause)
+	}
+	// It is due after the first wait, and goes in the next round that begins.
+	if most := int(w.app.cfg.Limits.SendRetry/(send+pause)) + 2; tries < 2 || rounds > most {
+		t.Errorf("one new slow letter in each round: the retry was tried %d times in %d rounds, want 2 in %d", tries, rounds, most)
+	}
+}
+
 // A link ends the one before it, so the late retry of an older request would end the link that the
 // owner was mailed last.
 func TestMail_RetryOfAnOlderLetterLeavesTheNewerLink(t *testing.T) {
