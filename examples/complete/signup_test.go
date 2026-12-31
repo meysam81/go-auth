@@ -154,6 +154,25 @@ func TestRegister_EarlierSignUpCannotBeVerifiedByTheOwner(t *testing.T) {
 }
 
 // The password that was compared is the one that the link makes a way in.
+// Four spellings that mail systems take to one mailbox make one account at most and cost one
+// budget (CWE-178).
+func TestSignUp_SpellingsOfOneMailboxShareABudget_CWE178(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, withLimits(func(l *limits) { l.LinkRecipient = attempt.Limit{Max: 1, Window: time.Hour} }))
+	b := w.browser()
+	for spelling, want := range map[string]int{
+		"owner@xn--bcher-kva.test":    http.StatusAccepted,
+		"owner@xn--bcher-kva.test.":   http.StatusAccepted,
+		"owner@b\u00fccher.test":      http.StatusUnprocessableEntity,
+		"owner@\uff42\u00fccher.test": http.StatusUnprocessableEntity,
+	} {
+		b.post("/signup", signUpBody{Address: spelling, Typed: nextInput}).want(want)
+	}
+	if sent := w.mails(); len(sent) != 1 || w.count("users") != 1 {
+		t.Errorf("one mailbox got %d messages and has %d accounts", len(sent), w.count("users"))
+	}
+}
+
 func TestVerifyAddress_PasswordChangedMeanwhileRefused(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)

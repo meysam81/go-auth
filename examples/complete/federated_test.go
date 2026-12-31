@@ -297,6 +297,21 @@ func TestFederatedSignIn_AddressIsNotFoldedIntoAnother(t *testing.T) {
 	}
 }
 
+// The mailbox has an account. The provider vouches for it with the final dot of its domain,
+// which is no second account, and one outside ASCII is no address here (CWE-178).
+func TestFederatedSignIn_SpellingOfATakenAddressIsRefused_CWE178(t *testing.T) {
+	t.Parallel()
+	w, m := federated(t)
+	a := w.account()
+	m.SignIn(someone("mallory", a.address+"."))
+	w.browser().signInWithProvider().refused(http.StatusConflict, "address_taken")
+	m.SignIn(someone("mallory", "owner@b\u00fccher.test"))
+	w.browser().signInWithProvider().refused(http.StatusForbidden, "no_address")
+	if users, links := w.count("users"), w.count("links"); users != 1 || links != 0 {
+		t.Errorf("one mailbox has %d accounts and %d links", users, links)
+	}
+}
+
 // The address of a provider never leads to an account, whoever holds it and whatever state it
 // is in (CWE-287). In no order of the two does a stranger get in.
 func TestFederatedSignIn_CollidingAddressRefused(t *testing.T) {

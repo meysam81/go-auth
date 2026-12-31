@@ -76,7 +76,8 @@ func TestPasswordStore_Suite(t *testing.T) {
 
 func TestNormalize_TwoSpellingsAreOne(t *testing.T) {
 	t.Parallel()
-	for _, spelling := range [][2]string{{"a@example.test", "a@example.test"}, {" A@Example.Test\n", "a@example.test"}, {"ä@example.test", "ä@example.test"}, {"\u00c4\u03a9@Example.test", "\u00e4\u03c9@example.test"}} {
+	for _, spelling := range [][2]string{{"a@example.test", "a@example.test"}, {" A@Example.Test\n", "a@example.test"}, {"ä@example.test", "ä@example.test"}, {"\u00c4\u03a9@Example.test", "\u00e4\u03c9@example.test"},
+		{"a@example.test.", "a@example.test"}, {"a@EXAMPLE.test. ", "a@example.test"}, {"a.@b", "a.@b"}, {"a@XN--bcher-kva.test", "a@xn--bcher-kva.test"}} {
 		given, want := spelling[0], spelling[1]
 		if got, ok := normalize(given); !ok || got != want {
 			t.Errorf("%q becomes %q, %t", given, got, ok)
@@ -87,11 +88,36 @@ func TestNormalize_TwoSpellingsAreOne(t *testing.T) {
 		"a\u009b2J@b", "a\u202e@b", "a\u200b@b", "\ufeffa@b", "a@b\u2066", "a\u00a0b@c", // CWE-150: it is printed to a terminal
 		"\u212Aevin@b", "a@\u0130nbox", "\u2126@b", "\u212Bke@b", // CWE-178: the address of somebody else
 		strings.Repeat("a", 254) + "@b",
+		// One mailbox, or none, in the spellings of its domain (RFC 5890).
+		"a@b\u00fccher.test", "a@\uff42.test", "a@b\u3002test", "a@b.test\u3002", "a@b.test..", "a@.", "a@.b", "a@b..test", "a@b_c.test", "a@b\u0663.test",
 	} {
 		if got, ok := normalize(given); ok {
 			t.Errorf("%q is taken for the address %q", given, got)
 		}
 	}
+}
+
+// What is accepted is the one spelling: to normalize it again changes nothing, and neither do
+// capitals nor the final dot of the domain.
+func FuzzNormalize_OneSpelling(f *testing.F) {
+	for _, seed := range []string{"a@example.test", " A@Example.Test.\n", "\u00e4@b.test", "a@b\u00fccher.test", "a@b..", "a.@b", "@", "a@b@c", "\u212Aevin@b"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, given string) {
+		got, ok := normalize(given)
+		if !ok {
+			return
+		}
+		_, domain, _ := strings.Cut(got, "@")
+		if domain == "" || strings.HasSuffix(domain, ".") || strings.Trim(domain, "abcdefghijklmnopqrstuvwxyz0123456789-.") != "" {
+			t.Fatalf("%q has the domain %q", given, domain)
+		}
+		for _, spelling := range []string{got, got + ".", "\t" + got} {
+			if again, taken := normalize(spelling); again != got || !taken {
+				t.Fatalf("%q becomes %q, and %q becomes %q, %t", given, got, spelling, again, taken)
+			}
+		}
+	})
 }
 
 // Of all the characters that lowercase to one letter an address may hold one besides it.

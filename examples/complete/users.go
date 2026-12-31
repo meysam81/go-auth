@@ -74,14 +74,33 @@ func (u *user) unconverted() []byte {
 // account can have. That is stricter than the grammar of mail: a colon, for one, cannot be
 // part of the name an authenticator app shows, and what does not print (a control, a zero-width
 // or a direction character) would let a stranger write to the screen that shows the address.
+//
+// The final dot of a domain names the root and changes nothing, so it goes. A domain outside
+// ASCII is refused: mail systems take its spellings, the A-label among them, to one mailbox
+// (RFC 5890). A real application maps it to its A-label instead, for which this program has no
+// package.
 func normalize(address string) (string, bool) {
 	valid := utf8.ValidString(address) && !changesLetter(address) // before ToLower, which replaces what is not
 	address = strings.ToLower(strings.TrimSpace(address))
 	local, domain, found := strings.Cut(address, "@")
-	ok := valid && found && local != "" && domain != "" && !strings.Contains(domain, "@") &&
-		len(address) <= 254 &&
+	if found {
+		domain = strings.TrimSuffix(domain, ".")
+		address = local + "@" + domain
+	}
+	ok := valid && found && local != "" && plainDomain(domain) && len(address) <= 254 &&
 		!strings.ContainsFunc(address, func(r rune) bool { return r == ' ' || !unicode.IsPrint(r) || strings.ContainsRune(`":;<>()[],\`, r) })
 	return address, ok
+}
+
+// plainDomain reports a lowercase domain of ASCII letters, digits and hyphens. No label is
+// empty: a dot before the final one would be another spelling.
+func plainDomain(domain string) bool {
+	for label := range strings.SplitSeq(domain, ".") {
+		if label == "" || strings.Trim(label, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // changesLetter reports a character that lowercasing turns into a letter it is not a capital
