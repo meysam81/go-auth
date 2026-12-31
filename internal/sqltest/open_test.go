@@ -90,17 +90,35 @@ var sqlitePragmas = map[string]string{"busy_timeout": "60000", "synchronous": "O
 // however long the busy timeout is (TestBusy_StalledIndexIsAnInfrastructureError).
 const memoryDir = "/dev/shm"
 
+// runDirVar names, in the environment of this process and of its children, the folder in
+// memory that holds every database of the run.
+const runDirVar = "GOAUTH_TEST_RUN_DIR"
+
+// ownRunDir makes that folder and returns it, or "" where a parent process has made it or the
+// machine has none. TestMain removes it: a child that dies, as a broken variant does, runs
+// none of its cleanups.
+func ownRunDir() (string, error) {
+	if info, err := os.Stat(memoryDir); os.Getenv(runDirVar) != "" || err != nil || !info.IsDir() {
+		return "", nil
+	}
+	dir, err := os.MkdirTemp(memoryDir, "sqltest-")
+	if err != nil {
+		return "", err
+	}
+	return dir, os.Setenv(runDirVar, dir)
+}
+
 func sqliteDir(tb testing.TB, synchronous string) string {
 	tb.Helper()
 	if info, err := os.Stat(memoryDir); synchronous != "OFF" || err != nil || !info.IsDir() {
 		return tb.TempDir()
 	}
-	dir, err := os.MkdirTemp(memoryDir, "sqltest-") //nolint:usetesting // TempDir is on the disk
+	dir, err := os.MkdirTemp(os.Getenv(runDirVar), "sqltest-") //nolint:usetesting // TempDir is on the disk
 	if err != nil {
 		tb.Fatal(err)
 	}
 	tb.Cleanup(func() {
-		if err := os.RemoveAll(dir); err != nil {
+		if err := os.RemoveAll(dir); err != nil { //nolint:gosec // G703: MkdirTemp made it
 			tb.Errorf("remove the database: %v", err)
 		}
 	})

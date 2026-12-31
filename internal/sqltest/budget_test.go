@@ -183,7 +183,15 @@ func TestMain(m *testing.M) {
 		}
 	}
 	focus()
+	dir, err := ownRunDir()
+	if err != nil {
+		panic(err)
+	}
 	code := m.Run()
+	if err = os.RemoveAll(dir); err != nil { // of "" it is nothing
+		fmt.Println("FAIL: remove the databases of the run:", err)
+		code = 1
+	}
 	if most := opened.highest(); most > connections.size {
 		fmt.Printf("FAIL: %d connections to PostgreSQL were open at once, and the budget is %d\n", most, connections.size)
 		code = 1
