@@ -57,6 +57,7 @@
       runs: copy the links from there.
     </p>
     <p id="status" role="status"></p>
+    <pre id="codes" hidden></pre>
 
     <section id="link" hidden>
       <fieldset>
@@ -199,7 +200,6 @@
         <p id="codes-left"></p>
         <button id="codes-new" type="button">Make new codes</button>
         <button id="codes-remove" type="button">Remove them</button>
-        <pre id="codes" hidden></pre>
       </fieldset>
       <fieldset>
         <legend>Password</legend>
@@ -588,6 +588,7 @@
           await send("/account/passkeys/confirm", { response });
         }
         await refresh();
+        showCodes(answer); // the session may be over, and refresh has hidden them
         const codes = answer.recovery_codes
           ? " Write your recovery codes down: they are shown once."
           : "";
