@@ -186,7 +186,9 @@
 //     count of the challenge. A step without one, a mailed code checked or a
 //     message sent again, does neither, so repeating it is bounded.
 //  13. Mint after Complete. A crash between the two costs a new sign-in; the other
-//     order would let one proof mint twice.
+//     order would let one proof mint twice. A fault after a proof was spent (a recovery
+//     code, a mailed link, a hand-off code, a flow) likewise costs that proof and gives
+//     no session: the person starts again with another.
 //  14. A step-up authorizes the request that completes it. Perform the action in
 //     that request. Pass the completion to session.Reauthenticate when the token of
 //     the session is to be renewed, and always after a change of a credential that

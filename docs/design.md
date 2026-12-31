@@ -2472,7 +2472,10 @@ fingerprint and its epoch are the fence while that revoke is late or lost.
   sealed successor and the confirmation ticket. Nothing is written or recorded
   for it. A token names no key, so by itself it is unknown there and refused; in a
   confirming request one that is not found, beside a ticket under a key the ring
-  lacks, is a fault, and one that is found is judged. A session that has ended or is past a limit is refused all the same, and
+  lacks, is a fault, and one that is found is judged. The rule stops at access
+  tokens: one signed under a ring key the instance lacks has a `kid` it does not
+  know, and `jwtx` refuses it, so the request is `Unauthorized` and not
+  `Unavailable`. That ends no session. A session that has ended or is past a limit is refused all the same, and
   where only the attributes cannot be read, so is one whose credentials changed, and
   a token that was rotated away still ends its session.
 - The application raises the epoch in the same unit as every credential change:
@@ -3849,7 +3852,9 @@ flight one failed attempt and a new sign-in.
     transaction where the stores share a database, else a sign-in between them burns the code.
 12. **A step that proves a method** gives back its attempt and resets the challenge's own count; a step
     with no `Proven` does neither, so repeating it is bounded.
-13. **Mint after `Complete`:** the other order lets one proof mint twice.
+13. **Mint after `Complete`:** the other order lets one proof mint twice. A fault after a proof was spent (a
+    recovery code, a mailed link, a hand-off code, a flow) therefore costs that proof and gives no session,
+    and the person starts again with another.
 14. **A step-up authorises the request that completes it.** The completion goes to
     `session.Reauthenticate` when the token is renewed, and always after a credential change that keeps the
     acting session. If a passkey verified the user in it, the request names that passkey (`UserVerified`), or
@@ -5629,7 +5634,7 @@ nothing with a non-zero epoch, and answers an unconverted second factor from ano
 suspended, so that the password alone cannot sign in and enrol a new factor. The marker is derived from the carried-over value and ends when that value is consumed: by the enrolment
 of an authenticator or a confirmed passkey, by its conversion, by a removal that would otherwise leave
 only suspended factors, or by the operator. Each consumes it in the one transaction that raises the
-epoch, so a conversion run again cannot bring it back.
+epoch, so a conversion run again cannot bring it back, and clears the value, which is a secret in clear.
 
 #### Orders it shows
 
@@ -5639,7 +5644,9 @@ epoch, so a conversion run again cannot bring it back.
    first locks the user row conditional on the epoch the step-up read, so a change that landed in between
    refuses it (a change that completes in a later request records that epoch when it opens), and raises the epoch last, so that a wrong code commits its count and nothing else. Every
    change that adds or removes a way in revokes the other sessions; where sessions are in another store
-   the revoke is recorded as owed, retried until acknowledged, and run before any further change.
+   the revoke is recorded as owed, retried until acknowledged, and run before any further change. Until
+   then the change is answered as a fault, never as done; recovery codes that it wrote are in that answer,
+   marked as unfinished, since they are shown now or never.
 2. **Transactions.** No mint, refresh or re-authentication runs inside an application transaction.
    Attempts, challenges, flows and the counts of codes for an authenticator in use are written outside it,
    so a rollback never gives a guess back. One count is written inside the transaction of a change: that of
@@ -5714,20 +5721,28 @@ epoch, so a conversion run again cannot bring it back.
 15. **Every added passkey, authenticator and link is mailed to the owner.**
 16. **Every mailed link** carries in its token a keyed digest of the address it is mailed to, and takes
     effect only while that is still the account's address, so that the holder of a former mailbox cannot
-    act on the account.
+    act on the account. An address has one spelling: lowercase, without the final dot of its domain, and
+    with a domain of ASCII letters, digits, hyphens and dots; any other domain is refused, where a real
+    application maps it to its A-label.
 17. **Account deletion** needs a step-up. One change disables the account and revokes its sessions; then
     `session.Manager.Purge` runs outside any transaction, and one transaction of `sqlstore.DeleteSubject`
     and the application's rows. The account serves nobody from the first commit on, each step can be
     repeated, and the worker repeats one that failed. A ceremony that had begun keeps the account's id in
     its payload until it expires. **Signing out everywhere** revokes every session, the acting one
     included, and leaves the epoch, since no credential changed.
+18. **Mail is queued with what it tells of, and sent at least once.** A worker leases a row and counts the
+    attempt, sends under a deadline below the lease, and deletes the row after the send. The waits between
+    attempts grow, and after five the message is dropped and logged. Its budget is spent once, not once per
+    attempt, and the link of a retry ends the one before it. The row stays while the message is out, so an
+    erasure removes it. A crash between the send and the delete sends a message twice.
 
 #### Out, and residuals
 
 Refresh rotation and JWTs, Redis and production concerns are not shown. A staged
 recovery exchange is stated and tested by `challenge`. There is no re-authentication request at a
 provider, so an account without a password proves a change with a user-verifying passkey, or first sets a
-password through a mailed link.
+password through a mailed link. A fault after a proof was spent costs the proof (6.13, rule 13). A message
+that is being sent while its account is erased still arrives.
 
 #### Proof
 
@@ -5878,8 +5893,9 @@ security fixes for twelve months from the `v2.0.0` release, with the end date st
   credential reader that finds no v2 secret answers "none held", the floor falls to `AnyFactor`, and the
   password alone signs in, after which an attacker who holds it can enrol a factor of their own. So an
   enabled v1 secret that was not converted, or unused v1 recovery codes kept as the only second factor, are
-  answered in the TOTP kind as `amr.Held(id).Suspend(id)` with a stable, non-empty id, unless the
-  application verifies the old format with its own code, in which case they are held and not suspended. An
+  answered in the TOTP kind as `amr.Held(id).Suspend(id)` with a stable, non-empty id. A secret that the
+  application verifies with its own code is held there and not suspended. Recovery codes that it verifies are
+  held in the recovery kind, which raises no floor: the entry in the TOTP kind is what holds it up. An
   enrolment never confirmed is not held. A suspended entry locks the account: nothing but an operator order, which does not rest on the password,
   gets it back (verify the person; consume the value, raise the epoch, revoke every session, invalidate
   the password and the tokens in one transaction; mail the owner; then enrol behind the mailbox proof), so
