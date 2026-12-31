@@ -48,6 +48,7 @@ CREATE INDEX IF NOT EXISTS links_subject ON links (subject);
 CREATE TABLE IF NOT EXISTS stand_ins (
   provider TEXT NOT NULL PRIMARY KEY
 );
+-- A row stays until its message was sent or given up, so an erasure finds what is under way.
 CREATE TABLE IF NOT EXISTS mail_queue (
   id         TEXT   NOT NULL PRIMARY KEY,
   kind       TEXT   NOT NULL,
@@ -55,5 +56,8 @@ CREATE TABLE IF NOT EXISTS mail_queue (
   subject    TEXT   NOT NULL,
   facts      TEXT   NOT NULL,
   send       BIGINT NOT NULL,
+  attempts   BIGINT NOT NULL, -- how often it was claimed; it names the claim that holds the row
+  charged    BIGINT NOT NULL, -- 1 once its message has been taken from a budget
+  not_before BIGINT NOT NULL, -- nobody claims it earlier; 0 is at once
   created_at BIGINT NOT NULL
 );

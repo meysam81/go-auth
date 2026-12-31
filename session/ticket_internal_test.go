@@ -80,3 +80,13 @@ func FuzzParseTicket(f *testing.F) {
 		}
 	})
 }
+
+// A ticket holds as many proofs as were added: ConfirmTicket sets no limit.
+func TestParseTicket_MoreProofsThanTwo(t *testing.T) {
+	t.Parallel()
+	want := sampleTicket(t)
+	want.added = append(want.added, amr.Proof{Kind: amr.PasskeyInput, ID: []byte("another")})
+	if got, ok := parseTicket(want.encode()); !ok || !reflect.DeepEqual(got, want) {
+		t.Errorf("the round trip: %+v, %v", got, ok)
+	}
+}

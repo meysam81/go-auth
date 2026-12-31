@@ -99,12 +99,13 @@ func TestMigration_RegisteredPasskeyConsumesMarker(t *testing.T) {
 	a := w.account(withPasskey, carriedFactor)
 	b := w.browser()
 	a.signInWithKey(b, a.keys[0]).want(http.StatusOK)
-	epoch := a.user().Epoch
+	before := a.user()
+	epoch, inForce := before.Epoch, string(before.unconverted())
 	started := into[enrolled](b.post("/account/passkeys/begin", addKeyBody{Proofs: a.keyProof(b, actionAddKey, "", a.keys[0])}).want(http.StatusOK))
 	k := newKey(t, passkeyConfig)
 	out := into[outcome](b.post("/account/passkeys/finish", keyFinishBody{FlowID: started.Passkey.FlowID, Response: k.create(t, started.Passkey.Options)}).want(http.StatusOK))
 	u := a.user()
-	if u.Carried.Consumed == "" || u.Carried.Consumed != u.Carried.id(u.ID) || u.Epoch != epoch+1 {
+	if inForce == "" || u.Carried.Consumed != inForce || u.Carried.Value != "" || u.Epoch != epoch+1 {
 		t.Fatalf("right after the registration the carried value is consumed as %q at epoch %d", u.Carried.Consumed, u.Epoch)
 	}
 	if h := a.holdings(); h.state.TOTP.Any() {
@@ -121,6 +122,34 @@ func TestMigration_RegisteredPasskeyConsumesMarker(t *testing.T) {
 	}
 	if err := w.app.convert(t.Context(), a.id); !errors.Is(err, errNothingCarried) || a.holdings().code != nil {
 		t.Errorf("a late conversion answers %v", err)
+	}
+}
+
+// The library holds a converted secret sealed. The clear one that the other system left is
+// gone then, and a second run of the move does not bring it back (CWE-312).
+func TestMigration_ConvertedSecretIsNotKept_CWE312(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a := w.account(carriedFactor)
+	kept := func(when string) {
+		t.Helper()
+		if n := w.count(`users WHERE carried_value <> '' OR carried_consumed = ''`); n != 0 {
+			t.Errorf("%s: the clear secret is still in the row of its account, or nothing says that it was consumed", when)
+		}
+		if a.heldMarker() {
+			t.Errorf("%s: the carried factor is in force", when)
+		}
+	}
+	if err := w.app.convert(t.Context(), a.id); err != nil {
+		t.Fatal(err)
+	}
+	kept("after the conversion")
+	if err := w.app.carry(t.Context(), a.id, a.secret, true); err != nil {
+		t.Fatal(err)
+	}
+	kept("after a second run of the move")
+	if !a.signedIn().signedIn() { // with the app the owner had all along
+		t.Error("the owner's app signs nobody in")
 	}
 }
 

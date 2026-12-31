@@ -168,7 +168,11 @@
 // request carries, answers an infrastructure failure: it refuses nobody, writes nothing and
 // records nothing. A token names no key, so there it is unknown: Verify and Refresh refuse
 // it, and End answers nil and ends nothing, so the session lives until another instance
-// ends it or it expires. Retire a key only when every session that began or was refreshed under
+// ends it or it expires. Only in a confirming request does something beside the token name
+// a key: a token that is not found, next to a Ticket under a key the ring lacks, is that
+// failure too, while one that is found is judged. The rule stops at access tokens: one
+// signed under a ring key the instance lacks is refused by package jwtx, as Unauthorized
+// and not Unavailable, and that ends no session. Retire a key only when every session that began or was refreshed under
 // it has expired. A session that goes on under a newer key is no reason to go sooner: the
 // tokens it rotated under the old one are unknown from then on, and the reuse of a stolen one
 // ends nothing.

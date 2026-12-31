@@ -106,57 +106,61 @@ func passwordChanged(a *account) bool {
 func TestFault_EveryStatementInTurn(t *testing.T) {
 	t.Parallel()
 	for name, r := range faultyRequests() {
-		t.Run(name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) { t.Parallel(); r.inTurn(t) })
+	}
+}
+
+// inTurn makes each statement of the request fail, on an account of its own every time. An
+// outage is a fault, hands out no session, and the request can be made again.
+func (r *faulty) inTurn(t *testing.T, opts ...option) {
+	t.Helper()
+	w := newWorld(t, opts...)
+	a := w.account(r.has...)
+	send := r.ready(a, w.browser())
+	ran := w.statements(func() { send().want(http.StatusOK) })
+	if len(ran) < 5 {
+		t.Fatalf("the request ran %d statements", len(ran))
+	}
+	for i, text := range ran {
+		t.Run(fmt.Sprintf("%02d %.40s", i, text), func(t *testing.T) {
 			t.Parallel()
-			w := newWorld(t)
+			w := newWorld(t, opts...)
 			a := w.account(r.has...)
-			send := r.ready(a, w.browser())
-			ran := w.statements(func() { send().want(http.StatusOK) })
-			if len(ran) < 5 {
-				t.Fatalf("the request ran %d statements", len(ran))
+			b := w.browser()
+			send := r.ready(a, b)
+			before := b.jar[sessionCookie]
+			failed, stop := w.failNth(i)
+			got := send()
+			stop()
+			if !failed() {
+				t.Fatal("the request ran fewer statements this time")
 			}
-			for i, text := range ran {
-				t.Run(fmt.Sprintf("%02d %.40s", i, text), func(t *testing.T) {
-					t.Parallel()
-					w := newWorld(t)
-					a := w.account(r.has...)
-					b := w.browser()
-					send := r.ready(a, b)
-					before := b.jar[sessionCookie]
-					failed, stop := w.failNth(i)
-					got := send()
-					stop()
-					if !failed() {
-						t.Fatal("the request ran fewer statements this time")
-					}
-					if set := got.session(); set != "" && (got.status != http.StatusOK || !b.signedIn()) {
-						t.Errorf("a session is handed out beside %d", got.status)
-					}
-					if r.done != nil && !r.done(a) && got.status == http.StatusOK {
-						t.Error("a change that did not happen is reported as done")
-					}
-					if got.status == http.StatusOK && before != "" && b.signedIn() == into[outcome](got).SignInAgain {
-						t.Error("the answer does not say whether the session goes on")
-					}
-					if got.status != http.StatusOK && got.status != http.StatusInternalServerError {
-						t.Errorf("an outage reads as %d %s", got.status, got.body)
-					}
-					// The same again: it goes through, or says what to do.
-					b.jar[sessionCookie] = before
-					if before == "" {
-						delete(b.jar, sessionCookie)
-					}
-					switch again := send(); {
-					case again.status == http.StatusOK:
-						if r.done != nil && !r.done(a) {
-							t.Error("the second request is answered as done and is not")
-						}
-					case again.status >= http.StatusInternalServerError:
-						t.Errorf("the second request answers %d", again.status)
-					case into[refusalBody](again).Error == "":
-						t.Error("the second request says nothing")
-					}
-				})
+			if set := got.session(); set != "" && (got.status != http.StatusOK || !b.signedIn()) {
+				t.Errorf("a session is handed out beside %d", got.status)
+			}
+			if r.done != nil && !r.done(a) && got.status == http.StatusOK {
+				t.Error("a change that did not happen is reported as done")
+			}
+			if out := into[outcome](got); got.status == http.StatusOK && before != "" && out.Confirm == nil && b.signedIn() == out.SignInAgain {
+				t.Error("the answer does not say whether the session goes on")
+			}
+			if got.status != http.StatusOK && got.status != http.StatusInternalServerError {
+				t.Errorf("an outage reads as %d %s", got.status, got.body)
+			}
+			// The same again: it goes through, or says what to do.
+			b.jar[sessionCookie] = before
+			if before == "" {
+				delete(b.jar, sessionCookie)
+			}
+			switch again := send(); {
+			case again.status == http.StatusOK:
+				if r.done != nil && !r.done(a) {
+					t.Error("the second request is answered as done and is not")
+				}
+			case again.status >= http.StatusInternalServerError:
+				t.Errorf("the second request answers %d", again.status)
+			case into[refusalBody](again).Error == "":
+				t.Error("the second request says nothing")
 			}
 		})
 	}

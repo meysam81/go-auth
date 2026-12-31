@@ -111,6 +111,11 @@ type limits struct {
 	Deadline        time.Duration
 	SessionIdle     time.Duration
 	SessionLifetime time.Duration
+
+	SendDeadline time.Duration // the longest one message may take to be sent
+	SendLease    time.Duration // how long a claimed message is its worker's; above SendDeadline and clockSkew together
+	SendRetry    time.Duration // the wait after a first failure; each one after it is four times as long
+	SendAttempts int           // after so many a message is given up
 }
 
 func defaultLimits() limits {
@@ -143,6 +148,11 @@ func defaultLimits() limits {
 		Deadline:        10 * time.Second,
 		SessionIdle:     2 * time.Hour,
 		SessionLifetime: 12 * time.Hour,
+
+		SendDeadline: 10 * time.Second,
+		SendLease:    2 * time.Minute,
+		SendRetry:    30 * time.Second,
+		SendAttempts: 5,
 	}
 }
 

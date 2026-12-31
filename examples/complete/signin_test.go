@@ -47,6 +47,30 @@ func TestSignIn_SpellingsShareABudget(t *testing.T) {
 	}
 }
 
+// Every route that takes an address finds the account by the final-dot spelling of it.
+func TestExample_EveryRouteTakesOneSpelling(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a, open := w.account(), w.account(unverified)
+	b := w.browser()
+	b.post("/signin", signInBody{Address: a.address + ".", Typed: a.typed}).want(http.StatusOK)
+	if got := b.me().Address; got != a.address {
+		t.Errorf("signed in as %q", got)
+	}
+	b.post("/reset/request", addressBody{Address: a.address + "."}).want(http.StatusAccepted)
+	w.mailed("reset")
+	b.post("/verify-address/request", addressBody{Address: open.address + "."}).want(http.StatusAccepted)
+	w.mailed("verify")
+	if err := w.app.operate(t.Context(), []string{"invalidate-password", a.address + "."}, stdin("")); err != nil || !a.user().Invalidated {
+		t.Errorf("an operator's command: %v", err)
+	}
+	outside := "owner@b\u00fccher.test"
+	b.post("/signin", signInBody{Address: outside, Typed: a.typed}).want(http.StatusUnauthorized)
+	if err := w.app.operate(t.Context(), []string{"invalidate-password", outside}, stdin("")); err == nil {
+		t.Error("an operator's command takes a domain outside ASCII")
+	}
+}
+
 func TestSignIn_UnresolvedClientIsAServerError(t *testing.T) {
 	t.Parallel()
 	pol := realHashing(t)

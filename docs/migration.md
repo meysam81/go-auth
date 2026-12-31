@@ -7,6 +7,16 @@ prereleases of v2, then [from v1 to v2](#from-v1-to-v2).
 
 Newest first.
 
+### A confirming request under a key the ring lacks
+
+No signature, no store method and no stored value changes.
+
+- `session.Manager.Reauthenticate` with a `Ticket`: a `Token` that is not found, beside a ticket under a key the ring
+  lacks, is now a fault, which matches no sentinel and records no event. It was `ErrRefused` with `unknown`. You see it
+  only when a key became active before every instance had it, or after a rollback to a ring without it. An application
+  that ends a refused session signed its owner out there. Answer it as any other fault. A token that is found and is
+  rotated, or of another family, is refused as before.
+
 ### Sessions adopted once, values under a key the ring lacks, and bounded caches
 
 `session.Manager.Digest` is gone; `session.Manager.Adopt` takes its place. No other signature, no store method and no
@@ -321,7 +331,7 @@ Each step can ship alone.
 | ---- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | 1    | keys and events                | a new secret for `keyring`, 32 random bytes and never a v1 signing or cipher key; a logger for `audit.NewSlog`             | nothing                                                                                       |
 | 2    | passwords                      | a password version and a credential epoch beside the hash; `hash` with `ImportBcrypt`, in two releases                     | nothing: a hash moves to argon2id at the next sign-in after the second release                |
-| 3    | passkeys                       | a `CredentialStore`, a `HandleStore` and a `FlowStore`; user handles seeded before any `Begin`                             | nothing                                                                                       |
+| 3    | passkeys                       | a `CredentialStore`, a `HandleStore` and a `FlowStore`; user handles seeded before any `Begin`                             | a carried passkey does not sign in by itself until it was used once beside another factor     |
 | 4    | authenticator apps, codes      | the stores; v1 stops changing second factors, then the secrets are converted; a verifier of its own for old recovery codes | nothing                                                                                       |
 | 5    | reset and verification links   | a `token.Store`, which for a password reset is also a `token.Finder`                                                       | a link mailed before the switch stops working, unless the application goes on accepting it    |
 | 6    | sessions                       | a `session.Store`, a `CredentialReader` over all of the above, an `Admitter`                                               | everyone signs in once, unless the live sessions are moved                                    |
@@ -408,7 +418,15 @@ None of the three can become a v2 sheet: a digest does not give its code back, a
 twice the length of the plain ones. Until an owner has a new sheet from `recovery.Manager.Generate`, the application
 checks old codes with code of its own, compares in constant time, and removes the digest in the statement that accepts
 it. Codes you go on checking are held: answer them as `amr.Held(id)` in `CredentialState.Recovery`, with an id that
-does not change.
+does not change. There they back a session that one of them signed in, and raise no floor: `Floor` counts `TOTP` and
+`Passkeys` alone. What holds the floor up is the entry of the authenticator in `TOTP`, before its conversion the
+placeholder that follows.
+
+v1 itself never wrote an account that has codes and no authenticator secret, because it made codes only together with a
+secret. If your application kept codes of its own for such an account, a placeholder derived from the unused ones would
+go with the last of them, and the password alone would meet the floor. Keep a mark of your own that the account had a
+second factor, which does not depend on the codes that are left, and answer the account from that mark with the same
+placeholder in `TOTP` until it holds a factor of v2. The mark is then the v1 value of the rules that follow.
 
 Do not send an old code through `recovery.Normalise`. The alphabet of v1 has the letters I, L, O and U, which `Normalise`
 turns into digits or refuses. About one code of sixteen characters in eight comes through unchanged; one of eight
@@ -512,18 +530,23 @@ token.
 | `Version`                       | `CurrentVersion` when `Metadata` has both. Without them `ImportedVersion`, and the next assertion records them, unless it claims backup eligibility and the stored counter is not zero |
 | `Confirmation`                  | `Confirmed`; zero is refused                                                                                                                                                           |
 | `UVInitialized`                 | false: v1 did not record it                                                                                                                                                            |
-| `CreatedAt`, `LastUsedAt`       | `CreatedAt`, `UpdatedAt`                                                                                                                                                               |
+| `CreatedAt`                     | `CreatedAt`. Where it is zero (v1 itself never set it), an instant that you choose once at the import and store: a zero one is refused                                                 |
+| `LastUsedAt`                    | `UpdatedAt`                                                                                                                                                                            |
 
 Seed the user handles first. The handle of a v1 credential is the user id, so call `HandleStore.Ensure` with it for each
 subject. `BeginRegistration` and `BeginSecondFactor` store a random handle, for good, where there is none. A credential of
 v1 that the authenticator kept discoverable sends the old handle, and is refused from then on.
 
-Such a credential works as a second factor, and signs in by itself where the authenticator kept it discoverable. It
-counts as one factor until it has been used once in a `BeginSecondFactor` with `TrustUserVerification`, beside the
-password; from then on an assertion that verified the user counts as two. A session that is already open gains that only
-when its `ReauthRequest` [names the passkey](#mfa-leaves-a-session-with-the-passkey-that-verified-the-user). A user id is
-easier to guess than the random handle of v2; [section 5 of the design](design.md#5-errors-and-enumeration) says what
-that gives away.
+Such a credential works as a second factor. It does not sign in by itself yet, also where the authenticator kept it
+discoverable: it counts as one factor, and an account that holds a passkey needs two, so `session.Manager.Mint`
+refuses (`TestPasskeySignIn_WithoutEstablishedUVIsSecondFactorOnly`). Once it has been used in a `BeginSecondFactor`
+with `TrustUserVerification`, beside the password, an assertion that verified the user counts as two and signs in
+alone. Before you switch, count the accounts with no password and no linked identity: nothing stands beside their
+passkey, so they cannot sign in. Give them a way to set a password, such as a reset by a mailed link.
+
+A session that is already open gains that only when its `ReauthRequest`
+[names the passkey](#mfa-leaves-a-session-with-the-passkey-that-verified-the-user). A user id is easier to guess than the
+random handle of v2; [section 5 of the design](design.md#5-errors-and-enumeration) says what that gives away.
 
 #### Sign-in through a provider
 

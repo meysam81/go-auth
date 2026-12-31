@@ -57,6 +57,7 @@
       runs: copy the links from there.
     </p>
     <p id="status" role="status"></p>
+    <pre id="codes" hidden></pre>
 
     <section id="link" hidden>
       <fieldset>
@@ -199,7 +200,6 @@
         <p id="codes-left"></p>
         <button id="codes-new" type="button">Make new codes</button>
         <button id="codes-remove" type="button">Remove them</button>
-        <pre id="codes" hidden></pre>
       </fieldset>
       <fieldset>
         <legend>Password</legend>
@@ -237,6 +237,18 @@
       const isQuiet = (e) =>
         e.name === "AbortError" || e.name === "NotAllowedError";
 
+      function showCodes(answer) {
+        if (!answer.recovery_codes) return;
+        $("codes").textContent = answer.recovery_codes.join("\n");
+        $("codes").hidden = false;
+      }
+
+      // They stay after a change that ended the session, so whoever signs in next must not find them.
+      function dropCodes() {
+        $("codes").textContent = "";
+        $("codes").hidden = true;
+      }
+
       async function send(path, body) {
         const res = await fetch(
           path,
@@ -256,6 +268,7 @@
             () => {},
           );
         }
+        showCodes(data); // a change that is saved and not finished has some
         const failure = new Error(data.error || "The request failed.");
         failure.code = data.code;
         throw failure;
@@ -301,6 +314,7 @@
         challenge = answer.challenge || "";
         $("second").hidden = !challenge;
         if (challenge) return "Now your second factor.";
+        dropCodes();
         await refresh();
         savePasskey();
         return answer.longer_password_advised
@@ -464,6 +478,7 @@
       // --- the account
 
       async function refresh() {
+        const before = account && account.address;
         try {
           account = await send("/me");
         } catch (e) {
@@ -475,9 +490,11 @@
         $("second").hidden = true;
         if (!account) {
           challenge = "";
-          $("codes").hidden = $("totp-form").hidden = true;
+          dropCodes();
+          $("totp-form").hidden = true;
           return;
         }
+        if (account.address !== before) dropCodes(); // signed in elsewhere, in another tab for one
         $("who").textContent = account.address;
         $("methods").textContent = account.methods.join(", ");
         $("review").hidden = !account.review;
@@ -574,16 +591,14 @@
 
       async function changed(answer) {
         if (answer.mailed) return answer.text;
-        if (answer.recovery_codes) {
-          $("codes").textContent = answer.recovery_codes.join("\n");
-          $("codes").hidden = false;
-        }
+        showCodes(answer);
         if (answer.confirm) {
           // The key is stored. The session goes on once it has been used.
           const response = await get(answer.confirm.options);
           await send("/account/passkeys/confirm", { response });
         }
         await refresh();
+        showCodes(answer); // the session may be over, and refresh has hidden them
         const codes = answer.recovery_codes
           ? " Write your recovery codes down: they are shown once."
           : "";

@@ -74,14 +74,33 @@ func (u *user) unconverted() []byte {
 // account can have. That is stricter than the grammar of mail: a colon, for one, cannot be
 // part of the name an authenticator app shows, and what does not print (a control, a zero-width
 // or a direction character) would let a stranger write to the screen that shows the address.
+//
+// The final dot of a domain names the root and changes nothing, so it goes. A domain outside
+// ASCII is refused: mail systems take its spellings, the A-label among them, to one mailbox
+// (RFC 5890). A real application maps it to its A-label instead, for which this program has no
+// package.
 func normalize(address string) (string, bool) {
 	valid := utf8.ValidString(address) && !changesLetter(address) // before ToLower, which replaces what is not
 	address = strings.ToLower(strings.TrimSpace(address))
 	local, domain, found := strings.Cut(address, "@")
-	ok := valid && found && local != "" && domain != "" && !strings.Contains(domain, "@") &&
-		len(address) <= 254 &&
+	if found {
+		domain = strings.TrimSuffix(domain, ".")
+		address = local + "@" + domain
+	}
+	ok := valid && found && local != "" && plainDomain(domain) && len(address) <= 254 &&
 		!strings.ContainsFunc(address, func(r rune) bool { return r == ' ' || !unicode.IsPrint(r) || strings.ContainsRune(`":;<>()[],\`, r) })
 	return address, ok
+}
+
+// plainDomain reports a lowercase domain of ASCII letters, digits and hyphens. No label is
+// empty: a dot before the final one would be another spelling.
+func plainDomain(domain string) bool {
+	for label := range strings.SplitSeq(domain, ".") {
+		if label == "" || strings.Trim(label, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // changesLetter reports a character that lowercasing turns into a letter it is not a capital
@@ -174,11 +193,13 @@ func raiseEpoch(ctx context.Context, q sqlstore.DBTX, id string) error {
 	return one(changed(ctx, q, `UPDATE users SET credential_epoch = credential_epoch + 1 WHERE id = $1`, id))
 }
 
+// consumeCarried ends the carried factor, if one is in force. The id that is kept names it from
+// then on. The value goes: it is a secret in clear, and nothing reads it any more.
 func consumeCarried(ctx context.Context, q sqlstore.DBTX, u *user) error {
 	if u.unconverted() == nil {
 		return nil
 	}
-	return one(changed(ctx, q, `UPDATE users SET carried_consumed = $1 WHERE id = $2`, u.Carried.id(u.ID), u.ID))
+	return one(changed(ctx, q, `UPDATE users SET carried_consumed = $1, carried_value = '' WHERE id = $2`, u.Carried.id(u.ID), u.ID))
 }
 
 // opening is a change that a later request completes.

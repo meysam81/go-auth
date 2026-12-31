@@ -54,6 +54,9 @@ type refusalBody struct {
 	Code   string      `json:"code"`
 	Again  *time.Time  `json:"retry_at,omitempty"`
 	Signal *unknownKey `json:"unknown_credential,omitempty"`
+
+	Unfinished bool     `json:"unfinished,omitempty"`     // the change is written, and its revoke is owed
+	Codes      []string `json:"recovery_codes,omitempty"` // of that change: they are shown now or never
 }
 
 // unknownKey is the argument of the browser's PublicKeyCredential.signalUnknownCredential.
@@ -62,6 +65,8 @@ type unknownKey struct {
 	CredentialID string `json:"credentialId"`
 }
 
+const codeFault = "fault"
+
 // verdict turns what the library answers into one refusal with one text for the route. The
 // reason stays in the log: told apart, it would help whoever is guessing. What is no
 // refusal of a credential stays an error, which is answered as a fault: an outage never
@@ -69,9 +74,12 @@ type unknownKey struct {
 func verdict(err error, code, text string) error {
 	var locked *challenge.LockedError
 	var already *refusal
+	var half *unfinished
 	switch {
 	case err == nil:
 		return nil
+	case errors.As(err, &half):
+		return err // no refusal, whatever the revoke answered
 	case errors.As(err, &already):
 		return already
 	case errors.As(err, &locked):
@@ -121,12 +129,21 @@ func (a *app) answer(w http.ResponseWriter, r *http.Request, status int, body an
 }
 
 // fail answers an error: a refusal as it says, everything else as one fault without a word
-// of what happened.
+// of what happened. Only a change that left recovery codes behind says that they are there.
 func (a *app) fail(w http.ResponseWriter, r *http.Request, err error) {
+	var half *unfinished
 	var no *refusal
-	if !errors.As(err, &no) {
+	switch {
+	case errors.As(err, &half):
+		a.log.Error("a change is written and its revoke is owed", "path", r.URL.Path, "error", err)
+		a.answer(w, r, http.StatusInternalServerError, refusalBody{
+			Error: "This was saved, but could not be finished. Write your new recovery codes down now, they are shown once, and sign in again.",
+			Code:  codeFault, Unfinished: true, Codes: half.codes,
+		})
+		return
+	case !errors.As(err, &no):
 		a.log.Error("a request failed", "path", r.URL.Path, "error", err)
-		a.answer(w, r, http.StatusInternalServerError, refusalBody{Error: "Something went wrong. Try again.", Code: "fault"})
+		a.answer(w, r, http.StatusInternalServerError, refusalBody{Error: "Something went wrong. Try again.", Code: codeFault})
 		return
 	}
 	a.log.Info("a request was refused", "path", r.URL.Path, "status", no.status, "reason", no.Error())

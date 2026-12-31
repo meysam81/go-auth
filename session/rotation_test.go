@@ -111,8 +111,8 @@ func TestKeys_PromotionInsideARefresh(t *testing.T) {
 	}
 }
 
-// A key dropped too early is a mistake that costs nothing: everything made under
-// it is refused, nothing is destroyed, and with the key back it all works again.
+// A key dropped too early is a mistake that costs nothing: nothing made under it is
+// accepted, nothing is destroyed, and with the key back it all works again.
 func TestKeys_DroppedKeyRefusesWithoutRevoking(t *testing.T) {
 	t.Parallel()
 	p := newPhases(t)
@@ -143,8 +143,12 @@ func TestKeys_DroppedKeyRefusesWithoutRevoking(t *testing.T) {
 	requireInfra(t, "attributes", err)
 	w.st.doctor = nil
 	req := w.confirm(acting, ticket)
+	w.log.take()
 	_, err = w.reauth(req, base)
-	w.requireRefusal("a cookie under a dropped key", err, session.ErrRefused, audit.ReasonUnknown, acting.Session.Family)
+	requireInfra(t, "a cookie and a ticket under a dropped key", err)
+	if events := w.log.take(); len(events) != 0 {
+		t.Errorf("a cookie and a ticket under a dropped key: recorded %+v", events)
+	}
 	if _, err = w.ring.Open("session.successor", keyring.Frame([]byte(i.Session.Family), rotated.Digest, fresh), rotated.Successor); err == nil {
 		t.Error("a successor opens without its key")
 	}
