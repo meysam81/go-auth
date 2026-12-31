@@ -57,7 +57,13 @@
       runs: copy the links from there.
     </p>
     <p id="status" role="status"></p>
-    <pre id="codes" hidden></pre>
+    <div id="codes-shown" hidden>
+      <p>
+        Your recovery codes are shown once. They go when you leave this page,
+        sign out, or anybody signs in.
+      </p>
+      <pre id="codes"></pre>
+    </div>
 
     <section id="link" hidden>
       <fieldset>
@@ -237,19 +243,43 @@
       const isQuiet = (e) =>
         e.name === "AbortError" || e.name === "NotAllowedError";
 
+      // Every request is stamped with this count, and forget raises it: an answer that was asked for
+      // before somebody signed in or out has nothing to show to who is here now.
+      let handovers = 0;
+      const isLate = (answer) => answer.since !== handovers;
+
       function showCodes(answer) {
-        if (!answer.recovery_codes) return;
+        if (!answer.recovery_codes || isLate(answer)) return false;
         $("codes").textContent = answer.recovery_codes.join("\n");
-        $("codes").hidden = false;
+        $("codes-shown").hidden = false;
+        return true;
       }
 
-      // They stay after a change that ended the session, so whoever signs in next must not find them.
-      function dropCodes() {
-        $("codes").textContent = "";
-        $("codes").hidden = true;
+      // forget empties everything secret that the page holds, for the next person at this browser:
+      // recovery codes, the secret of an authenticator app, and every field for a password or a code.
+      function forget() {
+        handovers++;
+        $("codes").textContent = $("totp-shown").textContent = "";
+        $("codes-shown").hidden = $("totp-form").hidden = true;
+        document
+          .querySelectorAll(
+            "input[type=password], input[autocomplete=one-time-code]",
+          )
+          .forEach((field) => (field.value = ""));
       }
+
+      // take empties a field into the request that carries what was typed there.
+      function take(id) {
+        const typed = $(id).value;
+        $(id).value = "";
+        return typed;
+      }
+
+      // The other tabs of this site have the same session, so they hear of a sign-in.
+      const signIns = new BroadcastChannel("sign-ins");
 
       async function send(path, body) {
+        const since = handovers;
         const res = await fetch(
           path,
           body === undefined
@@ -261,6 +291,7 @@
               },
         );
         const data = await res.json().catch(() => ({}));
+        data.since = since;
         if (res.ok) return data;
         const unknown = data.unknown_credential;
         if (unknown && PublicKeyCredential.signalUnknownCredential) {
@@ -309,12 +340,12 @@
       // --- signing in
 
       async function signedIn(answer) {
-        $("signin-typed").value = "";
         if (answer.check_mail) return answer.check_mail;
         challenge = answer.challenge || "";
         $("second").hidden = !challenge;
         if (challenge) return "Now your second factor.";
-        dropCodes();
+        forget();
+        signIns.postMessage("");
         await refresh();
         savePasskey();
         return answer.longer_password_advised
@@ -337,7 +368,7 @@
         signedIn(
           await send("/signin", {
             address: $("signin-address").value,
-            password: $("signin-typed").value,
+            password: take("signin-typed"),
           }),
         ),
       );
@@ -355,8 +386,7 @@
         away(await send("/federated/begin", { provider })),
       );
       $("second-form").onsubmit = act(async () => {
-        const code = $("second-code").value;
-        $("second-code").value = "";
+        const code = take("second-code");
         const path = dashed(code) ? "/signin/recovery" : "/signin/totp";
         return signedIn(await send(path, { challenge, code }));
       });
@@ -374,7 +404,7 @@
       $("signup-form").onsubmit = act(async () => {
         const answer = await send("/signup", {
           address: $("signup-address").value,
-          password: $("signup-typed").value,
+          password: take("signup-typed"),
         });
         return answer.text;
       });
@@ -386,11 +416,13 @@
       $("ask-verify").onclick = ask("/verify-address/request");
       $("ask-reset").onclick = ask("/reset/request");
       $("signout").onclick = act(async () => {
+        forget();
         await send("/signout", {});
         await refresh();
         return "Signed out.";
       });
       $("signout-everywhere").onclick = act(async () => {
+        forget();
         await send("/signout/everywhere", {});
         await refresh();
         return "Signed out everywhere.";
@@ -454,13 +486,11 @@
           case "verify":
             await send("/verify-address", {
               link,
-              password: $("link-next").value,
+              password: take("link-next"),
             });
-            $("link-next").value = "";
             return "Your address is verified. Sign in.";
           case "reset":
-            await send("/reset", { link, next: $("link-next").value });
-            $("link-next").value = "";
+            await send("/reset", { link, next: take("link-next") });
             await refresh();
             return "Your password is set. Sign in.";
           case "step-up":
@@ -477,24 +507,27 @@
 
       // --- the account
 
+      let reads = 0; // of the account: only the last one asked for counts
       async function refresh() {
+        const mine = ++reads;
+        let answer = null;
         const before = account && account.address;
         try {
-          account = await send("/me");
+          answer = await send("/me");
         } catch (e) {
           if (e.code !== "signed_out") throw e;
-          account = null;
         }
+        if (mine !== reads) return;
+        account = answer;
         $("signed-in").hidden = !account;
         $("signed-out").hidden = Boolean(account);
         $("second").hidden = true;
         if (!account) {
           challenge = "";
-          dropCodes();
-          $("totp-form").hidden = true;
+          forget();
           return;
         }
-        if (account.address !== before) dropCodes(); // signed in elsewhere, in another tab for one
+        if (account.address !== before) forget(); // signed in elsewhere, in another tab for one
         $("who").textContent = account.address;
         $("methods").textContent = account.methods.join(", ");
         $("review").hidden = !account.review;
@@ -567,9 +600,8 @@
 
       // proofs collects what the visitor brings to a step-up for one action.
       async function proofs(action, key) {
-        const typed = $("proof-typed").value;
-        const code = $("proof-code").value;
-        $("proof-code").value = "";
+        const typed = take("proof-typed");
+        const code = take("proof-code");
         const out = { password: typed };
         if (code) out[dashed(code) ? "recovery" : "code"] = code;
         if ($("proof-passkey").checked) {
@@ -598,8 +630,11 @@
           await send("/account/passkeys/confirm", { response });
         }
         await refresh();
-        showCodes(answer); // the session may be over, and refresh has hidden them
-        const codes = answer.recovery_codes
+        // A change that ended its own session is the one thing that refresh has counted. The codes are
+        // still for who is here, and refresh has hidden them.
+        if (answer.sign_in_again && !account && handovers === answer.since + 1)
+          answer.since = handovers;
+        const codes = showCodes(answer)
           ? " Write your recovery codes down: they are shown once."
           : "";
         return (
@@ -612,6 +647,10 @@
         if (answer.mailed) return answer.text;
         if (answer.go_to) return away(answer);
         if (answer.authenticator) {
+          if (isLate(answer))
+            throw new Error(
+              "Somebody signed in or out meanwhile. Start again.",
+            );
           $("totp-shown").textContent = answer.authenticator.secret;
           $("totp-form").hidden = false;
           return "Add the account to your app, then type the code it shows.";
@@ -641,9 +680,9 @@
       );
       $("totp-form").onsubmit = act(async () => {
         const answer = await send("/account/totp/confirm", {
-          code: $("totp-code").value,
+          code: take("totp-code"),
         });
-        $("totp-code").value = $("totp-shown").textContent = "";
+        $("totp-shown").textContent = "";
         $("totp-form").hidden = true;
         return changed(answer);
       });
@@ -678,15 +717,8 @@
         change("/account/recovery/remove", "remove-sheet"),
       );
       $("next-form").onsubmit = act(async () => {
-        const next = $("next-typed").value;
-        const text = await change(
-          "/account/password",
-          "set-password",
-          undefined,
-          { next },
-        );
-        $("next-typed").value = $("proof-typed").value = "";
-        return text;
+        const next = take("next-typed");
+        return change("/account/password", "set-password", undefined, { next });
       });
       $("next-remove").onclick = act(() =>
         change("/account/password/remove", "remove-password"),
@@ -734,14 +766,26 @@
         );
       }
 
+      const refreshed = () => refresh().catch((e) => say(e.message, true));
+      signIns.onmessage = () => {
+        forget();
+        refreshed();
+      };
+      // The Back button restores a page as it was left, so it is left with nothing secret.
+      window.onpagehide = forget;
+      window.onpageshow = (event) => {
+        if (event.persisted) refreshed();
+      };
+
       window.onhashchange = showLink;
       if (!window.PublicKeyCredential?.parseRequestOptionsFromJSON) {
         say("This browser cannot use passkeys. Everything else works.", true);
       }
-      showLink();
+      // The link comes last: a refresh that finds nobody empties what was typed in its form.
       refresh()
         .then(fromProvider)
-        .catch((e) => say(e.message, true));
+        .catch((e) => say(e.message, true))
+        .finally(showLink);
     </script>
   </body>
 </html>
