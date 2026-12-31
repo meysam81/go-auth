@@ -420,7 +420,9 @@ checks old codes with code of its own, compares in constant time, and removes th
 it. Codes you go on checking are held: answer them as `amr.Held(id)` in `CredentialState.Recovery`, with an id that
 does not change. There they back a session that one of them signed in, and raise no floor: `Floor` counts `TOTP` and
 `Passkeys` alone. What holds the floor up is the entry of the authenticator in `TOTP`, before its conversion the
-placeholder that follows.
+placeholder that follows. If your application kept codes of its own for an account that has no authenticator secret,
+answer that account in `TOTP` with the same placeholder, so that the password alone never meets the floor; v1 wrote no
+such account, because it made codes only together with a secret.
 
 Do not send an old code through `recovery.Normalise`. The alphabet of v1 has the letters I, L, O and U, which `Normalise`
 turns into digits or refuses. About one code of sixteen characters in eight comes through unchanged; one of eight

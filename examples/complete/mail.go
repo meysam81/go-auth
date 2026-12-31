@@ -364,6 +364,13 @@ func (a *app) sendInTime(ctx context.Context, to string, m message) error {
 // l. Tried again after l was sent, one of them would end the link that the owner has just got. The
 // worker does it and not the request: a request with a wrong password, or over a budget, then
 // drops nothing, and takes the same time as any other.
+//
+// Three narrow cases are left. A letter that another worker is sending at this moment still gets
+// its link, which can end that of l. For an account that is not verified, the sign-up and the reset
+// letter both carry a reset link, but they are two kinds, and only the kind of l is dropped. And
+// created_at is the clock of the instance that took the request: of two requests closer together
+// than the clocks agree, the newer can look older and is dropped, or both look equally old and
+// both stay.
 func (a *app) dropOlder(ctx context.Context, l *letter) error {
 	_, err := changed(ctx, a.db, `DELETE FROM mail_queue WHERE kind = $1 AND address = $2 AND created_at < (SELECT created_at FROM mail_queue WHERE id = $3)`,
 		l.Kind, l.Address, l.ID)
