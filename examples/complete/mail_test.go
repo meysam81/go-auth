@@ -287,6 +287,7 @@ func TestMail_FailedSendIsRepeated(t *testing.T) {
 		t.Fatalf("work: %v", err)
 	}
 	w.shared.out.err = nil
+	w.shared.clock.advance(w.app.cfg.Limits.SendRetry)
 	link, _ := w.mailed("reset")
 	if _, err := w.app.resets.Check(t.Context(), w.app.unbound.tokens, keyring.NewSecret(link), w.now()); err != nil {
 		t.Fatalf("the link of the second try: %v", err)
@@ -301,7 +302,8 @@ func TestMail_FailedSendIsRepeated(t *testing.T) {
 		t.Fatalf("%d letters, %v", len(l), err)
 	}
 	for range 2 {
-		if err = w.app.deliver(t.Context(), &l[0]); err != nil {
+		as := l[0] // each worker has read it for itself
+		if err = w.app.deliver(t.Context(), &as); err != nil {
 			t.Fatal(err)
 		}
 	}

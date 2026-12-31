@@ -21,7 +21,7 @@ import (
 	"github.com/meysam81/go-auth/v2/token"
 )
 
-// mailer sends one message.
+// mailer sends one message. Send returns when its context ends: the worker waits for it.
 type mailer interface {
 	Send(ctx context.Context, to, subject, body string) error
 }
@@ -133,6 +133,8 @@ const (
 type letter struct {
 	ID, Kind, Address, Subject, Facts string
 	Send                              bool // false on the row of a refused password: it is dropped
+	Attempts                          int  // claims so far, this one included
+	Charged                           bool // its budget was spent by an earlier attempt
 }
 
 // facts are what a row carries for the worker; which are set depends on the kind.
@@ -146,7 +148,8 @@ func (a *app) enqueue(ctx context.Context, q sqlstore.DBTX, l letter, f facts) e
 	if err != nil {
 		return err
 	}
-	return one(changed(ctx, q, `INSERT INTO mail_queue (id, kind, address, subject, facts, send, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+	return one(changed(ctx, q, `INSERT INTO mail_queue (id, kind, address, subject, facts, send, attempts, charged, not_before, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, 0, 0, 0, $7)`,
 		rand.Text(), l.Kind, l.Address, l.Subject, string(raw), number(l.Send), a.now().UnixMicro()))
 }
 
@@ -224,14 +227,23 @@ func (a *app) send(ctx context.Context, which func(l *letter) bool) error {
 		if !which(&letters[i]) {
 			continue
 		}
-		// One message that fails keeps none of the others back.
-		err = errors.Join(err, a.deliver(ctx, &letters[i]))
+		// One message that fails keeps none of the others back. One that ran into its deadline ends
+		// the round: with a hundred behind it, the revokes and erasures that are owed would wait
+		// for as many deadlines. The others are due in the next round.
+		sendErr := a.deliver(ctx, &letters[i])
+		err = errors.Join(err, sendErr)
+		if errors.Is(sendErr, errSlowSend) {
+			break
+		}
 	}
 	return err
 }
 
+var errSlowSend = errors.New("a message was not sent within its deadline")
+
 func (a *app) letters(ctx context.Context) ([]letter, error) {
-	rows, err := a.db.QueryContext(ctx, `SELECT id, kind, address, subject, facts, send FROM mail_queue ORDER BY created_at, id LIMIT $1`, lettersPerRound)
+	rows, err := a.db.QueryContext(ctx, `SELECT id, kind, address, subject, facts, send, attempts, charged FROM mail_queue
+WHERE not_before <= $1 ORDER BY created_at, id LIMIT $2`, a.now().UnixMicro(), lettersPerRound)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +251,7 @@ func (a *app) letters(ctx context.Context) ([]letter, error) {
 	var out []letter
 	for rows.Next() {
 		var l letter
-		err = rows.Scan(&l.ID, &l.Kind, &l.Address, &l.Subject, &l.Facts, &l.Send)
+		err = rows.Scan(&l.ID, &l.Kind, &l.Address, &l.Subject, &l.Facts, &l.Send, &l.Attempts, &l.Charged)
 		if err != nil {
 			return nil, err
 		}
@@ -266,70 +278,154 @@ func texts(ctx context.Context, q sqlstore.DBTX, query string, args ...any) ([]s
 	return out, rows.Err()
 }
 
-// claim deletes the row of a letter. Of several workers one gets it.
-func claim(ctx context.Context, q sqlstore.DBTX, l *letter) (bool, error) {
-	return changed(ctx, q, `DELETE FROM mail_queue WHERE id = $1`, l.ID)
+// claim leases a letter to this worker and counts the attempt. Of several workers one gets it.
+// The row stays, and is deleted after the message was sent: when an instance dies in between,
+// another sends it once the lease is over. A message that was sent and whose row was not
+// deleted any more is then sent twice. That is accepted: the other order loses it.
+func (a *app) claim(ctx context.Context, l *letter) (bool, error) {
+	now := a.now()
+	mine, err := changed(ctx, a.db, `UPDATE mail_queue SET attempts = attempts + 1, not_before = $1 WHERE id = $2 AND attempts = $3 AND not_before <= $4`,
+		now.Add(a.cfg.Limits.SendLease).UnixMicro(), l.ID, l.Attempts, now.UnixMicro())
+	if mine {
+		l.Attempts++
+	}
+	return mine, err
+}
+
+// drop deletes a letter, while the claim that l names holds it. After an erasure, or once the
+// lease is over and another worker has the letter, it finds nothing.
+func (a *app) drop(ctx context.Context, l *letter) (bool, error) {
+	ctx, cancel := a.detached(ctx)
+	defer cancel()
+	return changed(ctx, a.db, `DELETE FROM mail_queue WHERE id = $1 AND attempts = $2`, l.ID, l.Attempts)
+}
+
+// later leaves a letter that failed for a later round, or gives it up. Like drop it does
+// nothing without the claim, so nothing of an erased account comes back.
+func (a *app) later(ctx context.Context, l *letter, cause error) error {
+	if l.Attempts >= a.cfg.Limits.SendAttempts {
+		return errors.Join(cause, a.giveUp(ctx, l))
+	}
+	ctx, cancel := a.detached(ctx)
+	defer cancel()
+	wait := a.cfg.Limits.SendRetry
+	for range l.Attempts - 1 {
+		wait *= 4
+	}
+	_, err := changed(ctx, a.db, `UPDATE mail_queue SET not_before = $1 WHERE id = $2 AND attempts = $3`, a.now().Add(wait).UnixMicro(), l.ID, l.Attempts)
+	return errors.Join(cause, err)
+}
+
+// giveUp drops a letter that could not be sent. The log says so without the address.
+func (a *app) giveUp(ctx context.Context, l *letter) error {
+	dropped, err := a.drop(ctx, l)
+	if dropped {
+		a.log.Error("a message was given up", "kind", l.Kind, "subject", l.Subject, "attempts", a.cfg.Limits.SendAttempts)
+	}
+	return err
 }
 
 func (a *app) deliver(ctx context.Context, l *letter) error {
-	var f facts
-	if err := json.Unmarshal([]byte(l.Facts), &f); err != nil {
-		return fmt.Errorf("a queued message does not decode: %w", err)
-	}
-	drop := func() error {
-		_, err := claim(ctx, a.db, l)
+	if !l.Send {
+		_, err := a.drop(ctx, l)
 		return err
 	}
-	if !l.Send {
-		return drop()
+	mine, err := a.claim(ctx, l)
+	if err != nil || !mine {
+		return err
+	}
+	if l.Attempts > a.cfg.Limits.SendAttempts {
+		return a.giveUp(ctx, l) // the instance that made the last attempt died in it
+	}
+	m, wanted, err := a.compose(ctx, l)
+	if err == nil && wanted {
+		err = a.sendInTime(ctx, l.Address, m)
+	}
+	if err != nil {
+		return a.later(ctx, l, err)
+	}
+	_, err = a.drop(ctx, l)
+	return err
+}
+
+func (a *app) sendInTime(ctx context.Context, to string, m message) error {
+	ctx, cancel := context.WithTimeout(ctx, a.cfg.Limits.SendDeadline)
+	defer cancel()
+	err := a.mail.Send(ctx, to, m.title, m.text)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return errors.Join(errSlowSend, err)
+	}
+	return err
+}
+
+type message struct{ title, text string }
+
+// compose makes the message of a claimed letter, and reports false for one that nobody is to
+// get. A link is made here, for every attempt anew: the one in a message that failed is in no
+// database, and the new one ends it (token.RevokeOlder), so one link of a letter is live.
+func (a *app) compose(ctx context.Context, l *letter) (message, bool, error) {
+	var f facts
+	if err := json.Unmarshal([]byte(l.Facts), &f); err != nil {
+		return message{}, false, fmt.Errorf("a queued message does not decode: %w", err)
 	}
 	if l.Kind == mailNotice {
-		return a.deliverNotice(ctx, l, f.Notice)
+		return message{f.Notice.Title, f.Notice.Text}, true, nil
 	}
 	u, err := a.recipient(ctx, l)
 	if errors.Is(err, store.ErrNotFound) {
-		return drop()
+		return message{}, false, nil
 	}
 	if err != nil {
-		return err
+		return message{}, false, err
 	}
 	// The address of the account may have changed since the row was written, and a link goes
 	// only where it was asked for.
 	if u.Address != l.Address || u.Disabled != active {
-		return drop()
+		return message{}, false, nil
 	}
 	if !u.Verified {
 		switch {
 		case l.Kind == mailStepUp || l.Kind == mailFactor:
-			return drop()
+			return message{}, false, nil
 		case l.Kind == mailVerify || u.Encoded == "":
-			return a.sendLink(ctx, l, &u, a.verifies, binding{})
+			return a.newLink(ctx, &u, a.verifies, binding{})
 		default:
 			// Who signs up with it again, or asks for a reset, may not be who chose the password.
 			// This link sets another one, and verifies the address.
-			return a.sendLink(ctx, l, &u, a.resets, binding{})
+			return a.newLink(ctx, &u, a.resets, binding{})
 		}
 	}
 	switch l.Kind {
 	case mailReset:
-		return a.sendLink(ctx, l, &u, a.resets, binding{})
+		return a.newLink(ctx, &u, a.resets, binding{})
 	case mailFactor:
-		return a.sendLink(ctx, l, &u, a.factors, f.Binding)
+		return a.newLink(ctx, &u, a.factors, f.Binding)
 	case mailStepUp:
 		// Before the token: a refused send must not end the link that was mailed before it.
-		ok, _, spendErr := a.spend(ctx, a.stepUpMail, u.ID)
-		if spendErr != nil {
-			return spendErr
+		if ok, chargeErr := a.charge(ctx, l, u.ID); chargeErr != nil || !ok {
+			return message{}, false, chargeErr
 		}
-		if !ok {
-			return drop()
-		}
-		return a.sendLink(ctx, l, &u, a.stepUps, f.Binding)
+		return a.newLink(ctx, &u, a.stepUps, f.Binding)
 	case mailSignup:
-		return a.deliverNotice(ctx, l, noticeTaken)
+		return message{noticeTaken.Title, noticeTaken.Text}, true, nil
 	default: // mailVerify, and there is nothing left to verify
-		return drop()
+		return message{}, false, nil
 	}
+}
+
+// charge takes a mailed step-up from the budget of its account, once for all its attempts: an
+// outage of the mail server would otherwise use the budget up. The row is marked after the
+// budget was spent, so an instance that dies in between spends twice and never nothing. It
+// reports false over the budget, and when the letter is not this worker's any more.
+func (a *app) charge(ctx context.Context, l *letter, subject string) (bool, error) {
+	if l.Charged {
+		return true, nil
+	}
+	ok, _, err := a.spend(ctx, a.stepUpMail, subject)
+	if err != nil || !ok {
+		return false, err
+	}
+	return changed(ctx, a.db, `UPDATE mail_queue SET charged = 1 WHERE id = $1 AND attempts = $2`, l.ID, l.Attempts)
 }
 
 func (a *app) recipient(ctx context.Context, l *letter) (user, error) {
@@ -339,54 +435,32 @@ func (a *app) recipient(ctx context.Context, l *letter) (user, error) {
 	return userByAddress(ctx, a.db, l.Address)
 }
 
-func (a *app) deliverNotice(ctx context.Context, l *letter, n notice) error {
-	mine, err := claim(ctx, a.db, l)
-	if err != nil || !mine {
-		return err
-	}
-	return a.sendOrKeep(ctx, l, l.Address, n.Title, n.Text)
-}
-
-// sendOrKeep puts the letter back when it could not be sent. The next round makes a new
-// link for it: the one in a message that failed is in no database.
-func (a *app) sendOrKeep(ctx context.Context, l *letter, to, title, text string) error {
-	err := a.mail.Send(ctx, to, title, text)
-	if err == nil {
-		return nil
-	}
-	ctx, cancel := a.detached(ctx)
-	defer cancel()
-	_, keepErr := changed(ctx, a.db, `INSERT INTO mail_queue (id, kind, address, subject, facts, send, created_at) VALUES ($1, $2, $3, $4, $5, 1, $6)`,
-		l.ID, l.Kind, l.Address, l.Subject, l.Facts, a.now().UnixMicro())
-	return errors.Join(err, keepErr)
-}
-
 var errAddressMoved = errors.New("the address changed while its link was made")
 
-// sendLink issues a token and mails it. The digest of the address is in the token, and the
-// address is read again once the token exists, in the same transaction: the store holds the
-// subject's row from the issue to the commit, so a change of the address either waits and
-// then ends this link, or has committed and is seen here.
-func (a *app) sendLink(ctx context.Context, l *letter, u *user, m *token.Manager, b binding) error {
+// newLink issues a token and makes its message, or reports false when the account has left the
+// address or is gone. The digest of the address is in the token, and the address is read again
+// once the token exists, in the same transaction: the store holds the subject's row from the
+// issue to the commit, so a change of the address either waits and then ends this link, or has
+// committed and is seen here.
+func (a *app) newLink(ctx context.Context, u *user, m *token.Manager, b binding) (message, bool, error) {
 	var err error
 	if b.Address, err = a.ring.Digest(purposeAddress, []byte(u.Address)); err != nil {
-		return err
+		return message{}, false, err
 	}
 	raw, err := b.encode()
 	if err != nil {
-		return err
+		return message{}, false, err
 	}
 	var issued token.Issued
-	mine := false
 	err = a.inTx(ctx, func(tx *sql.Tx, st stores) error {
 		var txErr error
-		if mine, txErr = claim(ctx, tx, l); txErr != nil || !mine {
-			return txErr
-		}
 		if issued, txErr = m.Issue(ctx, st.tokens, token.IssueRequest{Subject: u.ID, Binding: raw}, a.now()); txErr != nil {
 			return txErr
 		}
 		present, txErr := userByID(ctx, tx, u.ID)
+		if errors.Is(txErr, store.ErrNotFound) {
+			return errAddressMoved
+		}
 		if txErr != nil {
 			return txErr
 		}
@@ -396,14 +470,13 @@ func (a *app) sendLink(ctx context.Context, l *letter, u *user, m *token.Manager
 		return nil
 	})
 	if errors.Is(err, errAddressMoved) {
-		_, err = claim(ctx, a.db, l)
-		return err
+		return message{}, false, nil
 	}
-	if err != nil || !mine {
-		return err
+	if err != nil {
+		return message{}, false, err
 	}
 	title, text := a.linkText(m, u, &b, issued.Token)
-	return a.sendOrKeep(ctx, l, u.Address, title, text)
+	return message{title, text}, true, nil
 }
 
 // link is built from the configured origin and never from a header of the request, which
