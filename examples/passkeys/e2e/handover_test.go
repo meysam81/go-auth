@@ -28,27 +28,7 @@ type shared struct {
 // Two people use one browser, one after the other. Whatever the first leaves in the page is what
 // the second can read there.
 func TestCompletePageKeepsNothingForTheNextPerson(t *testing.T) {
-	chrome := chromePath(t)
-	bin := build(t, filepath.Join("..", "..", "complete"), ".")
-	logs := startExample(t, bin,
-		"COMPLETE_DSN=file:"+filepath.Join(t.TempDir(), "complete.db"), "COMPLETE_IDP_LISTEN=127.0.0.1:0")
-	s := &shared{
-		// chromedp turns the cache off that the Back button of a real browser restores a page from.
-		ctx:  newBrowser(t, chrome, chromedp.Flag("disable-back-forward-cache", false)),
-		logs: logs,
-		a:    person{strings.ToLower(rand.Text()) + "@example.test", rand.Text()},
-		b:    person{strings.ToLower(rand.Text()) + "@example.test", rand.Text()},
-	}
-	addAuthenticator(t, s.ctx, false)
-	s.open(t)
-	for i, p := range []person{s.a, s.b} {
-		s.step(t, "sign up", "If the address can be used, a message is on its way.",
-			fill("signup-address", p.address), fill("signup-typed", p.typed), press("#signup-form button[type=submit]"))
-		if i == 0 {
-			s.emptied(t, "signup-typed", "an answered sign-up")
-		}
-		s.step(t, "verify the address", "Your address is verified. Sign in.", openLink(t, logs, "verify", i+1, p.typed)...)
-	}
+	s := twoPeople(t)
 
 	t.Run("a refused request empties what it carried", func(t *testing.T) {
 		resetStatusLog(t, s.ctx)
@@ -78,16 +58,7 @@ func TestCompletePageKeepsNothingForTheNextPerson(t *testing.T) {
 		s.step(t, "sign out", "Signed out.", press("#signout"))
 	})
 
-	// From here on A has a passkey, and with it recovery codes. With one, the page does not ask the
-	// browser to save another after a sign-in, and Chrome restores no page that has asked for one.
-	s.signIn(t, s.ctx, s.a, "Signed in.")
-	s.step(t, "ask for a passkey", "Open the link that was mailed to you, in this browser.",
-		fill("proof-typed", s.a.typed), press("#passkey-add"))
-	s.factors++
-	s.step(t, "add and confirm it", "Done. Write your recovery codes down: they are shown once.",
-		openLink(t, logs, "factor", s.factors)...)
-	s.codes = strings.Fields(textOf(t, s.ctx, "codes"))
-	s.step(t, "sign out", "Signed out.", press("#signout"))
+	s.addPasskey(t)
 
 	t.Run("the owner sees new codes after the change that ended the session", func(t *testing.T) {
 		s.endWithNewCodes(t)
@@ -99,20 +70,15 @@ func TestCompletePageKeepsNothingForTheNextPerson(t *testing.T) {
 
 	t.Run("a sign-in in another tab", func(t *testing.T) {
 		s.endWithNewCodes(t)
-		tab, closeTab := chromedp.NewContext(s.ctx)
-		defer closeTab()
-		run(t, tab, "open a second tab", chromedp.Navigate(exampleURL))
-		watchStatus(t, tab)
-		s.signIn(t, tab, s.b, "Signed in.")
-		if !s.comes(fmt.Sprintf(`document.getElementById("who").textContent === %q && !document.getElementById("signed-in").hidden`, s.b.address)) {
+		s.elsewhere(t)
+		if !s.comes(s.isIn(s.b)) {
 			t.Error("the first tab does not show that B is signed in")
 		}
 		if n := s.shownCodes(t); n != 0 {
 			t.Errorf("B signed in in the second tab and the first holds %d codes of A", n)
 		}
-		resetStatusLog(t, tab)
-		run(t, tab, "sign out", press("#signout"))
-		waitStatus(t, tab, "Signed out.", 1, "sign out in the second tab")
+		s.open(t)
+		s.step(t, "sign out", "Signed out.", press("#signout"))
 	})
 
 	t.Run("the Back button restores a page without codes", func(t *testing.T) {
@@ -154,6 +120,214 @@ func TestCompletePageKeepsNothingForTheNextPerson(t *testing.T) {
 		s.until(t, "the browser to restore the page", `window.restored !== undefined`)
 		s.until(t, "the restored page to show that nobody is signed in", `document.getElementById("signed-in").hidden`)
 	})
+
+	// The page empties itself in more than one place. In each case below only one of them can: the
+	// others wait for an answer that does not come, or for a sign-in that nobody told the page of.
+	const unsent = "typed by A, and never sent"
+
+	t.Run("a sign-in whose refresh fails", func(t *testing.T) {
+		s.open(t)
+		s.endWithNewCodes(t)
+		s.fail(t, "/me")
+		resetStatusLog(t, s.ctx)
+		run(t, s.ctx, "sign in as B", fill("signin-address", s.b.address), fill("signin-typed", s.b.typed), press("#signin-form button[type=submit]"))
+		s.until(t, "the failure", `window.__status.some((s) => s.error)`)
+		if n := s.shownCodes(t); n != 0 {
+			t.Errorf("B has signed in, the refresh failed, and the page holds %d codes of A", n)
+		}
+		s.open(t)
+		s.step(t, "sign out", "Signed out.", press("#signout"))
+	})
+
+	t.Run("a sign-in in another tab, and the refresh fails", func(t *testing.T) {
+		s.endWithNewCodes(t)
+		s.fail(t, "/me")
+		resetStatusLog(t, s.ctx)
+		s.elsewhere(t)
+		s.until(t, "the failure", `window.__status.some((s) => s.error)`)
+		if n := s.shownCodes(t); n != 0 {
+			t.Errorf("B signed in in the second tab, the refresh of the first failed, and it holds %d codes of A", n)
+		}
+		s.open(t)
+		s.step(t, "sign out", "Signed out.", press("#signout"))
+	})
+
+	t.Run("a refresh that finds nobody", func(t *testing.T) {
+		s.enter(t)
+		run(t, s.ctx, "type and send nothing", fill("next-typed", unsent))
+		s.newCodes(t)
+		s.emptied(t, "next-typed", "a change that ended the session")
+	})
+
+	t.Run("a refresh that finds somebody else", func(t *testing.T) {
+		s.enter(t)
+		run(t, s.ctx, "type and send nothing", fill("next-typed", unsent))
+		run(t, s.ctx, "sign B in and tell no page", chromedp.Evaluate[chromedp.Void](fmt.Sprintf(
+			`fetch("/signin", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ address: %q, password: %q }) })
+				.then((r) => { if (r.ok) onpageshow({ persisted: true }); })`, s.b.address, s.b.typed)))
+		s.until(t, "the page to show B", s.isIn(s.b))
+		s.emptied(t, "next-typed", "a refresh that found B")
+		s.step(t, "sign out", "Signed out.", press("#signout"))
+	})
+
+	for _, button := range []string{"signout", "signout-everywhere"} {
+		t.Run("a sign-out that fails: "+button, func(t *testing.T) {
+			s.open(t)
+			s.enter(t)
+			s.fail(t, "/signout", "/signout/everywhere")
+			run(t, s.ctx, "type and send nothing", fill("next-typed", unsent))
+			resetStatusLog(t, s.ctx)
+			run(t, s.ctx, "sign out", press("#"+button))
+			s.until(t, "the failure", `window.__status.some((s) => s.error)`)
+			s.emptied(t, "next-typed", "a press on "+button+" whose request failed")
+			s.open(t)
+			s.step(t, "sign out", "Signed out.", press("#signout"))
+		})
+	}
+
+}
+
+// A asks for something, B signs in in another tab, and then A's answer arrives.
+func TestCompletePageDropsALateAnswer(t *testing.T) {
+	s := twoPeople(t)
+	s.addPasskey(t)
+
+	t.Run("a late answer with an authenticator secret", func(t *testing.T) {
+		s.enter(t)
+		s.hold(t, "/account/totp/begin")
+		run(t, s.ctx, "ask for an authenticator app", fill("proof-typed", s.a.typed), fill("proof-code", s.codes[0]), press("#totp-begin"))
+		s.codes = s.codes[1:]
+		s.late(t)
+		if n := len(textOf(t, s.ctx, "totp-shown")); n != 0 {
+			t.Errorf("A's answer came after B had signed in, and the page holds %d characters of A's authenticator secret", n)
+		}
+		s.open(t)
+		s.step(t, "sign out", "Signed out.", press("#signout"))
+	})
+
+	t.Run("a late answer after the sign-out in the same tab", func(t *testing.T) {
+		s.enter(t)
+		s.hold(t, "/account/totp/begin")
+		run(t, s.ctx, "ask for an authenticator app", fill("proof-typed", s.a.typed), fill("proof-code", s.codes[0]), press("#totp-begin"))
+		s.codes = s.codes[1:]
+		s.held(t)
+		s.step(t, "sign out", "Signed out.", press("#signout"))
+		s.release(t)
+		if n := len(textOf(t, s.ctx, "totp-shown")); n != 0 {
+			t.Errorf("A's answer came after the sign-out, and the page holds %d characters of A's authenticator secret", n)
+		}
+		s.open(t)
+	})
+
+	t.Run("a late answer with recovery codes", func(t *testing.T) {
+		s.enter(t)
+		s.hold(t, "/account/recovery/generate")
+		run(t, s.ctx, "ask for new codes", fill("proof-typed", s.a.typed), fill("proof-code", s.codes[0]), press("#codes-new"))
+		s.late(t)
+		if n := s.shownCodes(t); n != 0 {
+			t.Errorf("A's answer came after B had signed in, and the page holds %d codes of A", n)
+		}
+		if got := textOf(t, s.ctx, "status"); strings.Contains(got, "Write your recovery codes down") {
+			t.Errorf("after the late answer the page says %q", got)
+		}
+	})
+}
+
+// twoPeople starts the program and a browser, and signs A and B up.
+func twoPeople(t *testing.T) *shared {
+	t.Helper()
+	chrome := chromePath(t)
+	bin := build(t, filepath.Join("..", "..", "complete"), ".")
+	logs := startExample(t, bin,
+		"COMPLETE_DSN=file:"+filepath.Join(t.TempDir(), "complete.db"), "COMPLETE_IDP_LISTEN=127.0.0.1:0")
+	s := &shared{
+		// chromedp turns the cache off that the Back button of a real browser restores a page from.
+		ctx:  newBrowser(t, chrome, chromedp.Flag("disable-back-forward-cache", false)),
+		logs: logs,
+		a:    person{strings.ToLower(rand.Text()) + "@example.test", rand.Text()},
+		b:    person{strings.ToLower(rand.Text()) + "@example.test", rand.Text()},
+	}
+	addAuthenticator(t, s.ctx, false)
+	s.open(t)
+	for i, p := range []person{s.a, s.b} {
+		s.step(t, "sign up", "If the address can be used, a message is on its way.",
+			fill("signup-address", p.address), fill("signup-typed", p.typed), press("#signup-form button[type=submit]"))
+		if i == 0 {
+			s.emptied(t, "signup-typed", "an answered sign-up")
+		}
+		s.step(t, "verify the address", "Your address is verified. Sign in.", openLink(t, logs, "verify", i+1, p.typed)...)
+	}
+
+	return s
+}
+
+// elsewhere signs B in in a second tab, after whoever is signed in there.
+func (s *shared) elsewhere(t *testing.T) {
+	t.Helper()
+	tab, closeTab := chromedp.NewContext(s.ctx)
+	defer closeTab()
+	run(t, tab, "open a second tab", chromedp.Navigate(exampleURL))
+	watchStatus(t, tab)
+	second := &shared{ctx: tab}
+	second.until(t, "the second tab to show who is signed in", `!document.getElementById("signed-in").hidden || !document.getElementById("signed-out").hidden`)
+	if get(t, tab, "look who is signed in", chromedp.Evaluate[bool](`!document.getElementById("signed-in").hidden`)) {
+		second.step(t, "sign out", "Signed out.", press("#signout"))
+	}
+	s.signIn(t, tab, s.b, "Signed in.")
+}
+
+// isIn is true on a page that shows p as signed in.
+func (*shared) isIn(p person) string {
+	return fmt.Sprintf(`document.getElementById("who").textContent === %q && !document.getElementById("signed-in").hidden`, p.address)
+}
+
+// fail has every request of the page to one of the paths fail, until the page is opened again.
+func (s *shared) fail(t *testing.T, paths ...string) {
+	t.Helper()
+	run(t, s.ctx, "cut the page off", chromedp.Evaluate[chromedp.Void](fmt.Sprintf(`(() => {
+		const real = fetch;
+		window.fetch = (path, options) => %q.split(" ").includes(path) ? Promise.reject(new Error("cut off")) : real(path, options);
+	})()`, strings.Join(paths, " "))))
+}
+
+// hold keeps the answer of one path from the page until release is called, until the page is
+// opened again.
+func (s *shared) hold(t *testing.T, held string) {
+	t.Helper()
+	run(t, s.ctx, "hold an answer", chromedp.Evaluate[chromedp.Void](fmt.Sprintf(`(() => {
+		const real = fetch;
+		window.release = undefined;
+		window.fetch = async (path, options) => {
+			const answer = await real(path, options);
+			if (path === %q) window.heldOK = answer.ok;
+			if (path === %[1]q) await new Promise((ok) => { window.release = ok; });
+			return answer;
+		};
+	})()`, held)))
+}
+
+// late signs B in in another tab while an answer is held, and then lets the page have it.
+func (s *shared) late(t *testing.T) {
+	t.Helper()
+	s.held(t)
+	s.elsewhere(t)
+	s.until(t, "the page to show who signed in elsewhere", s.isIn(s.b))
+	s.release(t)
+}
+
+func (s *shared) held(t *testing.T) {
+	t.Helper()
+	s.until(t, "the answer to be held", `window.release !== undefined`)
+	if !get(t, s.ctx, "look at the answer", chromedp.Evaluate[bool](`window.heldOK`)) {
+		t.Fatal("the held answer is a refusal, which has nothing to show")
+	}
+}
+
+func (s *shared) release(t *testing.T) {
+	t.Helper()
+	resetStatusLog(t, s.ctx)
+	run(t, s.ctx, "let the answer arrive", chromedp.Evaluate[chromedp.Void](`release()`))
+	s.until(t, "the page to have dealt with it", `window.__status.length > 0`)
 }
 
 func (s *shared) open(t *testing.T) {
@@ -176,6 +350,20 @@ func (s *shared) signIn(t *testing.T, tab context.Context, p person, want string
 	waitStatus(t, tab, want, 1, "sign in")
 }
 
+// addPasskey gives A a passkey, and with it recovery codes. With one, the page does not ask the
+// browser to save another after a sign-in, and Chrome restores no page that has asked for one.
+func (s *shared) addPasskey(t *testing.T) {
+	t.Helper()
+	s.signIn(t, s.ctx, s.a, "Signed in.")
+	s.step(t, "ask for a passkey", "Open the link that was mailed to you, in this browser.",
+		fill("proof-typed", s.a.typed), press("#passkey-add"))
+	s.factors++
+	s.step(t, "add and confirm it", "Done. Write your recovery codes down: they are shown once.",
+		openLink(t, s.logs, "factor", s.factors)...)
+	s.codes = strings.Fields(textOf(t, s.ctx, "codes"))
+	s.step(t, "sign out", "Signed out.", press("#signout"))
+}
+
 // beginAuthenticator has the page show the secret of a new authenticator app.
 func (s *shared) beginAuthenticator(t *testing.T) {
 	t.Helper()
@@ -186,14 +374,26 @@ func (s *shared) beginAuthenticator(t *testing.T) {
 		openLink(t, s.logs, "factor", s.factors)...)
 }
 
-// endWithNewCodes signs A in with a recovery code and replaces the sheet it is from. That ends the
-// session, and A's new codes are in sight on the signed-out page.
-func (s *shared) endWithNewCodes(t *testing.T) {
+// enter signs A in with a recovery code.
+func (s *shared) enter(t *testing.T) {
 	t.Helper()
 	s.signIn(t, s.ctx, s.a, "Now your second factor.")
 	s.step(t, "use a recovery code", "Signed in.", fill("second-code", s.codes[0]), press("#second-form button[type=submit]"))
+	s.codes = s.codes[1:]
+}
+
+// endWithNewCodes leaves A's new codes in sight on the signed-out page.
+func (s *shared) endWithNewCodes(t *testing.T) {
+	t.Helper()
+	s.enter(t)
+	s.newCodes(t)
+}
+
+// newCodes replaces the sheet that A's session rests on, which ends the session.
+func (s *shared) newCodes(t *testing.T) {
+	t.Helper()
 	s.step(t, "replace the sheet that the session rests on", "Done. Sign in again. Write your recovery codes down: they are shown once.",
-		fill("proof-typed", s.a.typed), fill("proof-code", s.codes[1]), press("#codes-new"))
+		fill("proof-typed", s.a.typed), fill("proof-code", s.codes[0]), press("#codes-new"))
 	s.codes = strings.Fields(textOf(t, s.ctx, "codes"))
 	inSight := get(t, s.ctx, "look at the new codes", chromedp.Evaluate[bool](`document.getElementById("codes").checkVisibility()`))
 	if len(s.codes) != 10 || !inSight {
