@@ -193,11 +193,13 @@ func raiseEpoch(ctx context.Context, q sqlstore.DBTX, id string) error {
 	return one(changed(ctx, q, `UPDATE users SET credential_epoch = credential_epoch + 1 WHERE id = $1`, id))
 }
 
+// consumeCarried ends the carried factor, if one is in force. The id that is kept names it from
+// then on. The value goes: it is a secret in clear, and nothing reads it any more.
 func consumeCarried(ctx context.Context, q sqlstore.DBTX, u *user) error {
 	if u.unconverted() == nil {
 		return nil
 	}
-	return one(changed(ctx, q, `UPDATE users SET carried_consumed = $1 WHERE id = $2`, u.Carried.id(u.ID), u.ID))
+	return one(changed(ctx, q, `UPDATE users SET carried_consumed = $1, carried_value = '' WHERE id = $2`, u.Carried.id(u.ID), u.ID))
 }
 
 // opening is a change that a later request completes.

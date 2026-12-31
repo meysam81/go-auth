@@ -22,9 +22,10 @@ var (
 
 // carry records what the other system says about a second factor. It may run any number of
 // times. A value that was consumed stays consumed, since what was consumed is named by the
-// value; another value is in force.
+// value, and is not written again; another value is in force.
 func (a *app) carry(ctx context.Context, subject, value string, enabled bool) error {
-	return one(changed(ctx, a.db, `UPDATE users SET carried_value = $1, carried_enabled = $2 WHERE id = $3`, value, number(enabled), subject))
+	return one(changed(ctx, a.db, `UPDATE users SET carried_value = CASE WHEN carried_consumed = $1 THEN '' ELSE $2 END, carried_enabled = $3 WHERE id = $4`,
+		carried{Value: value}.id(subject), value, number(enabled), subject))
 }
 
 // convert moves the carried factor into this system's store, so that the owner's app goes
