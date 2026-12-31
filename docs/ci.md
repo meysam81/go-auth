@@ -42,9 +42,11 @@ For a maintainer:
   `ci-gate` of the description-only run as well, or edit the description, or push.
 
 When release-please changes the title as well, which it does for a new version number, the
-second run is a complete one and takes the place of the first. `.github/ci-runs-test.sh`
-evaluates the conditions of `ci.yml` for the payload of each event, and
-`.github/gate-mirror-test.sh` runs the script against the answers it may get.
+second run is a complete one and takes the place of the first. The red checks of the
+second fact can then appear on that commit; they go with the next push to the release
+branch. `.github/ci-runs-test.sh` evaluates the conditions of `ci.yml` for the payload of
+each event, and `.github/gate-mirror-test.sh` runs the script against the answers it may
+get.
 
 ## What the gate guards beyond the tests
 
