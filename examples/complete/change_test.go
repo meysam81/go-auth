@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -625,4 +626,98 @@ func TestChange_TwoOwedRevokesKeepNobody(t *testing.T) {
 	if b.signedIn() || a.sessionsLeft() != 0 || w.count("owed_revokes") != 0 {
 		t.Fatalf("%d sessions are left and %d revokes are owed", a.sessionsLeft(), w.count("owed_revokes"))
 	}
+}
+
+// With the sessions elsewhere the change commits before its revoke. When the revoke fails the
+// answer is a fault, but the account has a sheet by then: codes that nobody was shown could
+// never be used, and the ones before them are dead.
+func TestChange_CodesOfAnUnfinishedChangeAreShown(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		has   []credential
+		ready func(a *account, b *browser) func() answer
+	}{
+		"a new sheet": {[]credential{withCode, withSheet}, func(a *account, b *browser) func() answer {
+			p := a.prove(b, actionNewSheet, "")
+			return func() answer { return b.post("/account/recovery/generate", stepUpBody{Proofs: p}) }
+		}},
+		"the first authenticator": {nil, func(a *account, b *browser) func() answer {
+			a.beginCode(b)
+			code := a.code()
+			return func() answer { return b.post("/account/totp/confirm", confirmCodeBody{Code: code}) }
+		}},
+		"the first passkey": {nil, func(a *account, b *browser) func() answer {
+			b.post("/account/passkeys/begin", addKeyBody{Proofs: proofs{Typed: a.typed}}).want(http.StatusAccepted)
+			link, action := a.w.mailed("factor")
+			g := into[enrolled](b.post("/account/mailbox", mailboxBody{Link: link, Action: action}).want(http.StatusOK)).Passkey
+			k := newKey(a.w.t, passkeyConfig)
+			in := keyFinishBody{FlowID: g.FlowID, Response: k.create(a.w.t, g.Options)}
+			return func() answer { return b.post("/account/passkeys/finish", in) }
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, splitSessions)
+			a := w.account(c.has...)
+			b := a.signedIn()
+			send := c.ready(a, b)
+			undo := w.fail(revokeAll, errInjected)
+			got := send().refused(http.StatusInternalServerError, "fault")
+			undo()
+			body := into[map[string]any](got)
+			shown := into[refusalBody](got).Codes
+			if body["unfinished"] != true || body["done"] != nil || len(shown) != 10 {
+				t.Fatalf("the sheet is written and the answer is %s", got.body)
+			}
+			if n := w.count("owed_revokes"); n != 1 {
+				t.Errorf("%d revokes are owed, want 1", n)
+			}
+			for _, code := range shown {
+				if strings.Contains(w.shared.log.String(), code) {
+					t.Error("a recovery code is in the log (CWE-532)")
+				}
+			}
+			w.mails() // the worker settles what is owed
+			if n := w.count("owed_revokes"); n != 0 {
+				t.Errorf("%d revokes are owed after a round of the worker", n)
+			}
+			next := w.browser()
+			next.post("/signin/recovery", codeBody{Challenge: a.challenged(next), Code: shown[3]}).want(http.StatusOK)
+			if !next.signedIn() {
+				t.Error("a code that was shown signs nobody in")
+			}
+		})
+	}
+}
+
+// A fault before the commit has written no sheet, and one of a change without a sheet has no
+// codes: the answer is that of any fault.
+func TestChange_FaultBeforeTheCommitShowsNoCodes(t *testing.T) {
+	t.Parallel()
+	plain := `{"error":"Something went wrong. Try again.","code":"fault"}`
+	t.Run("before the commit", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t, splitSessions)
+		a := w.account(withCode, withSheet)
+		b := a.signedIn()
+		before := a.holdings().sheet.SheetID
+		p := a.prove(b, actionNewSheet, "")
+		undo := w.fail("UPDATE users SET credential_epoch = credential_epoch +", errInjected)
+		got := b.post("/account/recovery/generate", stepUpBody{Proofs: p}).refused(http.StatusInternalServerError, "fault")
+		undo()
+		if string(got.body) != plain || a.holdings().sheet.SheetID != before {
+			t.Errorf("nothing was written and the answer is %s", got.body)
+		}
+	})
+	t.Run("a change without a sheet", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t, splitSessions)
+		a := w.account()
+		b := a.signedIn()
+		defer w.fail(revokeAll, errInjected)()
+		got := b.post("/account/password", passwordBody{Next: nextInput, Proofs: proofs{Typed: a.typed}}).refused(http.StatusInternalServerError, "fault")
+		if string(got.body) != plain {
+			t.Errorf("the answer is %s", got.body)
+		}
+	})
 }

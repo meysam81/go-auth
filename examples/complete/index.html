@@ -237,6 +237,12 @@
       const isQuiet = (e) =>
         e.name === "AbortError" || e.name === "NotAllowedError";
 
+      function showCodes(answer) {
+        if (!answer.recovery_codes) return;
+        $("codes").textContent = answer.recovery_codes.join("\n");
+        $("codes").hidden = false;
+      }
+
       async function send(path, body) {
         const res = await fetch(
           path,
@@ -256,6 +262,7 @@
             () => {},
           );
         }
+        showCodes(data); // a change that is saved and not finished has some
         const failure = new Error(data.error || "The request failed.");
         failure.code = data.code;
         throw failure;
@@ -574,10 +581,7 @@
 
       async function changed(answer) {
         if (answer.mailed) return answer.text;
-        if (answer.recovery_codes) {
-          $("codes").textContent = answer.recovery_codes.join("\n");
-          $("codes").hidden = false;
-        }
+        showCodes(answer);
         if (answer.confirm) {
           // The key is stored. The session goes on once it has been used.
           const response = await get(answer.confirm.options);

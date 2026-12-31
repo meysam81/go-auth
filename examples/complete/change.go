@@ -109,6 +109,7 @@ type unit struct {
 	st     stores
 	before holdings // as the transaction found the account
 	now    time.Time
+	codes  []string // of the recovery sheet that fn wrote, to be shown
 }
 
 // locked runs fn in a transaction that holds the user's row, taken while the epoch is the
@@ -141,6 +142,17 @@ func (e *countOnly) Error() string { return "only the attempt is kept: " + e.err
 
 func keepCount(err error) error { return &countOnly{err} }
 
+// unfinished is the error of a change that has committed while its revoke is still owed. It
+// carries the recovery codes that the change wrote, for the answer alone: they are no part of
+// its text, which is logged.
+type unfinished struct {
+	codes []string
+	err   error
+}
+
+func (e *unfinished) Error() string { return e.err.Error() }
+func (e *unfinished) Unwrap() error { return e.err }
+
 // change is one credential change, and the only way this program makes one, but for the mark of
 // a clone (assertion). In one transaction it takes the user's row at the epoch the caller read,
 // runs fn, revokes every session but keep, and raises the epoch. A change that landed since
@@ -149,12 +161,14 @@ func keepCount(err error) error { return &countOnly{err} }
 //
 // With the sessions elsewhere the same commit records the revoke as owed. The change is
 // reported as done only when the revoke is, and no further change of the subject runs
-// before it.
+// before it. A sheet that such a change wrote is there all the same, so its error carries the
+// codes (unfinished).
 func (a *app) change(ctx context.Context, subject string, epoch uint64, keep string, fn func(ctx context.Context, u *unit) error) error {
 	if err := a.settle(ctx, subject); err != nil {
 		return err
 	}
 	var counted *countOnly
+	var codes []string
 	err := a.locked(ctx, subject, epoch, func(ctx context.Context, u *unit) error {
 		switch err := fn(ctx, u); {
 		case errors.As(err, &counted):
@@ -173,6 +187,7 @@ ON CONFLICT (subject) DO UPDATE SET keep = '', epoch = excluded.epoch`, subject,
 		} else if err := a.revoked(a.sessions.RevokeSubject(ctx, u.st.sessions, subject, keep, u.now)); err != nil {
 			return err
 		}
+		codes = u.codes
 		return raiseEpoch(ctx, u.tx, subject)
 	})
 	if err != nil {
@@ -184,7 +199,11 @@ ON CONFLICT (subject) DO UPDATE SET keep = '', epoch = excluded.epoch`, subject,
 	// The change has committed. A client that hangs up now must not leave the revoke undone.
 	ctx, cancel := a.detached(ctx)
 	defer cancel()
-	return a.settle(ctx, subject)
+	err = a.settle(ctx, subject)
+	if err != nil && len(codes) > 0 {
+		return &unfinished{codes: codes, err: err}
+	}
+	return err
 }
 
 // revoked passes on the error of a revocation, except that its event was lost: the
@@ -256,6 +275,7 @@ func (u *unit) newSheet(ctx context.Context) ([]string, []amr.Proof, error) {
 	for i, c := range made.Codes {
 		shown[i] = c.Reveal()
 	}
+	u.codes = shown
 	return shown, []amr.Proof{{Kind: amr.RecoveryInput, ID: []byte(made.SheetID)}}, nil
 }
 
