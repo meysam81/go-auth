@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests what ci.yml starts for each event of a pull request: a complete run, whose
 # ci-gate decides, or, when the description alone changed, a run that starts no job but
-# one of another name. Such a run may neither cancel the complete one nor leave a check
-# named ci-gate on the commit: GitHub counts a job that is skipped as a success.
+# ci-gate, which repeats the verdict of the complete one (gate-mirror.sh). Such a run may
+# not cancel the complete one. Its gate is never renamed, because GitHub looks for the
+# required check in the newest run, nor skipped: GitHub counts that as a success.
 #
 # It evaluates the expressions of the file for the payload of each event, as GitHub
 # documents them: && and || give back a value, a missing property is empty, and an object
@@ -14,7 +15,7 @@
 set -euo pipefail
 
 file=${1-$(dirname "$0")/workflows/ci.yml}
-CONCURRENCY=$(yq -r '.concurrency | @json' "$file") JOBS=$(yq -r '.jobs | @json' "$file") node - <<'NODE'
+CONCURRENCY=$(yq -r '.concurrency | @json' "$file") RUN_NAME=$(yq -r '.["run-name"] // ""' "$file") JOBS=$(yq -r '.jobs | @json' "$file") node - <<'NODE'
 const concurrency = JSON.parse(process.env.CONCURRENCY);
 const jobs = JSON.parse(process.env.JOBS);
 
@@ -27,14 +28,15 @@ const t = (name, ok, got) => {
 // value evaluates one expression. Only what these need is known; the rest throws.
 function value(expression, github, needs = {}) {
   const names = { github, needs };
+  const format = (s, ...args) => s.replace(/\{(\d)\}/g, (_, n) => args[n]);
   const js = expression.replace(/'[^']*'|[A-Za-z_][\w-]*(?:\.[\w-]+)*(\(\))?/g, (token, call) => {
-    if (token.startsWith("'") || token === "null" || token === "true" || token === "false") return token;
+    if (token.startsWith("'") || token === "null" || token === "true" || token === "false" || token === "format") return token;
     if (token === "always()") return "true";
     const [root, ...path] = token.split(".");
     if (call || !(root in names)) throw new Error(`unknown in an expression: ${token}`);
     return `(${JSON.stringify(path)}.reduce((at, key) => at?.[key] ?? "", ${root}))`;
   });
-  return Function("github", "needs", `return (${js.replace(/([=!])=/g, "$1==")});`)(github, needs);
+  return Function("github", "needs", "format", `return (${js.replace(/([=!])=/g, "$1==")});`)(github, needs, format);
 }
 const text = (s, github) =>
   String(s).replace(/\$\{\{(.*?)\}\}/gs, (_, e) => value(e.trim(), github));
@@ -75,27 +77,30 @@ const events = {
 };
 const every = Object.keys(jobs).filter((id) => id !== "release-please");
 const group = (e) => text(concurrency.group, events[e]);
+const steps = (github) => jobs["ci-gate"].steps.filter((s) => value(condition(s.if ?? "true"), github)).map((s) => s.name).join(", ");
+const decides = "Checkout code, Every job in this workflow is gated, Every needed job succeeded";
+const repeats = "Checkout the script of the gate, Repeat the verdict of the complete run";
 for (const [name, github] of Object.entries(events)) {
   const got = starts(github);
   const cancels = text(concurrency["cancel-in-progress"], github);
+  const called = text(process.env.RUN_NAME, github).trim();
   if (name.startsWith("the description ")) {
-    t(`${name}: one job runs, under a name that no ruleset requires`, got.length === 1 && !got.includes("ci-gate"), got);
+    t(`${name}: one job runs, and it is named ci-gate`, got.length === 1 && got[0] === "ci-gate", got);
+    t(`${name}: it repeats the verdict of the complete run`, steps(github) === repeats, steps(github));
     t(`${name}: it leaves the complete run alone`, group(name) !== group("a push to a pull request"), group(name));
+    t(`${name}: the name of the run says so`, called === "#7 description: fix: a", called);
     continue;
   }
   const want = name === "a push to v2" ? [...every, "release-please"] : every;
   t(`${name}: every job runs, and ci-gate has its name`, want.every((id) => got.includes(id)) && got.length === want.length, got);
+  t(`${name}: ci-gate decides`, steps(github) === decides, steps(github));
+  const title = github.event_name === "pull_request" ? "#7: fix: a" : "";
+  t(`${name}: the name of the run is "${title}"`, called === title, called);
   if (github.event_name === "pull_request") {
     t(`${name}: it takes the place of the run before it`, group(name) === group("a push to a pull request") && cancels === "true", `${group(name)} ${cancels}`);
   } else {
     t(`${name}: it is not cancelled`, cancels === "false", cancels);
   }
 }
-
-// A job that forgets the condition would run beside a description; a needed one that has
-// another condition would be skipped in a complete run, which the table above shows.
-const gate = jobs["ci-gate"];
-t("no step of ci-gate runs for a description", gate.steps.every((s) => !value(condition(s.if ?? "true"), events["the description changes"])), "a step runs");
-t("every step of ci-gate runs for a push", gate.steps.every((s) => value(condition(s.if ?? "true"), events["a push to a pull request"])), "a step does not");
 process.exit(failed);
 NODE

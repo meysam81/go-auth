@@ -13,16 +13,38 @@ there, and a job cannot land ungated. `release-please` runs only on a push to
 One change of a pull request makes one complete run. A push, a new title and a new
 base each start one, and it takes the place of the run before it. A new description
 starts a run too, because GitHub offers no filter for it, but no job reads the
-description: that run is in a concurrency group of its own and starts no job but the
-last one, under another name, `description only, nothing to test`, which the ruleset
-does not know. The other jobs show as skipped beside it. So it neither cancels the
-complete run nor stands in for its `ci-gate`.
-release-please needs this: it pushes the release branch and writes the description a
-second later, and the second run used to cancel the first, whose fuzz and mutation
-jobs then stayed on the pull request as cancelled. When it changes the title as well,
-which it does for a new version number, the second run is a complete one and still
-takes the place of the first. `.github/ci-runs-test.sh` evaluates the conditions of
-`ci.yml` for the payload of each event.
+description. That run is in a concurrency group of its own and starts no job but
+`ci-gate`, which repeats the verdict of the complete run: `.github/gate-mirror.sh` waits
+for the newest complete run of the same pull request on the same commit and passes only
+when the `ci-gate` of that run passed. When it finds no such run, cannot read the answer,
+or has waited for two hours, it fails. It finds the run by its name, which `run-name` in
+`ci.yml` sets: `#7: <title>` for a complete run, `#7 description: <title>` for the other.
+
+Both halves answer something measured on this repository:
+
+- The gate has the name `ci-gate` in every run, because GitHub looks for the required
+  check in the newest run of the workflow. While the last job of a description-only run
+  had another name, the commit listed a green `ci-gate` from the complete run and the
+  merge was refused all the same ("base branch policy prohibits the merge"). Nor is the
+  job ever skipped: GitHub counts a skipped job as a success.
+- The run is not a complete one, because it would cancel the run before it.
+  release-please pushes the release branch and writes the description a second later; the
+  jobs of the cancelled run whose matrix was not computed yet (`fuzz` and the mutation
+  jobs) then stayed on the pull request as red checks, although the second run was green.
+
+For a maintainer:
+
+- Editing a description neither restarts nor blocks anything, and cannot turn a red pull
+  request green. A release pull request needs no closing and reopening.
+- While the complete run is going, the description-only run waits for it and holds one
+  runner.
+- It repeats the verdict it saw. After re-running a failed complete run, re-run the
+  `ci-gate` of the description-only run as well, or edit the description, or push.
+
+When release-please changes the title as well, which it does for a new version number, the
+second run is a complete one and takes the place of the first. `.github/ci-runs-test.sh`
+evaluates the conditions of `ci.yml` for the payload of each event, and
+`.github/gate-mirror-test.sh` runs the script against the answers it may get.
 
 ## What the gate guards beyond the tests
 
@@ -129,8 +151,9 @@ takes the place of the first. `.github/ci-runs-test.sh` evaluates the conditions
   must refuse or report: `.github/mutation-floor-test.sh`,
   `.github/coverage-floor-test.sh`, `.github/floor-changes-test.sh`,
   `.github/dependency-footprint-test.sh`, `.github/scheduled-report-test.sh`,
-  `.github/ci-runs-test.sh` and `.github/redisstore-release-test.sh`, which also runs
-  the steps of `redis-release` against a library made for it.
+  `.github/ci-runs-test.sh`, `.github/gate-mirror-test.sh` and
+  `.github/redisstore-release-test.sh`, which also runs the steps of `redis-release`
+  against a library made for it.
 - **The real server.** `hydra-interop` runs `internal/interop`, the tests of
   `hydra`, `oauthrs` and `oidcrp` against a real Ory Hydra, pinned by digest: the
   bodies and statuses the packages compare, whole authorization-code flows, and
