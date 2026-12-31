@@ -241,9 +241,11 @@ func (a *app) send(ctx context.Context, which func(l *letter) bool) error {
 
 var errSlowSend = errors.New("a message was not sent within its deadline")
 
+// letters reads what is due. The untried go first: a round ends at a slow send, so the retries
+// of messages to one slow server would otherwise hold up everybody's.
 func (a *app) letters(ctx context.Context) ([]letter, error) {
 	rows, err := a.db.QueryContext(ctx, `SELECT id, kind, address, subject, facts, send, attempts, charged FROM mail_queue
-WHERE not_before <= $1 ORDER BY created_at, id LIMIT $2`, a.now().UnixMicro(), lettersPerRound)
+WHERE not_before <= $1 ORDER BY attempts, created_at, id LIMIT $2`, a.now().UnixMicro(), lettersPerRound)
 	if err != nil {
 		return nil, err
 	}
@@ -358,11 +360,22 @@ func (a *app) sendInTime(ctx context.Context, to string, m message) error {
 	return err
 }
 
+// dropOlder deletes the letters of the same kind to the same address that were asked for before
+// l. Tried again after l was sent, one of them would end the link that the owner has just got. The
+// worker does it and not the request: a request with a wrong password, or over a budget, then
+// drops nothing, and takes the same time as any other.
+func (a *app) dropOlder(ctx context.Context, l *letter) error {
+	_, err := changed(ctx, a.db, `DELETE FROM mail_queue WHERE kind = $1 AND address = $2 AND created_at < (SELECT created_at FROM mail_queue WHERE id = $3)`,
+		l.Kind, l.Address, l.ID)
+	return err
+}
+
 type message struct{ title, text string }
 
 // compose makes the message of a claimed letter, and reports false for one that nobody is to
 // get. A link is made here, for every attempt anew: the one in a message that failed is in no
-// database, and the new one ends it (token.RevokeOlder), so one link of a letter is live.
+// database, and the new one ends it (token.RevokeOlder), so one link of a letter is live. It
+// ends the link of a letter before it too, which is why newLink drops those that still wait.
 func (a *app) compose(ctx context.Context, l *letter) (message, bool, error) {
 	var f facts
 	if err := json.Unmarshal([]byte(l.Facts), &f); err != nil {
@@ -388,24 +401,24 @@ func (a *app) compose(ctx context.Context, l *letter) (message, bool, error) {
 		case l.Kind == mailStepUp || l.Kind == mailFactor:
 			return message{}, false, nil
 		case l.Kind == mailVerify || u.Encoded == "":
-			return a.newLink(ctx, &u, a.verifies, binding{})
+			return a.newLink(ctx, l, &u, a.verifies, binding{})
 		default:
 			// Who signs up with it again, or asks for a reset, may not be who chose the password.
 			// This link sets another one, and verifies the address.
-			return a.newLink(ctx, &u, a.resets, binding{})
+			return a.newLink(ctx, l, &u, a.resets, binding{})
 		}
 	}
 	switch l.Kind {
 	case mailReset:
-		return a.newLink(ctx, &u, a.resets, binding{})
+		return a.newLink(ctx, l, &u, a.resets, binding{})
 	case mailFactor:
-		return a.newLink(ctx, &u, a.factors, f.Binding)
+		return a.newLink(ctx, l, &u, a.factors, f.Binding)
 	case mailStepUp:
 		// Before the token: a refused send must not end the link that was mailed before it.
 		if ok, chargeErr := a.charge(ctx, l, u.ID); chargeErr != nil || !ok {
 			return message{}, false, chargeErr
 		}
-		return a.newLink(ctx, &u, a.stepUps, f.Binding)
+		return a.newLink(ctx, l, &u, a.stepUps, f.Binding)
 	case mailSignup:
 		return message{noticeTaken.Title, noticeTaken.Text}, true, nil
 	default: // mailVerify, and there is nothing left to verify
@@ -442,12 +455,16 @@ var errAddressMoved = errors.New("the address changed while its link was made")
 // once the token exists, in the same transaction: the store holds the subject's row from the
 // issue to the commit, so a change of the address either waits and then ends this link, or has
 // committed and is seen here.
-func (a *app) newLink(ctx context.Context, u *user, m *token.Manager, b binding) (message, bool, error) {
+func (a *app) newLink(ctx context.Context, l *letter, u *user, m *token.Manager, b binding) (message, bool, error) {
 	var err error
 	if b.Address, err = a.ring.Digest(purposeAddress, []byte(u.Address)); err != nil {
 		return message{}, false, err
 	}
 	raw, err := b.encode()
+	if err != nil {
+		return message{}, false, err
+	}
+	err = a.dropOlder(ctx, l)
 	if err != nil {
 		return message{}, false, err
 	}

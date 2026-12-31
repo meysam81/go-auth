@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/meysam81/go-auth/v2/attempt"
+	"github.com/meysam81/go-auth/v2/keyring"
 )
 
 // transport is a mail server of a test.
@@ -519,5 +520,227 @@ func TestMail_AccountErasedBeforeTheLink(t *testing.T) {
 				t.Errorf("%d letters stay queued", n)
 			}
 		})
+	}
+}
+
+// queuedOne reads the one letter of the queue.
+func queuedOne(t *testing.T, w *world) letter {
+	t.Helper()
+	l, err := w.app.letters(t.Context())
+	if err != nil || len(l) != 1 {
+		t.Fatalf("%d letters, %v", len(l), err)
+	}
+	return l[0]
+}
+
+// A worker whose lease is over, and whose send then fails, leaves the lease of the next one alone.
+func TestMail_LateFailureLeavesTheClaimOfAnother(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a := w.account()
+	w.browser().post("/reset/request", addressBody{Address: a.address}).want(http.StatusAccepted)
+	stale := queuedOne(t, w)
+	if mine, err := w.app.claim(t.Context(), &stale); err != nil || !mine {
+		t.Fatalf("claim: %t, %v", mine, err)
+	}
+	w.shared.clock.advance(w.app.cfg.Limits.SendLease)
+	second := queuedOne(t, w)
+	if mine, err := w.app.claim(t.Context(), &second); err != nil || !mine {
+		t.Fatalf("claim of another: %t, %v", mine, err)
+	}
+	until := func() (at int64) {
+		if err := w.app.db.QueryRowContext(t.Context(), `SELECT not_before FROM mail_queue`).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	leased := until()
+	if err := w.app.later(t.Context(), &stale, errInjected); !errors.Is(err, errInjected) {
+		t.Fatalf("later: %v", err)
+	}
+	if got := until(); got != leased {
+		t.Errorf("a late failure moved the lease of another by %s", time.Duration(got-leased)*time.Microsecond)
+	}
+}
+
+// A worker that lost its letter makes no link: the one it made would end the link of the other.
+func TestMail_LateWorkerChargesNoLetterOfAnother(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a := w.account()
+	w.browser().post("/reset/request", addressBody{Address: a.address}).want(http.StatusAccepted)
+	stale := queuedOne(t, w)
+	if mine, err := w.app.claim(t.Context(), &stale); err != nil || !mine {
+		t.Fatalf("claim: %t, %v", mine, err)
+	}
+	w.shared.clock.advance(w.app.cfg.Limits.SendLease)
+	second := queuedOne(t, w)
+	if mine, err := w.app.claim(t.Context(), &second); err != nil || !mine {
+		t.Fatalf("claim of another: %t, %v", mine, err)
+	}
+	if ok, err := w.app.charge(t.Context(), &stale, a.id); err != nil || ok {
+		t.Errorf("the worker that lost the letter goes on to make its link: %t, %v", ok, err)
+	}
+}
+
+// A worker that is stopped during a send still writes down how it ended: what was sent is not
+// sent again, and what was not waits for the first delay and not for the whole lease.
+func TestMail_StoppedWorkerStillSettlesItsLetter(t *testing.T) {
+	t.Parallel()
+	for name, sent := range map[string]bool{"sent": true, "not sent": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			a := w.account()
+			w.browser().post("/reset/request", addressBody{Address: a.address}).want(http.StatusAccepted)
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			w.app.mail = transport(func(context.Context, string, string, string) error {
+				stop()
+				if sent {
+					return nil
+				}
+				return errInjected
+			})
+			if err := w.app.work(ctx); errors.Is(err, errInjected) == sent {
+				t.Fatalf("work: %v", err)
+			}
+			if sent {
+				if n := w.count("mail_queue"); n != 0 {
+					t.Errorf("%d rows: the message is sent again", n)
+				}
+				return
+			}
+			var at int64
+			if err := w.app.db.QueryRowContext(t.Context(), `SELECT not_before FROM mail_queue`).Scan(&at); err != nil {
+				t.Fatal(err)
+			}
+			if wait := time.UnixMicro(at).Sub(w.now()); wait > w.app.cfg.Limits.SendRetry {
+				t.Errorf("the next attempt waits %s, the lease, not the first delay", wait)
+			}
+		})
+	}
+}
+
+// A round ends at a send that hits its deadline. The retries of such messages are older than one
+// that nobody has tried yet, and must not go before it round after round.
+func TestMail_RetriesOfSlowLettersDoNotOvertakeAnUntriedOne(t *testing.T) {
+	t.Parallel()
+	const slow = 10
+	w := newWorld(t, withLimits(func(l *limits) { l.SendDeadline = 5 * time.Millisecond }))
+	sent := false
+	w.app.mail = transport(func(ctx context.Context, to, _, _ string) error {
+		if strings.HasPrefix(to, "slow") {
+			<-ctx.Done()
+			w.shared.clock.advance(10 * time.Second) // the default deadline
+			return ctx.Err()
+		}
+		sent = true
+		return nil
+	})
+	add := func(to string) {
+		if err := w.app.enqueue(t.Context(), w.app.db, letter{Kind: mailNotice, Address: to, Send: true}, facts{Notice: noticeChanged}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range slow {
+		add(fmt.Sprintf("slow%d@example.test", i))
+	}
+	add("honest@example.test")
+	rounds := 0
+	for ; !sent && rounds < 1000; rounds++ {
+		if err := w.app.work(t.Context()); err != nil && !errors.Is(err, errSlowSend) {
+			t.Fatal(err)
+		}
+		w.shared.clock.advance(time.Second)
+	}
+	if rounds > slow+1 {
+		t.Errorf("behind %d slow letters an untried one goes in round %d", slow, rounds)
+	}
+}
+
+// A link ends the one before it, so the late retry of an older request would end the link that the
+// owner was mailed last.
+func TestMail_RetryOfAnOlderLetterLeavesTheNewerLink(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a := w.account()
+	ask := func() { w.browser().post("/reset/request", addressBody{Address: a.address}).want(http.StatusAccepted) }
+	ask()
+	w.shared.out.err = errInjected
+	if err := w.app.work(t.Context()); !errors.Is(err, errInjected) {
+		t.Fatalf("work: %v", err)
+	}
+	w.shared.out.err = nil
+	ask()
+	newer, _ := w.mailed("reset")
+	w.shared.clock.advance(w.app.cfg.Limits.SendRetry)
+	w.mails()
+	if _, err := w.app.resets.Check(t.Context(), w.app.unbound.tokens, keyring.NewSecret(newer), w.now()); err != nil {
+		t.Errorf("the link of the newer request: %v", err)
+	}
+}
+
+// Only a letter whose link is made drops those before it. A refused password, a step-up over its
+// budget, and a letter of another kind or to another address leave them where they are.
+func TestMail_OnlyANewerLinkDropsAnOlderLetter_CWE799(t *testing.T) {
+	t.Parallel()
+	step := func(a *account, send bool) letter {
+		return letter{Kind: mailStepUp, Address: a.address, Subject: a.id, Send: send}
+	}
+	for name, tc := range map[string]struct {
+		budget int
+		next   func(a, other *account) letter
+		want   int // of the step-up and the notice that wait
+	}{
+		"a newer link":          {2, func(a, _ *account) letter { return step(a, true) }, 1},
+		"a refused sign-in":     {2, func(a, _ *account) letter { return step(a, false) }, 2},
+		"a step-up over budget": {1, func(a, _ *account) letter { return step(a, true) }, 2},
+		"another kind":          {2, func(a, _ *account) letter { return letter{Kind: mailReset, Address: a.address, Send: true} }, 2},
+		"another address":       {2, func(_, other *account) letter { return step(other, true) }, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, withLimits(func(l *limits) { l.StepUpMail.Max = tc.budget }))
+			advance := w.stopped()
+			a, other := w.account(), w.account()
+			add := func(l letter) { //nolint:gocritic // hugeParam: as enqueue takes it
+				t.Helper()
+				if err := w.app.enqueue(t.Context(), w.app.db, l, facts{Notice: noticeChanged}); err != nil {
+					t.Fatal(err)
+				}
+				advance(time.Second)
+			}
+			add(step(a, true))
+			add(letter{Kind: mailNotice, Address: a.address, Subject: a.id, Send: true})
+			w.shared.out.err = errInjected
+			if err := w.app.work(t.Context()); !errors.Is(err, errInjected) {
+				t.Fatalf("work: %v", err)
+			}
+			w.shared.out.err = nil
+			add(tc.next(a, other))
+			if err := w.app.work(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if n := w.count("mail_queue"); n != tc.want {
+				t.Errorf("%d letters wait, want %d", n, tc.want)
+			}
+		})
+	}
+}
+
+// The older of two requests that wait together does not take the newer one with it: its link is
+// bound to what the older one asked for.
+func TestMail_OlderLetterLeavesTheNewerOne(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	advance := w.stopped()
+	a := w.account()
+	for range 2 {
+		w.browser().post("/reset/request", addressBody{Address: a.address}).want(http.StatusAccepted)
+		advance(time.Second)
+	}
+	if got := w.mails(); len(got) != 2 {
+		t.Errorf("two requests send %q", titles(got))
 	}
 }
