@@ -1,11 +1,13 @@
 package session_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/meysam81/go-auth/v2/amr"
 	"github.com/meysam81/go-auth/v2/audit"
+	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/session"
 )
 
@@ -348,4 +350,88 @@ func TestUnheldKey_ANamedPasskeyIsJudgedWithTheKey_CWE755(t *testing.T) {
 		t.Fatalf("Restamp, with the key: %v", err)
 	}
 	u.requireMark("Restamp, with the key", got.Session, true)
+}
+
+// The session and the confirmation ticket were made on an instance that has the new key, and
+// the confirming request arrives at one that has not. The token names no key, so it is not
+// found; the ticket beside it says why. Nobody is refused and nothing is recorded, or an
+// application that ends a refused session would sign the owner out.
+func TestUnheldKey_ConfirmUnderTheSameKeyIsAFault_CWE755(t *testing.T) {
+	t.Parallel()
+	u := newUnheld(t)
+	var req session.ReauthRequest
+	u.foreign(func() {
+		u.issued = u.mint()
+		req = u.confirm(u.issued, u.firstPasskey(u.issued))
+	})
+	const why = "a confirming request without the key"
+	got, err := u.reauth(req, base)
+	requireInfra(t, why, err)
+	requireZero(t, why, got)
+	u.requireNoWrite(why)
+	if events := u.log.take(); len(events) != 0 {
+		t.Errorf("%s: recorded %+v", why, events)
+	}
+	u.requireState(why, req.Family, session.StateActive)
+	u.use(u.p.second)
+	if _, err := u.reauth(req, base); err != nil {
+		t.Errorf("with the key: %v", err)
+	}
+}
+
+// A token that is found is judged, whatever the ticket beside it names, and so is one that no
+// key can have made. One that is not found is unknown where the ticket does not explain it.
+func TestUnheldKey_ConfirmRefusalsStayRefusals(t *testing.T) {
+	t.Parallel()
+	present := func(value string) func(*unheld) keyring.Secret {
+		return func(*unheld) keyring.Secret { return keyring.NewSecret(value) }
+	}
+	current := func(u *unheld) keyring.Secret { return u.issued.Token }
+	absent := present(strings.Repeat("a", 43))
+	for why, tc := range map[string]struct {
+		cookie func(u *unheld) keyring.Secret // made before the ticket
+		held   bool                           // the ticket is under the key that both hold
+		edit   func(u *unheld, req *session.ReauthRequest)
+		reason audit.Reason
+	}{
+		"a rotated token": {cookie: func(u *unheld) keyring.Secret {
+			old := u.issued.Token
+			u.refresh(old, base)
+			return old
+		}, reason: audit.ReasonUnknown},
+		"another family's token":      {cookie: func(u *unheld) keyring.Secret { return u.mint().Token }, reason: audit.ReasonUnknown},
+		"a token outside the grammar": {cookie: present("malformed"), reason: audit.ReasonUnknown},
+		"a pending token": {cookie: current, edit: func(u *unheld, _ *session.ReauthRequest) {
+			u.st.doctor = func(_ *session.Record, row *session.TokenRow) {
+				if row != nil {
+					row.State = session.TokenPending
+				}
+			}
+		}, reason: audit.ReasonUnknown},
+		"an ended family": {cookie: current, edit: func(u *unheld, req *session.ReauthRequest) {
+			u.endNow(req.Family)
+		}, reason: audit.ReasonNotActive},
+		"an unknown token, the ticket under a key held": {cookie: absent, held: true, reason: audit.ReasonUnknown},
+		"an unknown token, a ticket that names no key": {cookie: absent, held: true, edit: func(_ *unheld, req *session.ReauthRequest) {
+			req.Ticket = []byte("no ticket")
+		}, reason: audit.ReasonUnknown},
+	} {
+		t.Run(why, func(t *testing.T) {
+			t.Parallel()
+			u := newUnheld(t)
+			cookie := tc.cookie(u)
+			var req session.ReauthRequest
+			confirming := func() { req = u.confirm(u.issued, u.firstPasskey(u.issued)) }
+			if tc.held {
+				confirming()
+			} else {
+				u.foreign(confirming)
+			}
+			req.Token = cookie
+			if tc.edit != nil {
+				tc.edit(u, &req)
+			}
+			u.refusedConfirm(why, req, base, tc.reason)
+		})
+	}
 }

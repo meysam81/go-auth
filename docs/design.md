@@ -2470,7 +2470,9 @@ fingerprint and its epoch are the fence while that revoke is late or lost.
   never a refusal, so a half-rolled key ends nothing. That holds for every value
   that names its key: the stamp, a request's `Since`, the sealed attributes, the
   sealed successor and the confirmation ticket. Nothing is written or recorded
-  for it. A session that has ended or is past a limit is refused all the same, and
+  for it. A token names no key, so by itself it is unknown there and refused; in a
+  confirming request one that is not found, beside a ticket under a key the ring
+  lacks, is a fault, and one that is found is judged. A session that has ended or is past a limit is refused all the same, and
   where only the attributes cannot be read, so is one whose credentials changed, and
   a token that was rotated away still ends its session.
 - The application raises the epoch in the same unit as every credential change:

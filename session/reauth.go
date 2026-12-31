@@ -31,9 +31,12 @@ type ReauthRequest struct {
 	// Token and Ticket are set together, by the confirming request of a subject's
 	// first passkey only. Token replaces the verification of this request by the
 	// session middleware and must be the current token of Family. Ticket is what
-	// ConfirmTicket sealed in the registration request. Keep it on the server: one that
+	// ConfirmTicket sealed in the registration request. Keep it on the server. One that
 	// names a key the ring lacks is an infrastructure failure, which records no event,
-	// where any other that does not open is a refusal, which does.
+	// also where Token is not found, since that may be under the same key. A Token that is
+	// found is judged first: one that is not current, or of another family, is refused
+	// whatever the ticket names. Any other ticket that does not open is a refusal, which
+	// records one.
 	Token  keyring.Secret
 	Ticket keyring.Sealed
 }

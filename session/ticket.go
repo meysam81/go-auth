@@ -139,15 +139,21 @@ func (m *Manager) confirm(ctx context.Context, c *call, st Store, req *ReauthReq
 		return unknown()
 	}
 	_, row, err := m.find(ctx, st, req.Token.Reveal())
-	if err != nil && !errors.Is(err, errNoMatch) {
+	missing := errors.Is(err, errNoMatch)
+	if err != nil && !missing {
 		return err
 	}
-	if err != nil || row.Family != r.Family || row.State != TokenCurrent {
+	if !missing && (row.Family != r.Family || row.State != TokenCurrent) {
 		return unknown()
 	}
+	// Before a token that is not found is called unknown: it names no key, and a ticket under
+	// a key the ring lacks says that the token beside it may be under that key too.
 	err = m.judgeable("the ticket", req.Ticket)
 	if err != nil {
 		return err
+	}
+	if missing {
+		return unknown()
 	}
 	t, ok := m.openTicket(req, r, c.now)
 	if !ok {
