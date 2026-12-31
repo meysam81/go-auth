@@ -243,15 +243,22 @@
       const isQuiet = (e) =>
         e.name === "AbortError" || e.name === "NotAllowedError";
 
+      // Every request is stamped with this count, and forget raises it: an answer that was asked for
+      // before somebody signed in or out has nothing to show to who is here now.
+      let handovers = 0;
+      const isLate = (answer) => answer.since !== handovers;
+
       function showCodes(answer) {
-        if (!answer.recovery_codes) return;
+        if (!answer.recovery_codes || isLate(answer)) return false;
         $("codes").textContent = answer.recovery_codes.join("\n");
         $("codes-shown").hidden = false;
+        return true;
       }
 
       // forget empties everything secret that the page holds, for the next person at this browser:
       // recovery codes, the secret of an authenticator app, and every field for a password or a code.
       function forget() {
+        handovers++;
         $("codes").textContent = $("totp-shown").textContent = "";
         $("codes-shown").hidden = $("totp-form").hidden = true;
         document
@@ -272,6 +279,7 @@
       const signIns = new BroadcastChannel("sign-ins");
 
       async function send(path, body) {
+        const since = handovers;
         const res = await fetch(
           path,
           body === undefined
@@ -283,6 +291,7 @@
               },
         );
         const data = await res.json().catch(() => ({}));
+        data.since = since;
         if (res.ok) return data;
         const unknown = data.unknown_credential;
         if (unknown && PublicKeyCredential.signalUnknownCredential) {
@@ -617,8 +626,11 @@
           await send("/account/passkeys/confirm", { response });
         }
         await refresh();
-        showCodes(answer); // the session may be over, and refresh has hidden them
-        const codes = answer.recovery_codes
+        // A change that ended its own session is the one thing that refresh has counted. The codes are
+        // still for who is here, and refresh has hidden them.
+        if (answer.sign_in_again && !account && handovers === answer.since + 1)
+          answer.since = handovers;
+        const codes = showCodes(answer)
           ? " Write your recovery codes down: they are shown once."
           : "";
         return (
@@ -631,6 +643,10 @@
         if (answer.mailed) return answer.text;
         if (answer.go_to) return away(answer);
         if (answer.authenticator) {
+          if (isLate(answer))
+            throw new Error(
+              "Somebody signed in or out meanwhile. Start again.",
+            );
           $("totp-shown").textContent = answer.authenticator.secret;
           $("totp-form").hidden = false;
           return "Add the account to your app, then type the code it shows.";
