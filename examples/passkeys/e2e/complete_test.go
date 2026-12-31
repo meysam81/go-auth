@@ -92,7 +92,8 @@ func TestCompleteInChrome(t *testing.T) {
 	if creds := credentials(t, ctx, authenticator); len(creds) != 1 || !creds[0].IsResidentCredential || creds[0].SignCount < 1 {
 		t.Fatalf("the authenticator holds %d passkeys, want one that has signed", len(creds))
 	}
-	if codes := strings.Fields(textOf(t, ctx, "codes")); len(codes) != 10 {
+	codes := strings.Fields(textOf(t, ctx, "codes"))
+	if len(codes) != 10 {
 		t.Fatalf("the page shows %d recovery codes, want 10", len(codes))
 	}
 	if got := textOf(t, ctx, "methods"); got != "pwd, hwk, mfa" {
@@ -100,6 +101,9 @@ func TestCompleteInChrome(t *testing.T) {
 	}
 
 	step("sign out", "Signed out.", chromedp.Click(chromedp.CSS("#signout")))
+	if got := textOf(t, ctx, "codes"); got != "" {
+		t.Fatal("the page still holds the recovery codes after the sign-out")
+	}
 	step("sign in with the passkey", "Signed in.", chromedp.Click(chromedp.CSS("#signin-passkey")))
 
 	step("set up an authenticator app with the passkey as proof", "Add the account to your app, then type the code it shows.",
@@ -134,6 +138,41 @@ func TestCompleteInChrome(t *testing.T) {
 		if strings.Contains(line, "_refused") || strings.Contains(line, "a request was refused") || strings.Contains(line, "level=ERROR") {
 			t.Errorf("the example logged %s", line)
 		}
+	}
+
+	// A session that rests on a code of the old sheet ends with that sheet. The new codes stay on the
+	// page for their owner, and the next account that signs in on it finds none.
+	signIn := func(who, want string) {
+		t.Helper()
+		step("sign in as "+who, want,
+			chromedp.Evaluate[chromedp.Void](`document.getElementById("signin-address").value = ""`),
+			chromedp.SendKeys(chromedp.CSS("#signin-address"), who),
+			chromedp.SendKeys(chromedp.CSS("#signin-typed"), typed),
+			chromedp.Click(chromedp.CSS("#signin-form button[type=submit]")))
+	}
+	next := strings.ToLower(rand.Text()) + "@example.test"
+	step("sign up a second account", "If the address can be used, a message is on its way.",
+		chromedp.Evaluate[chromedp.Void](`document.getElementById("signup-form").reset()`),
+		chromedp.SendKeys(chromedp.CSS("#signup-address"), next),
+		chromedp.SendKeys(chromedp.CSS("#signup-typed"), typed),
+		chromedp.Click(chromedp.CSS("#signup-form button[type=submit]")))
+	step("verify its address", "Your address is verified. Sign in.", openLink(t, logs, "verify", 2, typed)...)
+	signIn(address, "Now your second factor.")
+	step("use a recovery code", "Signed in.",
+		chromedp.SendKeys(chromedp.CSS("#second-code"), codes[0]),
+		chromedp.Click(chromedp.CSS("#second-form button[type=submit]")))
+	step("replace the sheet that the session rests on", "Done. Sign in again. Write your recovery codes down: they are shown once.",
+		chromedp.Evaluate[chromedp.Void](`document.getElementById("proof-passkey").checked = false; document.getElementById("proof-typed").value = ""`),
+		chromedp.SendKeys(chromedp.CSS("#proof-typed"), typed),
+		chromedp.SendKeys(chromedp.CSS("#proof-code"), codes[1]),
+		chromedp.Click(chromedp.CSS("#codes-new")))
+	shown := chromedp.Evaluate[bool](`document.getElementById("codes").checkVisibility()`)
+	if n := len(strings.Fields(textOf(t, ctx, "codes"))); n != 10 || !get(t, ctx, "look at the new codes", shown) {
+		t.Fatalf("the session is over and the page holds %d new recovery codes, want 10 in sight", n)
+	}
+	signIn(next, "Signed in.")
+	if n := len(strings.Fields(textOf(t, ctx, "codes"))); n != 0 || get(t, ctx, "look for the codes", shown) {
+		t.Fatalf("the page holds %d recovery codes of the account before the one signed in", n)
 	}
 }
 

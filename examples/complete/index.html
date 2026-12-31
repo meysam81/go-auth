@@ -243,6 +243,12 @@
         $("codes").hidden = false;
       }
 
+      // They stay after a change that ended the session, so whoever signs in next must not find them.
+      function dropCodes() {
+        $("codes").textContent = "";
+        $("codes").hidden = true;
+      }
+
       async function send(path, body) {
         const res = await fetch(
           path,
@@ -308,6 +314,7 @@
         challenge = answer.challenge || "";
         $("second").hidden = !challenge;
         if (challenge) return "Now your second factor.";
+        dropCodes();
         await refresh();
         savePasskey();
         return answer.longer_password_advised
@@ -471,6 +478,7 @@
       // --- the account
 
       async function refresh() {
+        const before = account && account.address;
         try {
           account = await send("/me");
         } catch (e) {
@@ -482,9 +490,11 @@
         $("second").hidden = true;
         if (!account) {
           challenge = "";
-          $("codes").hidden = $("totp-form").hidden = true;
+          dropCodes();
+          $("totp-form").hidden = true;
           return;
         }
+        if (account.address !== before) dropCodes(); // signed in elsewhere, in another tab for one
         $("who").textContent = account.address;
         $("methods").textContent = account.methods.join(", ");
         $("review").hidden = !account.review;
