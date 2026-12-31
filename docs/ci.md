@@ -272,6 +272,25 @@ too: run `go mod tidy` there (Renovate does it with `gomodTidyAll`).
   `{"Replace": {"<full path>/examples/complete/driver.go": "/tmp/pg/driver.go"}}`.
   Each test works in a schema of its own and drops it.
 
+  With the build tag `conformance` the module also has the tests that the nightly job
+  `oidc-conformance` runs: the relying-party plans of the OpenID Foundation, Basic RP and
+  Config RP, 20 modules together. The suite plays the provider and the test the browser,
+  against the routes of the application. For each module the test says what the application
+  must do and where the suite must end. Measured with release 5.3.6 of the suite: 10 modules
+  end as passed, and 2 as skipped, the suite's word for a client that refuses an unsigned ID
+  token, as it may. The other 8 end only when the client asks for UserInfo, which this
+  application never does; there it signs in, and the suite waits without a complaint in its
+  log. So the run shows how the ID token, the discovery and the keys are judged. It is no
+  certification. To run it locally, start both images as the job does, in one docker
+  network in which the database is called `mongodb`, with the environment that the job
+  names (the four `OIDC_` variables take any value). Then:
+
+  ```sh
+  cd examples/complete
+  export COMPLETE_TEST_SUITE_URL=https://127.0.0.1:8443 COMPLETE_TEST_SUITE_BEHIND=http://127.0.0.1:8080
+  go test -tags conformance -count=1 -v -run '^TestConformance_' .
+  ```
+
 ## The nightly run
 
 `.github/workflows/scheduled.yml` covers what changes without a commit: every
@@ -282,7 +301,9 @@ all targets) from a corpus carried
 between nights, and zizmor's online audits (an action pinned to a commit outside
 its repository, an action version with an advisory), which the gate leaves out
 so it cannot go red on a network failure. It also repeats the gate's
-`hydra-interop` job. Every Monday the same file runs
+`hydra-interop` job, and `oidc-conformance` runs the complete example against the
+conformance suite of the OpenID Foundation ("The separate modules" says what that
+shows). Every Monday the same file runs
 mutation testing (gremlins) on every package of the library's module with a floor and
 writes the test efficacy and every surviving mutant into one run summary; the floors
 are enforced by the gate, not here, and it has no database, so for `sqlstore` it

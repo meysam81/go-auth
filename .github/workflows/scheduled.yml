@@ -4,7 +4,8 @@ name: scheduled
 # Three things change without a commit: an advisory is published against a
 # dependency, a fuzz target finds an input that 30 seconds did not reach, and a
 # new Go release changes what the toolchain accepts. The nightly run looks for
-# all three, runs hydra, oauthrs and oidcrp against a real Ory Hydra, and opens an issue
+# all three, runs hydra, oauthrs and oidcrp against a real Ory Hydra, runs the complete
+# example against the conformance suite of the OpenID Foundation, and opens an issue
 # when one of them fails.
 #
 # GitHub fires `schedule` only on the default branch, and dispatches only a
@@ -246,6 +247,55 @@ jobs:
           GOAUTH_TEST_HYDRA_OIDC_PUBLIC_URL: http://127.0.0.1:5444
         run: go test -tags interop -race -shuffle=on -count=1 -v ./internal/interop
 
+  # The Basic RP and Config RP plans of the OpenID Foundation against the complete example:
+  # its suite plays the provider and breaks one rule in each module, so what is judged here
+  # was written by somebody else. It is not in the gate, which would then wait for an image
+  # of 1 GB. The test listens at BASE_URL with a certificate of its own and forwards to the
+  # suite. Renovate bumps the images; a module that a new release adds fails the test until
+  # somebody says what the application must do with it.
+  oidc-conformance:
+    if: (github.event_name == 'schedule' && github.event.schedule == '17 3 * * *') || inputs.run == 'nightly'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      mongodb: # the name by which the suite looks for it
+        image: mongo:6.0.13@sha256:b415b12f638e2685d06c58ab7fb5943577c50fadec6d9340ef67d21aeac72070
+      suite:
+        image: registry.gitlab.com/openid/conformance-suite:release-v5.3.6@sha256:d138e9c6001468a676446ae817573203f824788b85cda968b7a998428f887510
+        ports:
+          - 127.0.0.1:8080:8080
+        env:
+          BASE_URL: https://127.0.0.1:8443
+          SPRING_PROFILES_ACTIVE: dev # no login, on a port of this machine alone
+          # The suite does not start without them, and nobody signs in to it.
+          OIDC_GOOGLE_CLIENTID: unused
+          OIDC_GOOGLE_SECRET: ${{ github.sha }}
+          OIDC_GITLAB_CLIENTID: unused
+          OIDC_GITLAB_SECRET: ${{ github.sha }}
+    defaults:
+      run:
+        working-directory: examples/complete
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: examples/complete/go.mod
+          cache-dependency-path: |
+            go.sum
+            examples/complete/go.sum
+      # The tests wait for the suite and fail without one; they never skip.
+      - name: Run the plans
+        env:
+          COMPLETE_TEST_SUITE_URL: https://127.0.0.1:8443
+          COMPLETE_TEST_SUITE_BEHIND: http://127.0.0.1:8080
+        run: go test -tags conformance -race -count=1 -v -run '^TestConformance_' .
+
   # The PR gate audits the workflows offline, so it cannot go red on a network
   # hiccup or on a change upstream. The online audits run here: an action
   # pinned to a commit that is not in its repository (impostor-commit) and an
@@ -344,6 +394,7 @@ jobs:
       - race
       - fuzz
       - hydra-interop
+      - oidc-conformance
       - workflows
       - mutation
     if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) }}
