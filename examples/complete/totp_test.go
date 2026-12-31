@@ -141,6 +141,9 @@ func TestMailboxProof_AddressChangedSinceIssueRefused(t *testing.T) {
 		"a sheet": func(b *browser, a *account) answer {
 			return b.post("/account/recovery/generate", stepUpBody{Proofs: proofs{Typed: a.typed}})
 		},
+		"a linked identity": func(b *browser, a *account) answer {
+			return b.post("/account/identities/begin", linkBeginBody{Provider: providerID, Proofs: proofs{Typed: a.typed}})
+		},
 	}
 	for what, ask := range asks {
 		for when, late := range map[string]bool{"before the click": false, "before the token is consumed": true} {

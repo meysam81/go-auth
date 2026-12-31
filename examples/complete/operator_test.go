@@ -76,3 +76,25 @@ func TestOperatorSet_KillsLinksAndSessions(t *testing.T) {
 		t.Error("the password changed")
 	}
 }
+
+// What is no address names no account. Somebody who writes from a look-alike address would
+// otherwise have the operator change the account of another person (CWE-178).
+func TestOperator_LookalikeAddressFindsNobody(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a := w.account(carriedFactor)
+	theirs, lookalike := "kevin@example.test", "\u212Aevin@example.test"
+	if err := one(changed(t.Context(), w.app.db, `UPDATE users SET address = $1 WHERE id = $2`, theirs, a.id)); err != nil {
+		t.Fatal(err)
+	}
+	before := a.user()
+	if err := w.app.operate(t.Context(), []string{"recover", lookalike}, stdin("")); err == nil {
+		t.Error("a look-alike address found the account")
+	}
+	if a.user() != before {
+		t.Error("the account changed")
+	}
+	if err := w.app.operate(t.Context(), []string{"recover", strings.ToUpper(theirs)}, stdin("")); err != nil {
+		t.Errorf("the address itself: %v", err)
+	}
+}

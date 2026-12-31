@@ -50,9 +50,10 @@ func TestChange_RefusedWhenEpochMoved(t *testing.T) {
 			w.after("UPDATE goauth_challenge_counters SET used = used - 1", func() { a.bump(rival) })
 			before := a.holdings()
 			got := r.send(b, a, p)
-			if r.action == actionConfirmKey {
+			if r.action == actionConfirmKey || r.action == actionLink {
 				// The change is the one of the later request, which is conditional on the epoch
-				// recorded here: TestConfirmConditional_NeedsStepUpAndItsOwnAssertion.
+				// recorded here: TestConfirmConditional_NeedsStepUpAndItsOwnAssertion and
+				// TestLink_EpochMovedRefused.
 				got.want(http.StatusOK)
 				if e := w.openedEpoch(actionFor(r.action, r.key(a))); e != before.state.Epoch {
 					t.Fatalf("the change is opened at epoch %d, and the step-up read %d", e, before.state.Epoch)
@@ -62,7 +63,7 @@ func TestChange_RefusedWhenEpochMoved(t *testing.T) {
 			got.refused(http.StatusConflict, "moved")
 			after := a.holdings()
 			if after.state.Epoch != before.state.Epoch+1 || after.user.Encoded != before.user.Encoded || after.user.Disabled != active ||
-				len(after.keys) != len(before.keys) || (after.code == nil) != (before.code == nil) || (after.sheet == nil) != (before.sheet == nil) {
+				len(after.keys) != len(before.keys) || len(after.links) != len(before.links) || (after.code == nil) != (before.code == nil) || (after.sheet == nil) != (before.sheet == nil) {
 				t.Fatal("a change went through that was allowed on another state")
 			}
 			if n := w.count("goauth_totp WHERE slot = 1") + w.count("opened"); n != 0 {
@@ -291,6 +292,8 @@ func epochChanges() map[string]epochChange {
 		"a mark is cleared": {[]credential{withMarkedKey, withCode}, func(a *account, b *browser) {
 			b.post("/account/passkeys/clear-mark", keyBody{Key: a.keys[0].id, Proofs: a.prove(b, actionClearMark, a.keys[0].id)}).want(http.StatusOK)
 		}, 1},
+		"an identity is linked":      {nil, func(a *account, b *browser) { a.link(b, providerID).want(http.StatusOK) }, 1},
+		"an identity is removed":     {[]credential{withLink}, func(a *account, b *browser) { a.unlink(b, a.firstLink()).want(http.StatusOK) }, 1},
 		"recovery codes are made":    {[]credential{withCode}, step("/account/recovery/generate", actionNewSheet), 1},
 		"recovery codes are removed": {[]credential{withCode, withSheet}, step("/account/recovery/remove", actionRemoveSheet), 1},
 		"a carried factor is converted": {[]credential{withCode}, func(a *account, _ *browser) {
@@ -418,6 +421,11 @@ func TestCredentialChangeDiscardsChallenges(t *testing.T) {
 		"a removed passkey": func(a *account, b *browser) {
 			b.post("/account/passkeys/remove", keyBody{Key: a.keys[0].id, Proofs: a.prove(b, actionRemoveKey, a.keys[0].id)}).want(http.StatusOK)
 		},
+	}
+	changes["a removed identity"] = func(a *account, b *browser) {
+		withLink(a)
+		a.graft(b) // the link is in no session yet
+		a.unlink(b, a.firstLink()).want(http.StatusOK)
 	}
 	for name, write := range passwordWrites() {
 		changes["password: "+name] = write

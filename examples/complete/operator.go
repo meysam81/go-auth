@@ -10,21 +10,34 @@ import (
 )
 
 const operatorUsage = `usage: complete operator <command> <address>
+       complete operator stand-in <provider> on|off
 
   set-password         sets a password, read from standard input
   invalidate-password  ends the password; the owner resets it
   remove-password      removes the password
-  recover              removes second factors when neither they nor a recovery code can prove anything
-  convert              moves the authenticator of another system into this one`
+  recover              removes second factors when neither they nor a recovery code can prove anything,
+                       and with them every linked identity; the owner resets the password
+  convert              moves the authenticator of another system into this one
+  stand-in             lets a sign-in through a provider stand in for a second factor, or ends that`
+
+const commandStandIn = "stand-in"
 
 // operate runs one command of an operator, who has no session and proves nothing here:
 // whoever can run it can write the database. Each is one change like any other: it raises
-// the epoch and ends every session, link and open challenge.
+// the epoch and ends every session, link and open challenge. The setting of a provider is no
+// change of an account: setStandIn has its order.
 func (a *app) operate(ctx context.Context, args []string, in io.Reader) error {
-	if len(args) != 2 {
+	switch {
+	case len(args) == 3 && args[0] == commandStandIn:
+		return a.setStandIn(ctx, args[1], args[2]) //nolint:gosec // G602: three were counted
+	case len(args) != 2:
 		return errors.New(operatorUsage)
+	default:
 	}
-	address, _ := normalize(args[1])
+	address, ok := normalize(args[1])
+	if !ok {
+		return fmt.Errorf("find the account: %q is no address an account can have", args[1])
+	}
 	u, err := userByAddress(ctx, a.db, address)
 	if err != nil {
 		return fmt.Errorf("find the account: %w", err)

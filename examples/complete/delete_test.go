@@ -133,7 +133,7 @@ func (w *world) onlyTheTombstone(t *testing.T, a *account) {
 // full is an account that has a row in every table that can hold one of an account.
 func full(t *testing.T, w *world) (a *account, b *browser, links []string) {
 	t.Helper()
-	a = w.account(withPasskey, withCode, withSheet)
+	a = w.account(withPasskey, withCode, withSheet, withLink)
 	b = a.signedIn()
 	a.challenged(w.browser())                                                                               // an open challenge
 	b.post("/account/passkeys/begin", addKeyBody{Proofs: a.prove(b, actionAddKey, "")}).want(http.StatusOK) // an opened change

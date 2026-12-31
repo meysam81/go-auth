@@ -75,13 +75,23 @@ func (u *user) unconverted() []byte {
 // part of the name an authenticator app shows, and what does not print (a control, a zero-width
 // or a direction character) would let a stranger write to the screen that shows the address.
 func normalize(address string) (string, bool) {
-	valid := utf8.ValidString(address) // before ToLower, which replaces what is not
+	valid := utf8.ValidString(address) && !changesLetter(address) // before ToLower, which replaces what is not
 	address = strings.ToLower(strings.TrimSpace(address))
 	local, domain, found := strings.Cut(address, "@")
 	ok := valid && found && local != "" && domain != "" && !strings.Contains(domain, "@") &&
 		len(address) <= 254 &&
 		!strings.ContainsFunc(address, func(r rune) bool { return r == ' ' || !unicode.IsPrint(r) || strings.ContainsRune(`":;<>()[],\`, r) })
 	return address, ok
+}
+
+// changesLetter reports a character that lowercasing turns into a letter it is not a capital
+// of, as U+212A turns into "k" and U+212B into U+00E5: the address would become that of
+// another mailbox.
+func changesLetter(address string) bool {
+	return strings.ContainsFunc(address, func(r rune) bool {
+		lower := unicode.ToLower(r)
+		return lower != r && unicode.ToUpper(lower) != r
+	})
 }
 
 const userColumns = `SELECT id, address, verified, disabled, password, password_version, password_invalidated,
@@ -203,6 +213,60 @@ func getOpening(ctx context.Context, q sqlstore.DBTX, id, subject string, now ti
 func dropOpening(ctx context.Context, q sqlstore.DBTX, id string) error {
 	_, err := changed(ctx, q, `DELETE FROM opened WHERE id = $1`, id)
 	return err
+}
+
+// link is one identity at a provider that signs in to an account.
+type link struct {
+	ID, Subject                string
+	Provider, Issuer, Identity string
+	CreatedAt                  time.Time
+}
+
+const linkColumns = `SELECT id, subject, provider, issuer, identity, created_at FROM links WHERE `
+
+func scanLink(scan func(into ...any) error) (link, error) {
+	var l link
+	var created int64
+	err := scan(&l.ID, &l.Subject, &l.Provider, &l.Issuer, &l.Identity, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return link{}, store.ErrNotFound
+	}
+	if err != nil {
+		return link{}, fmt.Errorf("read a linked identity: %w", err)
+	}
+	l.CreatedAt = time.UnixMicro(created)
+	return l, nil
+}
+
+// linkOf finds the link of an identity: by provider, issuer and subject, and by nothing else.
+// It answers store.ErrNotFound for none.
+func linkOf(ctx context.Context, q sqlstore.DBTX, provider, issuer, identity string) (link, error) {
+	return scanLink(q.QueryRowContext(ctx, linkColumns+`provider = $1 AND issuer = $2 AND identity = $3`, provider, issuer, identity).Scan)
+}
+
+func linksOf(ctx context.Context, q sqlstore.DBTX, subject string) ([]link, error) {
+	rows, err := q.QueryContext(ctx, linkColumns+`subject = $1 ORDER BY created_at, id`, subject)
+	if err != nil {
+		return nil, fmt.Errorf("read the linked identities: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck // rows.Err has the error of the read
+	var out []link
+	for rows.Next() {
+		l, scanErr := scanLink(rows.Scan)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// addLink reports false when the identity is linked already, to whichever account. The unique
+// index decides and no read before it: two accounts can ask at once.
+func addLink(ctx context.Context, q sqlstore.DBTX, l *link) (bool, error) {
+	return changed(ctx, q, `INSERT INTO links (id, subject, provider, issuer, identity, created_at)
+VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (provider, issuer, identity) DO NOTHING`,
+		l.ID, l.Subject, l.Provider, l.Issuer, l.Identity, l.CreatedAt.UnixMicro())
 }
 
 // changed runs a statement and reports whether it changed a row.

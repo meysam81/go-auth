@@ -20,6 +20,7 @@ type holdings struct {
 	user   user
 	state  amr.CredentialState
 	keys   []webauthn.Credential
+	links  []link           // the identities at a provider
 	code   *totp.Record     // the authenticator, nil for none
 	sheet  *recovery.Status // the recovery sheet, nil for none
 	marker []byte           // the id of a carried factor nothing can verify, nil for none
@@ -68,6 +69,13 @@ func (a *app) holdingsIn(ctx context.Context, tx *sql.Tx, subject string) (holdi
 	if h.keys, err = st.passkeys.List(ctx, subject, a.rp.ID()); err != nil {
 		return none, err
 	}
+	if h.links, err = linksOf(ctx, tx, subject); err != nil {
+		return none, err
+	}
+	ids := make([][]byte, len(h.links))
+	for i := range h.links {
+		ids[i] = []byte(h.links[i].ID)
+	}
 	var codes []totp.Record
 	switch r, currentErr := st.totp.Current(ctx, subject); {
 	case currentErr == nil:
@@ -101,7 +109,7 @@ func (a *app) holdingsIn(ctx context.Context, tx *sql.Tx, subject string) (holdi
 		Passkeys:  webauthn.FingerprintInputs(h.keys),
 		TOTP:      second,
 		Recovery:  recovery.FingerprintInputs(sheets...),
-		Federated: amr.NotOffered(),
+		Federated: amr.Held(ids...),
 		Other:     amr.NotOffered(),
 	}
 	return h, nil
@@ -124,6 +132,17 @@ func (h *holdings) verifyingKey() bool {
 	return slices.ContainsFunc(h.keys, func(c webauthn.Credential) bool { return usable(&c) && c.UVInitialized })
 }
 
+// otherWayIn reports whether something can begin a sign-in besides the passkey or the link with
+// that id: the password, another passkey that verifies its user, or another linked identity.
+// Without one a removal would shut the owner out.
+func (h *holdings) otherWayIn(id []byte) bool {
+	return h.user.Encoded != "" ||
+		slices.ContainsFunc(h.keys, func(c webauthn.Credential) bool {
+			return !slices.Equal(c.ID, id) && usable(&c) && c.UVInitialized
+		}) ||
+		slices.ContainsFunc(h.links, func(l link) bool { return l.ID != string(id) })
+}
+
 func (h *holdings) enabledCode() bool { return h.code != nil && h.code.State == totp.Enabled }
 
 // provable reports whether anything can stand as the second factor of this subject now.
@@ -134,7 +153,14 @@ func (h *holdings) provable() bool {
 // Admit is the session.Admitter: the account check, asked twice at every mint and at
 // every re-authentication, and never per request. An account that is blocked therefore has
 // its sessions revoked as well.
+//
+// A provider stands in for a second factor only for a session that was minted so. The library
+// keeps that on the session and hands it back here. The setting is read again all the same.
 func (a *app) Admit(ctx context.Context, r session.AdmitRequest) (session.Admission, error) {
+	return a.admit(ctx, r, r.FederatedStandIn)
+}
+
+func (a *app) admit(ctx context.Context, r session.AdmitRequest, decided bool) (session.Admission, error) {
 	u, err := userByID(ctx, a.db, r.Subject)
 	if errors.Is(err, store.ErrNotFound) {
 		return session.Admission{Code: codeGone}, nil
@@ -145,7 +171,14 @@ func (a *app) Admit(ctx context.Context, r session.AdmitRequest) (session.Admiss
 	if code := u.refusedFor(); code != "" {
 		return session.Admission{Code: code}, nil
 	}
-	return session.Admission{Verdict: session.VerdictAdmit}, nil
+	yes := session.Admission{Verdict: session.VerdictAdmit}
+	if decided {
+		yes.FederatedStandsIn, err = a.standsIn(ctx, r.Subject, r.Proofs)
+		if err != nil {
+			return session.Admission{}, err
+		}
+	}
+	return yes, nil
 }
 
 // The refusals of an account that has proved its credential.

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode"
 
 	"github.com/meysam81/go-auth/v2/authtest/hashtest"
 )
@@ -75,7 +76,7 @@ func TestPasswordStore_Suite(t *testing.T) {
 
 func TestNormalize_TwoSpellingsAreOne(t *testing.T) {
 	t.Parallel()
-	for _, spelling := range [][2]string{{"a@example.test", "a@example.test"}, {" A@Example.Test\n", "a@example.test"}, {"ä@example.test", "ä@example.test"}} {
+	for _, spelling := range [][2]string{{"a@example.test", "a@example.test"}, {" A@Example.Test\n", "a@example.test"}, {"ä@example.test", "ä@example.test"}, {"\u00c4\u03a9@Example.test", "\u00e4\u03c9@example.test"}} {
 		given, want := spelling[0], spelling[1]
 		if got, ok := normalize(given); !ok || got != want {
 			t.Errorf("%q becomes %q, %t", given, got, ok)
@@ -84,11 +85,32 @@ func TestNormalize_TwoSpellingsAreOne(t *testing.T) {
 	for _, given := range []string{
 		"", " ", "a", "@", "a@", "@b", "a@b@c", "a b@c", "a\x00@b", "a\r\nBcc: x@b", "a:b@c", "a<b>@c", "\xff@b",
 		"a\u009b2J@b", "a\u202e@b", "a\u200b@b", "\ufeffa@b", "a@b\u2066", "a\u00a0b@c", // CWE-150: it is printed to a terminal
+		"\u212Aevin@b", "a@\u0130nbox", "\u2126@b", "\u212Bke@b", // CWE-178: the address of somebody else
 		strings.Repeat("a", 254) + "@b",
 	} {
 		if got, ok := normalize(given); ok {
 			t.Errorf("%q is taken for the address %q", given, got)
 		}
+	}
+}
+
+// Of all the characters that lowercase to one letter an address may hold one besides it.
+func TestNormalize_NoTwoCharactersBecomeOne(t *testing.T) {
+	t.Parallel()
+	from := map[string]rune{}
+	for r := range unicode.MaxRune + 1 {
+		given := string(r) + "@example.test"
+		got, ok := normalize(given)
+		if !ok || got == given {
+			continue
+		}
+		if other, taken := from[got]; taken {
+			t.Errorf("%U and %U are both %q", other, r, got)
+		}
+		from[got] = r
+	}
+	if len(from) < 1000 {
+		t.Errorf("only %d characters have a lowercase", len(from))
 	}
 }
 

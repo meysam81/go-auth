@@ -305,8 +305,9 @@ func TestReset_FactorPlantedOnPasswordOnlyAccount(t *testing.T) {
 	thief.post("/account/passkeys/begin", addKeyBody{Proofs: p}).want(http.StatusAccepted)
 	thief.post("/account/passkeys/begin", addKeyBody{SecurityKey: true, Proofs: p}).want(http.StatusAccepted)
 	thief.post("/account/recovery/generate", stepUpBody{Proofs: p}).want(http.StatusAccepted)
+	thief.post("/account/identities/begin", linkBeginBody{Provider: providerID, Proofs: p}).want(http.StatusAccepted)
 	thief.post(saveBegin, struct{}{}).refused(http.StatusForbidden, "not_offered")
-	if h := a.holdings(); h.secondFactor() || h.sheet != nil || h.user.Epoch != 1 || w.count("goauth_totp") != 0 {
+	if h := a.holdings(); h.secondFactor() || h.sheet != nil || len(h.links) != 0 || h.user.Epoch != 1 || w.count("goauth_totp")+w.count("opened") != 0 {
 		t.Fatal("the password alone planted a factor")
 	}
 	w.mails()

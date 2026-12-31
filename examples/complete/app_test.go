@@ -30,7 +30,9 @@ import (
 	"github.com/meysam81/go-auth/v2/authtest/totptest"
 	"github.com/meysam81/go-auth/v2/authtest/webauthntest"
 	"github.com/meysam81/go-auth/v2/hash"
+	"github.com/meysam81/go-auth/v2/httpx"
 	"github.com/meysam81/go-auth/v2/keyring"
+	"github.com/meysam81/go-auth/v2/oidcrp"
 	"github.com/meysam81/go-auth/v2/session"
 	"github.com/meysam81/go-auth/v2/webauthn"
 )
@@ -60,9 +62,30 @@ type shared struct {
 	log   logLines
 	// dsn is the address of the database, and sessions that of the other one, "" for none.
 	dsn, sessions string
+	own           *idp // the program's stand-in for a provider, which answers
 
 	once  sync.Once
 	admin *sql.DB // a connection to ask the server with
+}
+
+// otherIDP is a provider, or several, that a test brings.
+type otherIDP struct {
+	outbound *httpx.Client
+	offered  []oidcrp.Provider
+	visit    func(to string) string // the browser there; it returns where it is sent
+}
+
+// outbound is how an instance reaches its providers, and which it has.
+func (s *shared) outbound(t testing.TB, o *options) (*httpx.Client, []oidcrp.Provider) {
+	t.Helper()
+	if o.idp != nil {
+		return o.idp.outbound, o.idp.offered
+	}
+	c, err := s.own.outbound()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, []oidcrp.Provider{s.own.provider()}
 }
 
 func (s *shared) administration(t testing.TB) *sql.DB {
@@ -79,6 +102,7 @@ type options struct {
 	ring    *keyring.Ring    // in place of the shared one
 	now     func() time.Time // in place of the shared clock
 	lose    audit.Kind       // no event of this kind can be recorded
+	idp     *otherIDP        // in place of the program's own
 }
 
 type option func(*options)
@@ -115,6 +139,7 @@ func newWorld(t testing.TB, opts ...option) *world {
 		f(&o)
 	}
 	s := &shared{ring: testRing(t)}
+	s.own = serveIDP(t, s.clock.now)
 	s.dsn = newDatabase(t)
 	if o.split {
 		s.sessions = newDatabase(t)
@@ -172,9 +197,10 @@ func newInstance(t testing.TB, s *shared, o options) *world {
 	if s.sessions != "" {
 		sessionsDB = openPool(t, w.w, s.sessions, max(o.conns, 1))
 	}
+	outbound, offered := s.outbound(t, &o)
 	w.app, err = newApp(cfg, deps{
 		db: db, sessionsDB: sessionsDB, dialect: dialectOf(cfg.Driver), ring: ring, log: log, events: lossy{recorder, o.lose},
-		mail: &s.out, hashing: o.hashing, now: now,
+		mail: &s.out, hashing: o.hashing, now: now, outbound: outbound, offered: offered,
 	})
 	if err != nil {
 		t.Fatalf("newApp: %v", err)

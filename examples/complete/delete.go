@@ -70,6 +70,7 @@ func (a *app) erase(ctx context.Context, subject string) error {
 			return err
 		}
 		for _, statement := range []string{
+			`DELETE FROM links WHERE subject = $1`,
 			`DELETE FROM opened WHERE subject = $1`,
 			`DELETE FROM owed_revokes WHERE subject = $1`,
 			`DELETE FROM mail_queue WHERE subject = $1`,

@@ -31,6 +31,23 @@ CREATE TABLE IF NOT EXISTS owed_revokes (
   keep    TEXT   NOT NULL,
   epoch   BIGINT NOT NULL
 );
+-- The identities at a provider that sign in to an account. The provider names one by its
+-- issuer and its subject, never by an address. The id is random and new on every linking: it
+-- is what a session rests on, so a link that was removed and made again is another one.
+CREATE TABLE IF NOT EXISTS links (
+  id         TEXT   NOT NULL PRIMARY KEY,
+  subject    TEXT   NOT NULL,
+  provider   TEXT   NOT NULL,
+  issuer     TEXT   NOT NULL,
+  identity   TEXT   NOT NULL, -- the subject at the provider
+  created_at BIGINT NOT NULL,
+  UNIQUE (provider, issuer, identity)
+);
+CREATE INDEX IF NOT EXISTS links_subject ON links (subject);
+-- A row lets a sign-in through that provider stand in for a second factor. No row: it does not.
+CREATE TABLE IF NOT EXISTS stand_ins (
+  provider TEXT NOT NULL PRIMARY KEY
+);
 CREATE TABLE IF NOT EXISTS mail_queue (
   id         TEXT   NOT NULL PRIMARY KEY,
   kind       TEXT   NOT NULL,

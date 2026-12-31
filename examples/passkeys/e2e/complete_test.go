@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/security"
 	"github.com/chromedp/chromedp"
 )
 
@@ -34,6 +36,7 @@ func TestCompleteInChrome(t *testing.T) {
 	if driver := os.Getenv("COMPLETE_TEST_DRIVER"); driver != "" {
 		env = []string{"COMPLETE_DRIVER=" + driver, "COMPLETE_DSN=" + os.Getenv("COMPLETE_TEST_DSN")}
 	}
+	env = append(env, "COMPLETE_IDP_LISTEN=127.0.0.1:0")
 	logs := startExample(t, bin, env...)
 	ctx := newBrowser(t, chrome)
 	authenticator := addAuthenticator(t, ctx, false)
@@ -52,16 +55,40 @@ func TestCompleteInChrome(t *testing.T) {
 		chromedp.SendKeys(chromedp.CSS("#signup-address"), address),
 		chromedp.SendKeys(chromedp.CSS("#signup-typed"), typed),
 		chromedp.Click(chromedp.CSS("#signup-form button[type=submit]")))
-	step("verify the address", "Your address is verified. Sign in.", openLink(t, logs, "verify", typed)...)
+	step("verify the address", "Your address is verified. Sign in.", openLink(t, logs, "verify", 1, typed)...)
 	step("sign in with the password", "Signed in.",
 		chromedp.SendKeys(chromedp.CSS("#signin-address"), address),
 		chromedp.SendKeys(chromedp.CSS("#signin-typed"), typed),
 		chromedp.Click(chromedp.CSS("#signin-form button[type=submit]")))
 
+	// The provider of the program has a certificate that no browser knows. What is seen here and
+	// nowhere else: the cookies of this site come with the browser that another site sends back,
+	// and the page takes the code out of the address.
+	get(t, ctx, "accept its certificate", func(ctx context.Context, tab *chromedp.Target) (cdp.Empty, error) {
+		return cdp.Call(ctx, tab, security.SetIgnoreCertificateErrors, security.SetIgnoreCertificateErrorsParams{Ignore: true})
+	})
+	identities := func(want int) {
+		t.Helper()
+		if got := get(t, ctx, "count the identities", chromedp.Evaluate[int](`document.querySelectorAll("#identities li").length`)); got != want {
+			t.Fatalf("the page shows %d linked identities, want %d", got, want)
+		}
+	}
+	step("ask to link an identity", "Open the link that was mailed to you, in this browser.",
+		chromedp.SendKeys(chromedp.CSS("#proof-typed"), typed),
+		chromedp.Click(chromedp.CSS("#identity-add")))
+	run(t, ctx, "go to the provider from the mailed link", openLink(t, logs, "factor", 1)...)
+	backFromTheProvider(t, ctx, "Done.")
+	identities(1)
+	step("remove the identity", "Done.",
+		chromedp.SendKeys(chromedp.CSS("#proof-typed"), typed),
+		chromedp.Click(chromedp.CSS("#identities button")))
+	identities(0)
+
 	step("ask for a passkey", "Open the link that was mailed to you, in this browser.",
+		chromedp.Evaluate[chromedp.Void](`document.getElementById("proof-typed").value = ""`),
 		chromedp.SendKeys(chromedp.CSS("#proof-typed"), typed),
 		chromedp.Click(chromedp.CSS("#passkey-add")))
-	step("add and confirm the first passkey", "Done. Write your recovery codes down: they are shown once.", openLink(t, logs, "factor")...)
+	step("add and confirm the first passkey", "Done. Write your recovery codes down: they are shown once.", openLink(t, logs, "factor", 2)...)
 	if creds := credentials(t, ctx, authenticator); len(creds) != 1 || !creds[0].IsResidentCredential || creds[0].SignCount < 1 {
 		t.Fatalf("the authenticator holds %d passkeys, want one that has signed", len(creds))
 	}
@@ -85,9 +112,20 @@ func TestCompleteInChrome(t *testing.T) {
 	if got := textOf(t, ctx, "authenticator"); got != "Set up." {
 		t.Fatalf("the page says of the authenticator app: %q", got)
 	}
+
+	run(t, ctx, "link an identity with the passkey as proof", chromedp.Click(chromedp.CSS("#identity-add")))
+	backFromTheProvider(t, ctx, "Done.")
+	identities(1)
+	step("sign out", "Signed out.", chromedp.Click(chromedp.CSS("#signout")))
+	run(t, ctx, "sign in with the provider", chromedp.Click(chromedp.CSS("#signin-provider")))
+	backFromTheProvider(t, ctx, "Now your second factor.")
+	step("then use the passkey", "Signed in.", chromedp.Click(chromedp.CSS("#second-passkey")))
+	if got := textOf(t, ctx, "methods"); got != "fed, hwk, mfa" {
+		t.Fatalf("the session proves %q after the provider and the passkey", got)
+	}
 	step("sign out everywhere", "Signed out everywhere.", chromedp.Click(chromedp.CSS("#signout-everywhere")))
 
-	for _, event := range []string{"token_consumed", "passkey_registered", "second_factor_verified", "passkey_signed_in", "totp_confirmed", "subject_sessions_revoked"} {
+	for _, event := range []string{"token_consumed", "passkey_registered", "second_factor_verified", "passkey_signed_in", "totp_confirmed", "federation_verified", "subject_sessions_revoked"} {
 		if !strings.Contains(logs.String(), "event="+event) {
 			t.Errorf("the example logged no %s event", event)
 		}
@@ -99,15 +137,34 @@ func TestCompleteInChrome(t *testing.T) {
 	}
 }
 
-// openLink waits for the message with a link of that name, opens the link in the page and
-// presses the button there. A link that asks for a password is given typed.
-func openLink(t *testing.T, logs *lockedBuffer, name string, typed ...string) []chromedp.Action[chromedp.Void] {
+// backFromTheProvider waits until the browser has been at the provider and the page shows want
+// after it, with nothing of the way left in its address.
+func backFromTheProvider(t *testing.T, ctx context.Context, want string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		// Between two pages there is none to ask, and the page before has a watched status line.
+		got, err := chromedp.Run(ctx, chromedp.Evaluate[string](`window.__status ? "" : document.getElementById("status").textContent + " " + location.pathname + location.hash`))
+		if err == nil && got == want+" /" {
+			watchStatus(t, ctx)
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after the provider the page shows %q, want %q (%v)", got, want, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// openLink waits for the nth message with a link of that name, counted from 1, opens the link in
+// the page and presses the button there. A link that asks for a password is given typed.
+func openLink(t *testing.T, logs *lockedBuffer, name string, nth int, typed ...string) []chromedp.Action[chromedp.Void] {
 	t.Helper()
 	pattern := regexp.MustCompile(regexp.QuoteMeta(exampleURL) + `#\S*` + regexp.QuoteMeta(name) + `=\S+`)
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		if found := pattern.FindAllString(logs.String(), -1); len(found) > 0 {
-			_, fragment, _ := strings.Cut(found[len(found)-1], "#")
+		if found := pattern.FindAllString(logs.String(), -1); len(found) >= nth {
+			_, fragment, _ := strings.Cut(found[nth-1], "#")
 			steps := []chromedp.Action[chromedp.Void]{chromedp.Evaluate[chromedp.Void](fmt.Sprintf("location.hash = %q", fragment))}
 			for _, v := range typed {
 				steps = append(steps, chromedp.SendKeys(chromedp.CSS("#link-next"), v))
@@ -115,7 +172,7 @@ func openLink(t *testing.T, logs *lockedBuffer, name string, typed ...string) []
 			return append(steps, chromedp.Click(chromedp.CSS("#link-form button")))
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no message with the link %q in 15s", name)
+			t.Fatalf("no message %d with the link %q in 15s", nth, name)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

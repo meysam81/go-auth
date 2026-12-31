@@ -1,11 +1,13 @@
 // Command complete is a runnable application on the packages of this module: sign-up,
-// password sign-in, a mailed step-up, an authenticator app, recovery codes, passkeys, step-ups
-// before changes of the account, resets, and the order that each of them asks of its caller.
+// password sign-in, a mailed step-up, an authenticator app, recovery codes, passkeys, a sign-in
+// through an identity provider, step-ups before changes of the account, resets, and the order
+// that each of them asks of its caller.
 //
 //	cd examples/complete && go run .   # then open http://localhost:8080
 //
 // It keeps everything in a SQLite file beside it and prints its mail. It is a
-// demonstration and not production code: it speaks plain HTTP on this machine alone.
+// demonstration and not production code: it speaks plain HTTP on this machine alone. The
+// provider is a stand-in that it serves itself, with a certificate that no browser knows.
 package main
 
 import (
@@ -36,7 +38,9 @@ import (
 	"github.com/meysam81/go-auth/v2/challenge"
 	"github.com/meysam81/go-auth/v2/hash"
 	"github.com/meysam81/go-auth/v2/httpmw"
+	"github.com/meysam81/go-auth/v2/httpx"
 	"github.com/meysam81/go-auth/v2/keyring"
+	"github.com/meysam81/go-auth/v2/oidcrp"
 	"github.com/meysam81/go-auth/v2/recovery"
 	"github.com/meysam81/go-auth/v2/session"
 	"github.com/meysam81/go-auth/v2/sqlstore"
@@ -53,6 +57,7 @@ const (
 	envDSN      = "COMPLETE_DSN"          // for sqlite a file: address
 	envSessions = "COMPLETE_SESSIONS_DSN" // set: sessions live in a database of their own
 	envKey      = "COMPLETE_KEY"          // 32 random bytes in base64
+	envIDP      = "COMPLETE_IDP_LISTEN"   // where the stand-in for a provider listens; part of its issuer, so of every link
 )
 
 const (
@@ -71,6 +76,7 @@ const methodRecovery amr.Method = "rc"
 
 type config struct {
 	Listen, Origin   string
+	IDP              string
 	Driver           string
 	DSN, SessionsDSN string
 	Key              keyring.Secret // zero: one is made at the start, and the log says so
@@ -94,8 +100,10 @@ type limits struct {
 	StepUpFirst   attempt.Limit // passwords in a step-up of one account
 	StepUpSecond  attempt.Limit // second proofs in a step-up of one account
 	Begins        attempt.Limit // passkey ceremonies begun from one network, or in one session
+	Federations   attempt.Limit // sign-ins through a provider begun from one network
 
-	Challenge       challenge.Budget
+	Challenge       challenge.Budget // the second step after a password
+	Federated       challenge.Budget // the second step after a provider
 	Recovery        challenge.Budget
 	StepUps         challenge.Budget
 	CodeFailures    int // wrong codes in a row that turn an authenticator off
@@ -122,8 +130,12 @@ func defaultLimits() limits {
 		// authenticator off.
 		StepUpSecond: attempt.Limit{Max: 8, Window: 15 * time.Minute},
 		Begins:       attempt.Limit{Max: 60, Window: time.Minute},
+		Federations:  attempt.Limit{Max: 30, Window: time.Minute},
 
+		// Together below CodeFailures: one window of second steps, after the password and after
+		// the provider, does not turn an authenticator off.
 		Challenge:       challenge.Budget{PerChallenge: 5, PerSubject: 10, Window: 15 * time.Minute},
+		Federated:       challenge.Budget{PerChallenge: 5, PerSubject: 9, Window: 15 * time.Minute},
 		Recovery:        challenge.Budget{PerChallenge: 5, PerSubject: 10, Window: 15 * time.Minute},
 		StepUps:         challenge.Budget{PerChallenge: 5, PerSession: 15, PerSubject: 30, Window: 15 * time.Minute},
 		CodeFailures:    20,
@@ -144,6 +156,7 @@ func loadConfig(lookup func(string) (string, bool)) (config, error) {
 	}
 	cfg := config{
 		Listen: get(envListen, "localhost:8080"),
+		IDP:    get(envIDP, "127.0.0.1:8443"),
 		Origin: get(envOrigin, "http://localhost:8080"),
 		Driver: get(envDriver, driverSQLite),
 		DSN:    get(envDSN, "file:complete.db"),
@@ -154,6 +167,9 @@ func loadConfig(lookup func(string) (string, bool)) (config, error) {
 	}
 	if !loopback(cfg.Listen) {
 		return config{}, fmt.Errorf("%s: this program listens on this machine alone: give localhost, 127.0.0.1 or [::1] and a port", envListen)
+	}
+	if !loopback(cfg.IDP) {
+		return config{}, fmt.Errorf("%s: the stand-in signs anybody in: give an address of this machine alone, and a port", envIDP)
 	}
 	u, err := url.Parse(cfg.Origin)
 	if err != nil || u.Scheme != "http" || u.Hostname() != rpID || u.Scheme+"://"+u.Host != cfg.Origin {
@@ -236,6 +252,8 @@ type deps struct {
 	mail       mailer
 	hashing    hashing
 	now        func() time.Time
+	outbound   *httpx.Client // reaches the providers
+	offered    []oidcrp.Provider
 }
 
 type app struct {
@@ -256,12 +274,15 @@ type app struct {
 	verifies   *token.Manager
 	guard      *attempt.PasswordGuard
 	rp         *webauthn.RP
+	federation *oidcrp.Client
+	providers  oidcrp.ProviderResolver
 
-	signUps, linkSource, linkRecipient, stepUpMail, stepUpFirst, stepUpSecond, begins *attempt.Limiter
+	signUps, linkSource, linkRecipient, stepUpMail, stepUpFirst, stepUpSecond, begins, federations *attempt.Limiter
 
 	cookie        *httpmw.Cookie // the session
 	browserCookie *httpmw.Cookie // the browser that typed a password past the ceiling
 	addresses     *httpmw.ClientAddr
+	own           *idp // the stand-in for a provider that serve runs
 	guardOrigin   func(http.Handler) http.Handler
 	authenticate  func(http.Handler) http.Handler
 }
@@ -291,7 +312,7 @@ func newApp(cfg config, d deps) (*app, error) {
 	check(err)
 	a.challenges, err = challenge.New(challenge.Config{
 		Ring: d.ring, Audit: d.events, Policy: policy, TTL: 5 * time.Minute, StageTTL: 5 * time.Minute, HardTTL: 15 * time.Minute,
-		SignIn: l.Challenge, FederatedSignIn: challenge.Unused(), StepUp: l.StepUps, Recovery: l.Recovery,
+		SignIn: l.Challenge, FederatedSignIn: l.Federated, StepUp: l.StepUps, Recovery: l.Recovery,
 	})
 	check(err)
 	a.totps, err = totp.New(totp.Config{Ring: d.ring, Audit: d.events, Issuer: "complete example", PendingTTL: 10 * time.Minute, MaxFailures: l.CodeFailures})
@@ -299,6 +320,13 @@ func newApp(cfg config, d deps) (*app, error) {
 	a.codes, err = recovery.New(recovery.Config{Ring: d.ring, Audit: d.events, Count: 10, Method: methodRecovery})
 	check(err)
 	a.rp, err = webauthn.New(webauthn.Config{RPID: rpID, RPName: "complete example", Origins: []string{cfg.Origin}, Audit: d.events, Timeout: ttlCeremony, Now: d.now})
+	check(err)
+	a.federation, err = oidcrp.New(oidcrp.Config{
+		HTTP: d.outbound, Audit: d.events, Cookie: oidcrp.LoopbackCookie(), FlowTTL: ttlFederation, HandoffTTL: ttlHandoff,
+		MetadataTTL: time.Hour, ClockSkew: time.Minute,
+	})
+	check(err)
+	a.providers, err = oidcrp.Static(d.offered...)
 	check(err)
 
 	for _, m := range []struct {
@@ -331,12 +359,14 @@ func newApp(cfg config, d deps) (*app, error) {
 		{&a.stepUpFirst, "step-up-first", l.StepUpFirst},
 		{&a.stepUpSecond, "step-up-second", l.StepUpSecond},
 		{&a.begins, "passkey-begin", l.Begins},
+		{&a.federations, "federated-begin", l.Federations},
 	} {
 		*b.into, err = attempt.New(attempt.Config{Ring: d.ring, Audit: d.events, Name: b.name, Limit: b.limit})
 		check(err)
 	}
 
-	// Lax, so that a mailed link opens the page signed in.
+	// Lax, so that a mailed link opens the page signed in, and a provider's answer to a link comes
+	// with the session that asked for it.
 	a.cookie, err = httpmw.NewLoopbackCookie(httpmw.CookieConfig{Name: "complete_session", SameSite: httpmw.Lax})
 	check(err)
 	a.browserCookie, err = httpmw.NewLoopbackCookie(httpmw.CookieConfig{Name: "complete_browser", SameSite: httpmw.Strict})
@@ -379,7 +409,9 @@ type endpoint struct {
 
 // posts is every route that can change something. All of them are POST, and all stand
 // behind the origin guard: a flow and a mailed link are bound to no browser, so another
-// site could otherwise finish its own sign-in in a visitor's.
+// site could otherwise finish its own sign-in in a visitor's. The callback of a provider is
+// the one route beside them that takes something. Its flow is bound to the browser, and it
+// grants nothing.
 func (a *app) posts() []endpoint {
 	return []endpoint{
 		{"/signup", false, post(a, a.signUp)},
@@ -393,6 +425,8 @@ func (a *app) posts() []endpoint {
 		{"/signin/factor/finish", false, post(a, a.secondStepKeyFinish)},
 		{"/signin/passkey/begin", false, post(a, a.signInKeyBegin)},
 		{"/signin/passkey/finish", false, post(a, a.signInKeyFinish)},
+		{"/federated/begin", false, post(a, a.federatedBegin)},
+		{"/federated/redeem", false, post(a, a.redeem)},
 		{"/signout", false, post(a, a.signOut)},
 		{"/signout/everywhere", true, post(a, a.signOutEverywhere)},
 		{"/reset/request", false, post(a, a.requestLink(mailReset))},
@@ -412,6 +446,8 @@ func (a *app) posts() []endpoint {
 		{"/account/passkeys/conditional/finish", true, post(a, a.addKeyFinish)},
 		{"/account/passkeys/conditional/confirm/begin", true, post(a, a.confirmSavedBegin)},
 		{"/account/passkeys/conditional/confirm", true, post(a, a.confirmSaved)},
+		{"/account/identities/begin", true, post(a, a.linkBegin)},
+		{"/account/identities/remove", true, post(a, a.unlink)},
 		{"/account/recovery/generate", true, post(a, a.generateSheet)},
 		{"/account/recovery/remove", true, post(a, a.removeSheet)},
 		{"/account/password", true, post(a, a.setPassword)},
@@ -424,6 +460,7 @@ func (a *app) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", page)
 	mux.Handle("GET /me", a.authenticate(http.HandlerFunc(a.me)))
+	mux.HandleFunc("GET "+callbackPath+"{provider}", a.callback)
 	for _, e := range a.posts() {
 		var h http.Handler = e.handler
 		if e.session {
@@ -577,6 +614,16 @@ func run(ctx context.Context, args []string, lookup func(string) (string, bool),
 		// the running program cannot open.
 		return fmt.Errorf("%s\n\n%s must be the key of the running program", operatorUsage, envKey)
 	}
+	var provider net.Listener
+	if len(args) == 0 {
+		// Before anything else, since its address is part of what the application is built from. An
+		// operator's command serves nothing: the running program has the address.
+		if provider, err = new(net.ListenConfig).Listen(ctx, "tcp", cfg.IDP); err != nil {
+			return fmt.Errorf("%s: %w", envIDP, err)
+		}
+		defer provider.Close() //nolint:errcheck // the server has closed it
+		cfg.IDP = provider.Addr().String()
+	}
 	log := slog.New(slog.NewTextHandler(out, nil))
 	a, closeAll, err := start(ctx, &cfg, log, out)
 	if err != nil {
@@ -594,7 +641,7 @@ func run(ctx context.Context, args []string, lookup func(string) (string, bool),
 	if err != nil {
 		return err
 	}
-	return a.serve(ctx)
+	return a.serve(ctx, provider)
 }
 
 // start opens the databases and builds the application.
@@ -611,6 +658,14 @@ func start(ctx context.Context, cfg *config, log *slog.Logger, out io.Writer) (*
 	if err != nil {
 		return nil, nil, err
 	}
+	own, err := newIDP(cfg.IDP, cfg.Origin, time.Now)
+	if err != nil {
+		return nil, nil, err
+	}
+	outbound, err := own.outbound()
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", envIDP, err)
+	}
 	db, err := open(ctx, cfg.Driver, cfg.DSN)
 	if err != nil {
 		return nil, nil, err
@@ -625,15 +680,16 @@ func start(ctx context.Context, cfg *config, log *slog.Logger, out io.Writer) (*
 	}
 	a, err := newApp(*cfg, deps{
 		db: db, sessionsDB: sessionsDB, dialect: dialectOf(cfg.Driver), ring: ring, log: log, events: events,
-		mail: console{out}, hashing: pol, now: time.Now,
+		mail: console{out}, hashing: pol, now: time.Now, outbound: outbound, offered: []oidcrp.Provider{own.provider()},
 	})
 	if err != nil {
 		return nil, nil, errors.Join(err, closeAll())
 	}
+	a.own = own
 	return a, closeAll, nil
 }
 
-func (a *app) serve(ctx context.Context) error {
+func (a *app) serve(ctx context.Context, provider net.Listener) error {
 	srv := &http.Server{
 		Handler: a.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: a.cfg.Limits.Request + 15*time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10,
@@ -650,14 +706,16 @@ func (a *app) serve(ctx context.Context) error {
 		defer close(worked)
 		a.keepHouse(ctx)
 	}()
-	failed := make(chan error, 1)
+	standIn := a.own.server()
+	failed := make(chan error, 2)
 	go func() { failed <- srv.Serve(ln) }()
+	go func() { failed <- standIn.ServeTLS(provider, "", "") }()
 	select {
 	case err = <-failed:
 	case <-ctx.Done():
 		grace, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		err = srv.Shutdown(grace)
+		err = errors.Join(srv.Shutdown(grace), standIn.Shutdown(grace))
 	}
 	stop()
 	<-worked

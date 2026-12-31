@@ -53,9 +53,10 @@ func (a *app) convert(ctx context.Context, subject string) error {
 }
 
 // recoverAccount is the operator's way back for an account of which no second factor can
-// prove anything. The operator has verified the person out of band. The password goes too:
-// whoever only knows it would gain from the gap until the owner has a factor again. The
-// owner sets one through a mailed link and enrolls behind the mailbox proof.
+// prove anything. The operator has verified the person out of band. The password and the
+// linked identities go too: whoever only knows the one, or only holds an account at a provider,
+// would gain from the gap until the owner has a factor again. The owner sets a password through
+// a mailed link, and enrolls and links again behind the mailbox proof.
 func (a *app) recoverAccount(ctx context.Context, subject string) error {
 	h, err := a.holdingsOf(ctx, subject)
 	if err != nil {
@@ -81,6 +82,9 @@ func (a *app) recoverAccount(ctx context.Context, subject string) error {
 			}
 		}
 		if err := a.codes.Remove(ctx, u.st.recovery, subject, u.now); err != nil {
+			return err
+		}
+		if _, err := changed(ctx, u.tx, `DELETE FROM links WHERE subject = $1`, subject); err != nil {
 			return err
 		}
 		if b.user.Encoded != "" {

@@ -530,6 +530,7 @@ func TestAdded_CredentialIsMailed(t *testing.T) {
 		"sheet:" + noticeSheetAdded.Title: {[]credential{withCode}, func(a *account, b *browser) {
 			b.post("/account/recovery/generate", stepUpBody{Proofs: a.prove(b, actionNewSheet, "")}).want(http.StatusOK)
 		}},
+		"identity:" + noticeLinked.Title: {nil, func(a *account, b *browser) { a.link(b, providerID).want(http.StatusOK) }},
 	} {
 		name, title, _ := strings.Cut(want, ":")
 		t.Run(name, func(t *testing.T) {
