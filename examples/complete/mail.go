@@ -214,9 +214,11 @@ func (a *app) sendMail(ctx context.Context) error {
 	return a.send(ctx, func(*letter) bool { return true })
 }
 
-// sendNotices is what an operator's command does before it ends: it tells the owner. The
-// links that wait in the queue stay there for the running program, since a command prints
-// its mail on the screen of whoever ran it.
+// sendNotices is what an operator's command does before it ends: one round for the notices that are
+// due, its own among them. Letters go in the order in which they became due, and a round ends at a
+// slow send or after lettersPerRound letters, so the command does not always send its own notice
+// itself: the running program sends it in a later round. The links that wait in the queue stay there
+// for the running program, since a command prints its mail on the screen of whoever ran it.
 func (a *app) sendNotices(ctx context.Context) error {
 	return a.send(ctx, func(l *letter) bool { return l.Kind == mailNotice })
 }
