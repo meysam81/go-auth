@@ -219,6 +219,23 @@ func TestCompletePageDropsALateAnswer(t *testing.T) {
 		s.open(t)
 	})
 
+	t.Run("a late answer that says who is signed in", func(t *testing.T) {
+		s.enter(t)
+		s.hold(t, "/me")
+		run(t, s.ctx, "have the page ask who is signed in", chromedp.Evaluate[chromedp.Void](`onpageshow({ persisted: true })`))
+		s.held(t)
+		s.elsewhere(t)
+		s.until(t, "the page to show who signed in elsewhere", s.isIn(s.b))
+		run(t, s.ctx, "let the answer arrive", chromedp.Evaluate[chromedp.Void](`release()`))
+		s.until(t, "the page to have dealt with it", `window.dealtWith === true`)
+		if textOf(t, s.ctx, "who") != s.b.address {
+			t.Errorf("A's answer came after B's, and the page shows A's address, the methods %q and %d passkeys", textOf(t, s.ctx, "methods"),
+				get(t, s.ctx, "count the passkeys", chromedp.Evaluate[int](`document.querySelectorAll("#passkeys li").length`)))
+		}
+		s.open(t)
+		s.step(t, "sign out", "Signed out.", press("#signout"))
+	})
+
 	t.Run("a late answer with recovery codes", func(t *testing.T) {
 		s.enter(t)
 		s.hold(t, "/account/recovery/generate")
@@ -290,7 +307,7 @@ func (s *shared) fail(t *testing.T, paths ...string) {
 	})()`, strings.Join(paths, " "))))
 }
 
-// hold keeps the answer of one path from the page until release is called, until the page is
+// hold keeps the next answer of one path from the page until release is called, until the page is
 // opened again.
 func (s *shared) hold(t *testing.T, held string) {
 	t.Helper()
@@ -299,8 +316,12 @@ func (s *shared) hold(t *testing.T, held string) {
 		window.release = undefined;
 		window.fetch = async (path, options) => {
 			const answer = await real(path, options);
-			if (path === %q) window.heldOK = answer.ok;
-			if (path === %[1]q) await new Promise((ok) => { window.release = ok; });
+			if (path !== %q || window.release) return answer;
+			window.heldOK = answer.ok;
+			await new Promise((ok) => { window.release = ok; });
+			const read = answer.json.bind(answer);
+			// The task after the one in which the page goes on with what it has read.
+			answer.json = () => read().finally(() => setTimeout(() => { window.dealtWith = true; }));
 			return answer;
 		};
 	})()`, held)))

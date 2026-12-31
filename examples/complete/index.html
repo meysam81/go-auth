@@ -507,14 +507,18 @@
 
       // --- the account
 
+      let reads = 0; // of the account: only the last one asked for counts
       async function refresh() {
+        const mine = ++reads;
+        let answer = null;
         const before = account && account.address;
         try {
-          account = await send("/me");
+          answer = await send("/me");
         } catch (e) {
           if (e.code !== "signed_out") throw e;
-          account = null;
         }
+        if (mine !== reads) return;
+        account = answer;
         $("signed-in").hidden = !account;
         $("signed-out").hidden = Boolean(account);
         $("second").hidden = true;
