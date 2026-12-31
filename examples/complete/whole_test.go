@@ -51,6 +51,43 @@ func faultyRequests() map[string]faulty {
 			in := passwordBody{Next: nextInput, Proofs: proofs{Typed: a.typed}}
 			return func() answer { return b.post("/account/password", in) }
 		}, passwordChanged},
+		"a sign-in through a provider": {[]credential{withLink}, func(_ *account, b *browser) func() answer {
+			in := redeemBody{Code: b.codeFrom(providerID)}
+			return func() answer { return b.post("/federated/redeem", in) }
+		}, nil},
+		"a first sign-in through a provider": {nil, func(_ *account, b *browser) func() answer {
+			in := redeemBody{Code: b.codeFrom(providerID)}
+			return func() answer { return b.post("/federated/redeem", in) }
+		}, nil},
+		"a link": {nil, func(a *account, b *browser) func() answer {
+			a.signIn(b)
+			in := redeemBody{Code: b.send(b.comeBack(a.linkBegun(b, providerID))).told(backWithCode)}
+			return func() answer { return b.post("/federated/redeem", in) }
+		}, func(a *account) bool {
+			linked, u := len(a.links()) == 1, a.user()
+			if linked != (u.Epoch == 2) {
+				a.w.t.Errorf("half of the link happened: linked %t, epoch %d", linked, u.Epoch)
+			}
+			return linked
+		}},
+		"the mailbox proof of a link": {nil, func(a *account, b *browser) func() answer {
+			a.signIn(b)
+			b.post("/account/identities/begin", linkBeginBody{Provider: providerID, Proofs: a.prove(b, actionLink, providerID)}).want(http.StatusAccepted)
+			mailed, action := a.w.mailed("factor")
+			in := mailboxBody{Link: mailed, Action: action}
+			return func() answer { return b.post("/account/mailbox", in) }
+		}, nil},
+		"an unlink": {[]credential{withLink}, func(a *account, b *browser) func() answer {
+			a.signIn(b)
+			in := unlinkBody{Identity: a.firstLink(), Proofs: proofs{Typed: a.typed}}
+			return func() answer { return b.post("/account/identities/remove", in) }
+		}, func(a *account) bool {
+			gone, u := len(a.links()) == 0, a.user()
+			if gone != (u.Epoch == 2) {
+				a.w.t.Errorf("half of the unlink happened: gone %t, epoch %d", gone, u.Epoch)
+			}
+			return gone
+		}},
 		"a reset": {nil, func(a *account, b *browser) func() answer {
 			in := resetBody{Link: a.resetLink(), Next: nextInput}
 			return func() answer { return b.post("/reset", in) }

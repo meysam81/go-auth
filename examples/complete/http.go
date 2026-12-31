@@ -14,6 +14,7 @@ import (
 	"github.com/meysam81/go-auth/v2/challenge"
 	"github.com/meysam81/go-auth/v2/hash"
 	"github.com/meysam81/go-auth/v2/httpmw"
+	"github.com/meysam81/go-auth/v2/oidcrp"
 	"github.com/meysam81/go-auth/v2/recovery"
 	"github.com/meysam81/go-auth/v2/session"
 	"github.com/meysam81/go-auth/v2/token"
@@ -79,7 +80,7 @@ func verdict(err error, code, text string) error {
 		return &refusal{status: http.StatusConflict, code: "moved", text: "Your account changed meanwhile. Sign in again, or repeat this.", cause: err}
 	}
 	for _, sentinel := range []error{
-		challenge.ErrInvalidChallenge, challenge.ErrProofRequired, hash.ErrMismatch, recovery.ErrInvalidCode, session.ErrRefused,
+		challenge.ErrInvalidChallenge, challenge.ErrProofRequired, hash.ErrMismatch, oidcrp.ErrInvalidCallback, recovery.ErrInvalidCode, session.ErrRefused,
 		token.ErrInvalidToken, totp.ErrInvalidCode, totp.ErrLocked,
 		webauthn.ErrInvalidCredentials, webauthn.ErrUnknownCredential, webauthn.ErrCloneSuspected,
 	} {
@@ -227,6 +228,10 @@ func (a *app) presented(ctx context.Context, r *http.Request) (session.Session, 
 // request arrived with ends: the mint replaces one of the same subject, and one of another
 // subject is ended here (CWE-384; RFC 6265, section 8.4).
 func (a *app) signIn(ctx context.Context, w http.ResponseWriter, r *http.Request, req session.MintRequest) error {
+	return a.signInWith(ctx, w, r, a, req)
+}
+
+func (a *app) signInWith(ctx context.Context, w http.ResponseWriter, r *http.Request, check session.Admitter, req session.MintRequest) error {
 	before, had, err := a.presented(ctx, r)
 	if err != nil {
 		return err
@@ -242,7 +247,7 @@ func (a *app) signIn(ctx context.Context, w http.ResponseWriter, r *http.Request
 		}
 	}
 	now := a.now()
-	issued, err := a.sessions.Mint(ctx, a.sessionStore, a, a, req, now)
+	issued, err := a.sessions.Mint(ctx, a.sessionStore, a, check, req, now)
 	if err != nil {
 		return err
 	}

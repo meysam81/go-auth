@@ -61,6 +61,12 @@ type keyView struct {
 	Second    bool       `json:"after_password"` // signs in only after the password, until used once
 }
 
+type linkView struct {
+	ID        string    `json:"id"`
+	Provider  string    `json:"provider"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 type accountView struct {
 	Address       string       `json:"address"`
 	Methods       []amr.Method `json:"methods"`
@@ -69,6 +75,7 @@ type accountView struct {
 	Authenticator string       `json:"authenticator"` // "", "enabled" or "disabled"
 	Unverifiable  bool         `json:"unverifiable"`  // a second factor from another system that nothing can check
 	Passkeys      []keyView    `json:"passkeys"`
+	Identities    []linkView   `json:"identities"` // at a provider
 	CodesLeft     *int         `json:"codes_left,omitempty"`
 	Review        bool         `json:"review"`        // after a reset: look at everything above
 	OfferUpgrade  bool         `json:"offer_upgrade"` // the browser may save a passkey by itself
@@ -89,7 +96,7 @@ func (a *app) me(w http.ResponseWriter, r *http.Request) {
 	}
 	v := accountView{
 		Address: h.user.Address, Methods: s.Methods, AuthTime: s.AuthTime, Password: h.user.Encoded != "",
-		Unverifiable: h.marker != nil, Passkeys: []keyView{}, Review: h.user.Review,
+		Unverifiable: h.marker != nil, Passkeys: []keyView{}, Identities: []linkView{}, Review: h.user.Review,
 		OfferUpgrade: a.upgradable(&s, &h, a.now()) == nil,
 	}
 	if h.code != nil {
@@ -112,6 +119,9 @@ func (a *app) me(w http.ResponseWriter, r *http.Request) {
 		}
 		v.Passkeys = append(v.Passkeys, k)
 	}
+	for _, l := range h.links {
+		v.Identities = append(v.Identities, linkView{ID: l.ID, Provider: l.Provider, CreatedAt: l.CreatedAt})
+	}
 	slices.SortFunc(v.Passkeys, func(x, y keyView) int { return x.CreatedAt.Compare(y.CreatedAt) })
 	a.answer(w, r, http.StatusOK, v)
 }
@@ -131,16 +141,17 @@ func (a *app) reviewed(ctx context.Context, q *request[struct{}]) (any, error) {
 
 // --- the mailbox proof
 
-// mailboxProof mails the link that begins a first second factor. The step-up alone never
-// does: somebody who knows only the password would plant a factor that a reset does not
-// remove, and lock the owner out.
-func (a *app) mailboxProof(ctx context.Context, s *session.Session, action string, epoch uint64) (any, error) {
+// mailboxProof mails the link that begins what b names, on an account without a second factor:
+// a first one, or a linked identity. The step-up alone never does. Somebody who knows only the
+// password would plant what a reset does not remove, and sign in with it, or lock the owner out.
+func (a *app) mailboxProof(ctx context.Context, s *session.Session, b binding) (any, error) {
 	u, err := userByID(ctx, a.db, s.Subject)
 	if err != nil {
 		return nil, err
 	}
+	b.Family = s.Family
 	err = a.enqueue(ctx, a.db, letter{Kind: mailFactor, Address: u.Address, Subject: u.ID, Send: true},
-		facts{Binding: binding{Action: action, Family: s.Family, Epoch: epoch}})
+		facts{Binding: b})
 	if err != nil {
 		return nil, err
 	}
@@ -152,8 +163,8 @@ type mailboxBody struct {
 	Action string `json:"action"`
 }
 
-// redeemMailboxProof begins the enrolment the link names: in the session that asked, on the
-// credentials it was asked on. The link is no factor and enters no session.
+// redeemMailboxProof begins the enrolment or the linking that the link names: in the session
+// that asked, on the credentials it was asked on. The link is no factor and enters no session.
 func (a *app) redeemMailboxProof(ctx context.Context, q *request[mailboxBody]) (any, error) {
 	refused := func(err error) (any, error) { return nil, verdict(err, "link", textBadLink) }
 	u, b, err := a.grantOf(ctx, a.factors, q.in.Link)
@@ -178,6 +189,8 @@ func (a *app) redeemMailboxProof(ctx context.Context, q *request[mailboxBody]) (
 		out, err = a.beginKey(ctx, &q.session, b.Epoch, b.Action, false, consume)
 	case actionNewSheet:
 		out, err = a.replaceSheet(ctx, q.w, q.r, &q.session, b.Epoch, kept{}, consume)
+	case actionLink:
+		out, err = a.beginProvenLink(ctx, q.w, &q.session, &b, consume)
 	default:
 		return nil, errBinding
 	}
@@ -205,7 +218,7 @@ func (a *app) enrolCode(ctx context.Context, q *request[stepUpBody]) (any, error
 		return nil, err
 	}
 	if !p.factor {
-		return a.mailboxProof(ctx, &q.session, actionAddCode, p.epoch)
+		return a.mailboxProof(ctx, &q.session, binding{Action: actionAddCode, Epoch: p.epoch})
 	}
 	out, err := a.beginCode(ctx, &q.session, p.epoch, nil)
 	if err != nil {
@@ -330,7 +343,7 @@ func (a *app) generateSheet(ctx context.Context, q *request[stepUpBody]) (any, e
 		return nil, err
 	}
 	if !p.factor {
-		return a.mailboxProof(ctx, &q.session, actionNewSheet, p.epoch)
+		return a.mailboxProof(ctx, &q.session, binding{Action: actionNewSheet, Epoch: p.epoch})
 	}
 	out, err := a.replaceSheet(ctx, q.w, q.r, &q.session, p.epoch, p.kept(), nil)
 	if err != nil {
@@ -422,7 +435,7 @@ func (a *app) addKeyBegin(ctx context.Context, q *request[addKeyBody]) (any, err
 		return nil, err
 	}
 	if !p.factor {
-		return a.mailboxProof(ctx, &q.session, action, p.epoch)
+		return a.mailboxProof(ctx, &q.session, binding{Action: action, Epoch: p.epoch})
 	}
 	out, err := a.beginKey(ctx, &q.session, p.epoch, action, false, nil)
 	if err != nil {
@@ -681,7 +694,7 @@ func (a *app) removeKey(ctx context.Context, q *request[keyBody]) (any, error) {
 		if txErr := u.st.passkeys.Delete(ctx, q.session.Subject, id); txErr != nil {
 			return txErr
 		}
-		if u.before.user.Encoded == "" && usable(c) && !remains(&u.before, id) {
+		if usable(c) && !u.before.otherWayIn(id) {
 			return onlyWayIn()
 		}
 		if txErr := u.factorRemoved(ctx, usable(c)); txErr != nil {
@@ -700,13 +713,6 @@ func (a *app) removeKey(ctx context.Context, q *request[keyBody]) (any, error) {
 
 func onlyWayIn() error {
 	return refuse(http.StatusConflict, "only_way_in", "This is the only way you can sign in. Add another one first.")
-}
-
-// remains reports a passkey other than id that signs in by itself.
-func remains(h *holdings, id []byte) bool {
-	return slices.ContainsFunc(h.keys, func(c webauthn.Credential) bool {
-		return !slices.Equal(c.ID, id) && usable(&c) && c.UVInitialized
-	})
 }
 
 // clearMark puts a passkey back in use that was taken for a copy. Every session ends first,
@@ -937,7 +943,9 @@ func (a *app) removePassword(ctx context.Context, q *request[stepUpBody]) (any, 
 		if u.before.user.Encoded == "" {
 			return refuse(http.StatusNotFound, "none", "This account has no password.")
 		}
-		if !u.before.verifyingKey() {
+		without := u.before
+		without.user.Encoded = ""
+		if !without.otherWayIn(nil) {
 			return onlyWayIn()
 		}
 		if txErr := u.write(ctx, p.version, ""); txErr != nil {

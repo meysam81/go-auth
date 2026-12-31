@@ -49,14 +49,15 @@ const purposeAddress keyring.Purpose = "app.address"
 // binding is what a mailed link carries beside its subject.
 type binding struct {
 	Address  keyring.Digest  `json:"address"`
-	Action   string          `json:"action,omitempty"`  // the mailbox proof: what it starts
-	Family   string          `json:"family,omitempty"`  // the mailbox proof: in which session
-	Epoch    uint64          `json:"epoch,omitempty"`   // the mailbox proof: on which credentials
-	Cookie   []byte          `json:"cookie,omitempty"`  // the step-up: SHA-256 of the browser's cookie
-	Version  uint64          `json:"version,omitempty"` // the step-up: of the password that was compared
-	Compared time.Time       `json:"compared,omitzero"` // the step-up: when it was compared
-	Since    amr.Fingerprint `json:"since,omitempty"`   // the step-up: read before it was compared
-	Short    bool            `json:"short,omitempty"`   // the step-up: too short to be the only factor
+	Action   string          `json:"action,omitempty"`   // the mailbox proof: what it starts
+	Provider string          `json:"provider,omitempty"` // the mailbox proof of a link: to which provider
+	Family   string          `json:"family,omitempty"`   // the mailbox proof: in which session
+	Epoch    uint64          `json:"epoch,omitempty"`    // the mailbox proof: on which credentials
+	Cookie   []byte          `json:"cookie,omitempty"`   // the step-up: SHA-256 of the browser's cookie
+	Version  uint64          `json:"version,omitempty"`  // the step-up: of the password that was compared
+	Compared time.Time       `json:"compared,omitzero"`  // the step-up: when it was compared
+	Since    amr.Fingerprint `json:"since,omitempty"`    // the step-up: read before it was compared
+	Short    bool            `json:"short,omitempty"`    // the step-up: too short to be the only factor
 }
 
 func (b *binding) encode() ([]byte, error) { return json.Marshal(b) }
@@ -171,7 +172,10 @@ var (
 	noticeRemoved       = notice{"Your password was removed", "Your account no longer has a password. If this was not you, reset it."}
 	noticeReset         = notice{"Your password was reset", "Your password was reset and you were signed out everywhere. Sign in and look at what else can sign in to your account."}
 	noticeInvalidated   = notice{"Your password no longer works", "An operator has ended your password and your sessions. Reset your password to sign in."}
-	noticeRecovered     = notice{"Your second factor was removed", "An operator has removed a second factor that could no longer be checked. Reset your password, then set up a new one."}
+	noticeRecovered     = notice{"Your second factor was removed", "An operator has removed a second factor that could no longer be checked, and every linked identity. Reset your password, then set up what you need again."}
+	noticeJoined        = notice{"Your account was created", "An account with this address was created by a sign-in through a provider. If this was not you, ask for a reset. It sets a password and shows you what signs in."}
+	noticeLinked        = notice{"A linked identity was added", "An identity at a sign-in provider now signs in to your account. If this was not you, reset your password and remove it."}
+	noticeUnlinked      = notice{"A linked identity was removed", "An identity at a sign-in provider no longer signs in to your account. If this was not you, reset your password."}
 	noticeTaken         = notice{"You already have an account", "Somebody signed up with this address, and you have an account already. If it was you, sign in, or reset your password."}
 	noticeDeleted       = notice{"Your account was deleted", "Your account and everything in it was deleted."}
 )

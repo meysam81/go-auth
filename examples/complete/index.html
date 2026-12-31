@@ -92,6 +92,9 @@
         <button id="signin-passkey" type="button">
           Sign in with a passkey
         </button>
+        <button id="signin-provider" type="button">
+          Sign in with the example provider
+        </button>
       </fieldset>
       <fieldset id="second" hidden>
         <legend>Second step</legend>
@@ -183,6 +186,13 @@
         <ul id="passkeys"></ul>
         <button id="passkey-add" type="button">Add a passkey</button>
         <button id="key-add" type="button">Add a security key</button>
+      </fieldset>
+      <fieldset>
+        <legend>Linked identities</legend>
+        <ul id="identities"></ul>
+        <button id="identity-add" type="button">
+          Link the example provider
+        </button>
       </fieldset>
       <fieldset>
         <legend>Recovery codes</legend>
@@ -318,6 +328,18 @@
         ),
       );
       $("signin-passkey").onclick = act(passkeySignIn);
+      // The provider of this program. Its certificate is its own, so the browser warns of it.
+      const provider = "example";
+
+      // away leaves this page for the provider, which sends the browser back to /callback/.
+      async function away(answer) {
+        location.assign(answer.go_to);
+        return "Going to the provider.";
+      }
+
+      $("signin-provider").onclick = act(async () =>
+        away(await send("/federated/begin", { provider })),
+      );
       $("second-form").onsubmit = act(async () => {
         const code = $("second-code").value;
         $("second-code").value = "";
@@ -359,6 +381,30 @@
         await refresh();
         return "Signed out everywhere.";
       });
+
+      // --- back from the provider. The code is good once, for a minute, and in this browser
+      // alone, so the page redeems it at once.
+
+      const cameBack = {
+        federated: async (code) => {
+          const answer = await send("/federated/redeem", { code });
+          return answer.done ? changed(answer) : signedIn(answer);
+        },
+        denied: async () => {
+          throw new Error("The provider did not sign you in.");
+        },
+        refused: async () => {
+          throw new Error("That did not work. Start it again.");
+        },
+      };
+
+      async function fromProvider() {
+        const fragment = new URLSearchParams(location.hash.slice(1));
+        const name = Object.keys(cameBack).find((n) => fragment.has(n));
+        if (!name) return;
+        history.replaceState(null, "", location.pathname);
+        await act(() => cameBack[name](fragment.get(name)))();
+      }
 
       // --- the link of a message. Opening the page spends nothing: the button does.
 
@@ -446,6 +492,30 @@
             ? "None."
             : account.codes_left + " left.";
         $("passkeys").replaceChildren(...account.passkeys.map(passkeyRow));
+        $("identities").replaceChildren(...account.identities.map(identityRow));
+      }
+
+      function identityRow(identity) {
+        const row = document.createElement("li");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = "Remove";
+        button.onclick = act(async () =>
+          changed(
+            await send("/account/identities/remove", {
+              identity: identity.id,
+              proofs: await proofs("unlink-identity", identity.id),
+            }),
+          ),
+        );
+        row.append(
+          identity.provider +
+            ", linked " +
+            new Date(identity.created_at).toLocaleString() +
+            " ",
+          button,
+        );
+        return row;
       }
 
       function passkeyRow(key) {
@@ -525,6 +595,7 @@
       // enrolled goes on with what the server has begun.
       async function enrolled(answer) {
         if (answer.mailed) return answer.text;
+        if (answer.go_to) return away(answer);
         if (answer.authenticator) {
           $("totp-shown").textContent = answer.authenticator.secret;
           $("totp-form").hidden = false;
@@ -577,6 +648,14 @@
         );
       $("passkey-add").onclick = addKey(false);
       $("key-add").onclick = addKey(true);
+      $("identity-add").onclick = act(async () =>
+        enrolled(
+          await send("/account/identities/begin", {
+            provider,
+            proofs: await proofs("link-identity", provider),
+          }),
+        ),
+      );
       $("codes-new").onclick = act(() =>
         change("/account/recovery/generate", "new-sheet"),
       );
@@ -645,7 +724,9 @@
         say("This browser cannot use passkeys. Everything else works.", true);
       }
       showLink();
-      refresh().catch((e) => say(e.message, true));
+      refresh()
+        .then(fromProvider)
+        .catch((e) => say(e.message, true));
     </script>
   </body>
 </html>

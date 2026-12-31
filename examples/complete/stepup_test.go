@@ -28,6 +28,8 @@ type steppedUp struct {
 	send   func(b *browser, a *account, p proofs) answer
 	// has is what the account needs for the change to be possible.
 	has []credential
+	// names is what the action is about when that is no passkey.
+	names func(a *account) string
 }
 
 const nextInput = "the next long passphrase"
@@ -44,28 +46,44 @@ func everyStepUp() []steppedUp {
 		}
 	}
 	return []steppedUp{
-		{"add an authenticator", actionAddCode, false, simple("/account/totp/begin"), []credential{withCode}},
-		{"remove the authenticator", actionRemoveCode, false, simple("/account/totp/remove"), []credential{withCode}},
+		{"add an authenticator", actionAddCode, false, simple("/account/totp/begin"), []credential{withCode}, nil},
+		{"remove the authenticator", actionRemoveCode, false, simple("/account/totp/remove"), []credential{withCode}, nil},
 		{"add a passkey", actionAddKey, false, func(b *browser, _ *account, p proofs) answer {
 			return b.post("/account/passkeys/begin", addKeyBody{Proofs: p})
-		}, []credential{withCode}},
+		}, []credential{withCode}, nil},
 		{"add a security key", actionAddSecurityKey, false, func(b *browser, _ *account, p proofs) answer {
 			return b.post("/account/passkeys/begin", addKeyBody{SecurityKey: true, Proofs: p})
-		}, []credential{withCode}},
-		{"remove a passkey", actionRemoveKey, true, ofKey("/account/passkeys/remove"), []credential{withPasskey, withCode}},
-		{"clear a mark", actionClearMark, true, ofKey("/account/passkeys/clear-mark"), []credential{withMarkedKey, withCode}},
-		{"confirm a saved passkey", actionConfirmKey, true, ofKey("/account/passkeys/conditional/confirm/begin"), []credential{withSavedKey, withCode}},
-		{"make recovery codes", actionNewSheet, false, simple("/account/recovery/generate"), []credential{withCode}},
-		{"remove the recovery codes", actionRemoveSheet, false, simple("/account/recovery/remove"), []credential{withCode, withSheet}},
+		}, []credential{withCode}, nil},
+		{"remove a passkey", actionRemoveKey, true, ofKey("/account/passkeys/remove"), []credential{withPasskey, withCode}, nil},
+		{"clear a mark", actionClearMark, true, ofKey("/account/passkeys/clear-mark"), []credential{withMarkedKey, withCode}, nil},
+		{"confirm a saved passkey", actionConfirmKey, true, ofKey("/account/passkeys/conditional/confirm/begin"), []credential{withSavedKey, withCode}, nil},
+		{"make recovery codes", actionNewSheet, false, simple("/account/recovery/generate"), []credential{withCode}, nil},
+		{"remove the recovery codes", actionRemoveSheet, false, simple("/account/recovery/remove"), []credential{withCode, withSheet}, nil},
 		{"change the password", actionNewPhrase, false, func(b *browser, _ *account, p proofs) answer {
 			return b.post("/account/password", passwordBody{Next: nextInput, Proofs: p})
-		}, []credential{withCode}},
-		{"remove the password", actionDropPhrase, false, simple("/account/password/remove"), []credential{withPasskey, withCode}},
-		{"delete the account", actionDelete, false, simple("/account/delete"), []credential{withCode}},
+		}, []credential{withCode}, nil},
+		{"remove the password", actionDropPhrase, false, simple("/account/password/remove"), []credential{withPasskey, withCode}, nil},
+		{"delete the account", actionDelete, false, simple("/account/delete"), []credential{withCode}, nil},
+		{"link an identity", actionLink, false, func(b *browser, _ *account, p proofs) answer {
+			return b.post("/account/identities/begin", linkBeginBody{Provider: providerID, Proofs: p})
+		}, []credential{withCode}, func(*account) string { return providerID }},
+		{"unlink an identity", actionUnlink, false, func(b *browser, a *account, p proofs) answer {
+			return b.post("/account/identities/remove", unlinkBody{Identity: a.firstLink(), Proofs: p})
+		}, []credential{withCode, withLink}, (*account).firstLink},
 	}
 }
 
+func (a *account) firstLink() string {
+	if l := a.links(); len(l) > 0 {
+		return l[0].ID
+	}
+	return ""
+}
+
 func (s *steppedUp) key(a *account) string {
+	if s.names != nil {
+		return s.names(a)
+	}
 	if s.about {
 		return a.keys[0].id
 	}

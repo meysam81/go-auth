@@ -5661,18 +5661,23 @@ epoch, so a conversion run again cannot bring it back.
    the proved credential in the state it reads.
 6. **Federated sign-in.** Begin by a same-origin `POST`; the callback sets no session and hands off a
    code; redeem by a same-origin `POST`. The link is found by provider, issuer and subject; a colliding
-   address is refused; a new account takes only a verified address. A provider stands in for a held
+   address is refused, whatever state the account is in; a new account takes only a verified address. What a
+   code is for, a sign-in or a link, was decided when the flow began. A provider stands in for a held
    second factor only while its setting is on each time the account check is asked, at every phase; at
    sign-in the callback must also have decided it, never the method set. Withdrawing it turns the setting
-   off first and then revokes every linked subject's sessions.
+   off first and then revokes every linked subject's sessions. The operator's command refuses a name that is
+   no configured provider and has left neither a setting nor a link, so a mistyped one is no success. The
+   second step after a provider has a budget of its own. Together with the one after a password it stays
+   below the wrong codes in a row that turn an authenticator off.
 7. **Step-up.** Decide before spending whether the account can finish. A sign-in is never a proof. The
    first step is the password, under its own subject-keyed limiter; only then a held second factor, under
    a limiter. One passkey assertion that verified the user answers the whole. A code is never verified
    before the password, so a stolen session cannot disable the owner's authenticator. An account with no
    password and no such passkey is answered "unavailable" with nothing spent, and first sets a password
    through a mailed link, which creates and removes no factor. No step-up touches the sign-in budgets.
-8. **Mailbox proof** before an account's first second factor, bound to the session family, the action and
-   the epoch.
+8. **Mailbox proof** before an account's first second factor, and before a linked identity on an account
+   without one, bound to the session family, the action (for a link the provider too) and the epoch. The
+   password alone therefore adds nothing that outlives a reset.
 9. **Keeping the session** after a change (a conditionally created passkey proves nothing until the
    owner confirms it behind a step-up; 6.16): revoke the others, discard open challenges after a password
    change, a replaced sheet, a removed factor or an unlink, then `Reauthenticate` after a proof, or
@@ -5681,8 +5686,12 @@ epoch, so a conversion run again cannot bring it back.
 10. **TOTP** is enrolled after a step-up and confirmed in one transaction that commits a wrong code's
     count; the first factor generates a recovery sheet; removing the last factor removes the sheet.
     **Recovery codes** are regenerated after a step-up, and the session drops the old sheet's proof.
-11. **Linking** needs a step-up before `Begin`, a callback bound to the live session, and the link
-    committed before any fingerprint is read. **Unlinking** never removes the only way in.
+11. **Linking** needs a step-up before `Begin`, and the mailbox proof (order 8) where no second factor is
+    held, a callback bound to the live session, and the link
+    committed before any fingerprint is read. The change is conditional on the epoch the step-up read, which waits
+    beside the flow. An identity that signs in to an account already is refused; a unique index decides, not a
+    read. **Unlinking** never removes the only way in, and a linked identity counts as a way in when a password or
+    a passkey is removed.
 12. **Password change** predicates its write on the version read before the proof. **Reset** checks the
     token, reads the version and the address, hashes, then consumes and predicates on it (with split stores: consume,
     invalidate, write, revoke); it revokes every session, mints none, lifts the attempt marks, flags the
@@ -5696,9 +5705,10 @@ epoch, so a conversion run again cannot bring it back.
     for a reset, is mailed a link that sets the password and verifies the address, so a password that
     somebody else chose for it never becomes a way in. An unverified account without a password is mailed
     the verification link in both cases, and that link verifies it alone. The same file recovers an account whose only second factor
-    nothing can prove: verify the person, then in one transaction consume the carried-over value, raise the
-    epoch, revoke every session, invalidate the password and the tokens, drop the challenges and queue the
-    owner's mail; the owner then enrols behind the mailbox proof.
+    nothing can prove: verify the person, then in one transaction consume the carried-over value, remove the
+    second factors and every linked identity, raise the epoch, revoke every session, invalidate the password
+    and the tokens, drop the challenges and queue the owner's mail. After it nobody signs in with an identity
+    at a provider alone; the owner resets the password, then enrols and links behind the mailbox proof.
 15. **Every added passkey, authenticator and link is mailed to the owner.**
 16. **Every mailed link** carries in its token a keyed digest of the address it is mailed to, and takes
     effect only while that is still the account's address, so that the holder of a former mailbox cannot
@@ -5724,8 +5734,6 @@ helper and the mock provider. It carries every application rule that `hash`, `to
 `challenge`, `amr` and `session` state and cannot test in the library, `hashtest` over the password
 writes, and the attack tests of the orders above, each failing when its step is removed. CI vets, checks
 the module is tidy and runs it under the race detector.
-
-Built today: everything but the federated sign-in, which arrives in a change of its own.
 
 ---
 

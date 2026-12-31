@@ -71,7 +71,7 @@ func TestRoutes_NeedASession(t *testing.T) {
 func TestRoutes_ChangeNothingWithoutAProof(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	a := w.account(withPasskey, withCode, withSheet)
+	a := w.account(withPasskey, withCode, withSheet, withLink)
 	for _, e := range w.app.posts() {
 		if !e.session {
 			continue
@@ -80,11 +80,11 @@ func TestRoutes_ChangeNothingWithoutAProof(t *testing.T) {
 		before, version := a.holdings(), a.user()
 		b.post(e.path, struct{}{})
 		after := a.holdings()
-		if a.user() != version || after.state.Epoch != before.state.Epoch || len(after.keys) != 1 || after.code == nil || after.sheet == nil {
+		if a.user() != version || after.state.Epoch != before.state.Epoch || len(after.keys) != 1 || after.code == nil || after.sheet == nil || len(after.links) != 1 {
 			t.Fatalf("%s changed the account without a proof", e.path)
 		}
-		if n := w.count("goauth_totp WHERE slot = 1"); n != 0 {
-			t.Fatalf("%s began an enrolment without a proof", e.path)
+		if n := w.count("goauth_totp WHERE slot = 1") + w.count("opened WHERE action LIKE '"+actionLink+"%'"); n != 0 {
+			t.Fatalf("%s began a change without a proof", e.path)
 		}
 	}
 }
@@ -153,7 +153,10 @@ func validBodies() map[string]any {
 		"/step-up/passkey/begin": stepUpKeyBody{Action: actionDelete}, "/account/mailbox": mailboxBody{Link: strings.Repeat("A", 43), Action: actionAddCode},
 		"/account/totp/confirm": confirmCodeBody{Code: "123456"}, "/account/passkeys/begin": addKeyBody{SecurityKey: true, Proofs: proofs{Typed: "wrong"}},
 		"/account/passkeys/finish": keyFinishBody{FlowID: strings.Repeat("A", 43), Response: []byte(`{}`)}, "/account/passkeys/confirm": assertionBody{Response: []byte(`{}`)},
-		"/account/passkeys/remove": keyBody{Key: "AAAA", Proofs: proofs{Typed: "wrong", Code: "123456"}}, "/account/password": passwordBody{Next: nextInput, Proofs: proofs{Recovery: "0000"}},
+		"/federated/begin": providerBody{Provider: providerID}, "/federated/redeem": redeemBody{Code: strings.Repeat("A", 43)},
+		"/account/identities/begin":  linkBeginBody{Provider: providerID, Proofs: proofs{Typed: "wrong"}},
+		"/account/identities/remove": unlinkBody{Identity: "AAAA", Proofs: proofs{Typed: "wrong"}},
+		"/account/passkeys/remove":   keyBody{Key: "AAAA", Proofs: proofs{Typed: "wrong", Code: "123456"}}, "/account/password": passwordBody{Next: nextInput, Proofs: proofs{Recovery: "0000"}},
 	}
 	return out
 }
@@ -163,7 +166,7 @@ func validBodies() map[string]any {
 func FuzzRequests_NeverGrant(f *testing.F) {
 	never := attempt.Limit{Max: 1_000_000, Window: time.Hour}
 	w := newWorld(f, withLimits(func(l *limits) { // no budget hides what stands behind it
-		l.Pair, l.SourceNarrow, l.SourceWide, l.SignUps, l.LinkSource, l.LinkRecipient, l.Begins = never, never, never, never, never, never, never
+		l.Pair, l.SourceNarrow, l.SourceWide, l.SignUps, l.LinkSource, l.LinkRecipient, l.Begins, l.Federations = never, never, never, never, never, never, never, never
 	}))
 	a := w.account(withPasskey, withCode, withSheet)
 	a.set("address", "known@example.test")

@@ -41,6 +41,8 @@ func TestConfig_Refusals(t *testing.T) {
 		{"an origin that hides its host", envOrigin, "http://localhost@example.test"},
 		{"a listener for everybody", envListen, "0.0.0.0:8080"},
 		{"a listener without a host", envListen, ":8080"},
+		{"a provider for everybody", envIDP, "0.0.0.0:8443"},
+		{"a provider without a port", envIDP, "127.0.0.1"},
 		{"an unknown driver", envDriver, "no-such-driver"},
 		{"no database", envDSN, ""},
 		{"no database for sessions", envSessions, ""},
@@ -132,7 +134,7 @@ func TestRun_ServesUntilItIsStopped(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	out := &logLines{}
-	vars := map[string]string{envListen: "127.0.0.1:0", envDSN: "file:" + filepath.Join(databaseDir(t), "complete.db")}
+	vars := map[string]string{envListen: "127.0.0.1:0", envIDP: "127.0.0.1:0", envDSN: "file:" + filepath.Join(databaseDir(t), "complete.db")}
 	ended := make(chan error, 1)
 	go func() { ended <- run(ctx, nil, environment(vars), http.NoBody, out) }()
 	for deadline := time.Now().Add(overlapLimit); !strings.Contains(out.String(), "open "+testOrigin); {
@@ -157,6 +159,7 @@ func TestRun_ServesUntilItIsStopped(t *testing.T) {
 		t.Fatalf("a command without the key answers %v", err)
 	}
 	vars[envKey] = base64.StdEncoding.EncodeToString([]byte(randomKey().Reveal()))
+	delete(vars, envIDP) // a command needs to know the port, and listens nowhere
 	// Somebody else has asked for a link, and no program is running to send it.
 	cfg, err := loadConfig(environment(vars))
 	if err != nil {

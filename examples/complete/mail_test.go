@@ -223,6 +223,7 @@ func bindings(t testing.TB) map[string]binding {
 	return map[string]binding{
 		"address": {Address: at},
 		"mailbox": {Address: at, Action: actionAddCode, Family: "family", Epoch: 7},
+		"link":    {Address: at, Action: actionLink, Provider: providerID, Family: "family", Epoch: 7},
 		"step-up": {Address: at, Cookie: digestOf("cookie"), Version: 3, Compared: time.Now().UTC(), Since: "v1.stamp", Short: true},
 	}
 }

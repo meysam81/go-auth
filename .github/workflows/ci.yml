@@ -592,8 +592,9 @@ jobs:
       # changes its go.mod too, as in sql-store.
       - name: go.mod and go.sum are tidy
         run: go mod tidy -diff || { echo "::error::run go mod tidy in examples/complete after changing the root go.mod"; exit 1; }
+      # The tagged tests need the conformance suite of scheduled.yml: here they compile.
       - name: Run go vet
-        run: go vet ./...
+        run: go vet ./... && go vet -tags conformance ./...
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:

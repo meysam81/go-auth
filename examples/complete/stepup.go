@@ -16,7 +16,7 @@ import (
 )
 
 // The actions of a step-up. A proof is for one of them, in one session, and one that names a
-// passkey is for that passkey.
+// passkey, a provider or a linked identity is for that one.
 const (
 	actionAddCode        = "add-authenticator"
 	actionRemoveCode     = "remove-authenticator"
@@ -30,15 +30,17 @@ const (
 	actionNewPhrase      = "set-password"
 	actionDropPhrase     = "remove-password"
 	actionDelete         = "delete-account"
+	actionLink           = "link-identity"
+	actionUnlink         = "unlink-identity"
 )
 
-// actionFor names the passkey an action is about. An action has 128 bytes and the id of a
-// passkey up to 1023, so the id is in it as a digest.
-func actionFor(action, key string) string {
-	if key == "" {
+// actionFor names what an action is about, "" for nothing. An action has 128 bytes and the id
+// of a passkey up to 1023, so the id is in it as a digest.
+func actionFor(action, about string) string {
+	if about == "" {
 		return action
 	}
-	return action + ":" + base64.RawURLEncoding.EncodeToString(digestOf(key))
+	return action + ":" + base64.RawURLEncoding.EncodeToString(digestOf(about))
 }
 
 // proofs is what a request brings to a step-up.
@@ -201,7 +203,7 @@ func (a *app) proveSecond(ctx context.Context, subject, purpose string, p *proof
 
 type stepUpKeyBody struct {
 	Action string `json:"action"`
-	Key    string `json:"key"` // the passkey the action is about, for those that are
+	Key    string `json:"key"` // what the action is about, for those that are about one thing
 }
 
 // stepUpKeyBegin issues the options of an assertion for one action of this session. Nothing
