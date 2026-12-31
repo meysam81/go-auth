@@ -4896,7 +4896,8 @@ of 6.16 rule 15).
 
 `DeleteSubject` runs on a bound handle too, so it commits with the account's deletion; sessions are
 erased with `session.Manager.Purge`, which leaves the tombstone, and the subject's lock row stays.
-`Sweep` never removes a mark, a tombstone or a credential, deletes a session family only as a whole (its
+`Sweep` never removes a mark, a tombstone or a credential; of the authenticators it deletes the pending ones
+that expired, asked by their slot, and counts them in `Swept.PendingTOTP`. It deletes a session family only as a whole (its
 rotated rows are what reuse detection reads) one unit per family, keeps a row renewed meanwhile, and
 refuses a limit below 1 (SQLite reads a negative limit as none), a zero instant and a bound handle; on an
 error its counts say what was removed. On PostgreSQL it locks the rows it chose with `FOR UPDATE SKIP LOCKED`

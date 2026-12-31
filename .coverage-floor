@@ -29,7 +29,7 @@
 # Format: <package path relative to the module root> <floor percent>
 amr 97
 attempt 96
-audit 96
+audit 97
 authtest/attempttest 91
 authtest/challengetest 92
 authtest/flowtest 91
@@ -46,7 +46,7 @@ httpmw 97
 httpx 97
 hydra 96
 internal/mutant 86
-internal/outbound 90
+internal/outbound 91
 internal/roundtrip 88
 internal/verdicts 97
 jwtx 97
@@ -62,6 +62,6 @@ webauthn 95
 # These three are what runs without a database. What the statements reach has floors of
 # its own, measured on SQLite and PostgreSQL, in internal/sqltest/.coverage-floor.
 sqlstore 93
-sqlstore/internal/sqlkit 90
-sqlstore/webauthnstore 62
+sqlstore/internal/sqlkit 94
+sqlstore/webauthnstore 84
 examples/passkeys 0

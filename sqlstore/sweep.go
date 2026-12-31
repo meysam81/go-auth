@@ -17,13 +17,14 @@ type Swept struct {
 	Challenges        int // past their hard limit
 	ChallengeCounters int // with a window that has ended
 	Attempts          int // with a window that has closed
+	PendingTOTP       int // authenticators that nobody confirmed in time
 }
 
 // dueRows deletes at most a limit of rows whose instant has passed.
 type dueRows struct{ sqlite, postgres sqlkit.Query }
 
 // sweepBy returns the statements for a table. key is one column, or several with commas
-// between them, and at the column of the instant.
+// between them, and at the column of the instant, with any other condition before it.
 //
 // On PostgreSQL the rows are locked as they are chosen, and one that somebody holds is
 // left for the next run. A delete that waits for each row while it holds others keeps
@@ -60,6 +61,8 @@ var (
 	dueChallenges = sweepBy("goauth_challenges", "id", "hard_expires_at")
 	dueCounters   = sweepBy("goauth_challenge_counters", "subject, class, session", "window_ends")
 	dueAttempts   = sweepBy("goauth_attempts", "k", "reset_at")
+	// The slot is asked too: a confirmed record keeps what Insert was given as its expiry.
+	duePendingTOTP = sweepBy("goauth_totp", "subject, slot", "slot = 1 AND expires_at")
 
 	dueFamilies   = sqlkit.Q(`SELECT family FROM goauth_families WHERE expires_at <= ? LIMIT ?`)
 	lockDueFamily = sqlkit.Q(`UPDATE goauth_families SET generation = generation WHERE family = ? AND expires_at <= ?`)
@@ -71,8 +74,9 @@ var (
 // says how many of each. Run it on a schedule until it deletes nothing: nothing else
 // deletes an expired row. The instant is the present one, less the difference tolerated
 // between the clocks of the instances: a later one deletes live records, frees the ids
-// of flows, ends sessions early and forgets ended ones. A session goes with all its tokens
-// or stays with all of them, whatever the instant is.
+// of flows, ends sessions and enrolments early and forgets ended ones. A session goes with
+// all its tokens or stays with all of them, and an authenticator that was confirmed stays,
+// whatever the instant is.
 //
 // It is refused on a handle bound to a transaction and for a limit below 1. Several may
 // run at once, and beside requests: it leaves a row that somebody holds for the next
@@ -101,6 +105,7 @@ func Sweep(ctx context.Context, h Handle, before time.Time, limit int) (Swept, e
 		{&swept.Challenges, due(dueChallenges)},
 		{&swept.ChallengeCounters, due(dueCounters)},
 		{&swept.Attempts, due(dueAttempts)},
+		{&swept.PendingTOTP, due(duePendingTOTP)},
 	} {
 		if *kind.count, err = kind.run(); err != nil {
 			return swept, failed(method, err)

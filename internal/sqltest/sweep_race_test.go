@@ -15,6 +15,7 @@ import (
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/session"
 	"github.com/meysam81/go-auth/v2/sqlstore"
+	"github.com/meysam81/go-auth/v2/totp"
 )
 
 // sweepUntilNone sweeps until nothing is due, and returns what went.
@@ -76,7 +77,7 @@ func sweepThere(t *testing.T, address string) {
 		t.Fatal(err)
 	}
 	sum := added(swept[0], swept[1], 1)
-	fmt.Printf("swept %d %d %d %d %d %d\n", sum.Flows, sum.Sessions, sum.Tokens, sum.Challenges, sum.ChallengeCounters, sum.Attempts)
+	fmt.Printf("swept %d %d %d %d %d %d %d\n", sum.Flows, sum.Sessions, sum.Tokens, sum.Challenges, sum.ChallengeCounters, sum.Attempts, sum.PendingTOTP)
 }
 
 // Every instance of an application runs the sweep on a schedule, and all of them at the
@@ -119,7 +120,8 @@ func TestSweep_SeveralAtOnce(t *testing.T) {
 			if err != nil {
 				return fmt.Errorf("the second process: %w: %s", err, out)
 			}
-			_, err = fmt.Sscanf(string(out), "swept %d %d %d %d %d %d", &there.Flows, &there.Sessions, &there.Tokens, &there.Challenges, &there.ChallengeCounters, &there.Attempts)
+			_, err = fmt.Sscanf(string(out), "swept %d %d %d %d %d %d %d",
+				&there.Flows, &there.Sessions, &there.Tokens, &there.Challenges, &there.ChallengeCounters, &there.Attempts, &there.PendingTOTP)
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -242,6 +244,36 @@ func TestSweep_ReopenedWindowSurvives(t *testing.T) {
 	reopenedWindow(t)
 }
 
+// renewedEnrolment lets a sweep meet an enrolment that expired and that its owner is
+// starting again. The attack: whoever has the session but not the authenticator times a
+// sweep to it, and the owner scans a secret that is gone when the code comes (CWE-362).
+func renewedEnrolment(t *testing.T, rules ...*rule) {
+	t.Helper()
+	pools := onPostgres.migratedAll(t, options{}, options{}, options{rules: rules})
+	admin, holding, sweeping := pools[0], pools[1], pools[2]
+	again := holder(1).pending()
+	admin.put(t, totpRow(again.Subject, 1, totp.Pending, t0.UnixMicro()))
+	s, sweeper := newStores(t, holding.handle(t)), sweeping.handle(t)
+	h := holding.w.hold(t)
+	enrolment := started(func() error { return s.totps.PutPending(t.Context(), again, t0) })
+	h.wait(t)
+	var swept sqlstore.Swept
+	sweep := started(func() (err error) { swept, err = sqlstore.Sweep(t.Context(), sweeper, t0, 10); return err })
+	settled(t, admin, sweeping, sweep, h)
+	h.release()
+	if err := errors.Join(enrolment.wait(t), sweep.wait(t)); err != nil {
+		t.Fatal(err)
+	}
+	requireSame(t, "a sweep beside an enrolment that starts again", swept, sqlstore.Swept{}, nil)
+	got, err := s.totps.Pending(t.Context(), again.Subject, t0)
+	requireSame(t, "the enrolment", got, again, err)
+}
+
+func TestSweep_RenewedEnrolmentSurvives(t *testing.T) {
+	t.Parallel()
+	renewedEnrolment(t)
+}
+
 // skipsTheHeld holds one due row of each table but that of the families, and sweeps
 // beside it.
 func skipsTheHeld(t *testing.T, rules ...*rule) {
@@ -262,6 +294,7 @@ func skipsTheHeld(t *testing.T, rules ...*rule) {
 		`UPDATE goauth_challenges SET stage = stage WHERE id = '0'`,
 		`UPDATE goauth_challenge_counters SET used = used WHERE session = '0'`,
 		`UPDATE goauth_attempts SET n = n WHERE k = '0'`,
+		`UPDATE goauth_totp SET failures = failures WHERE subject = 'enrolling 0'`,
 	} {
 		mustExec(t, tx, text)
 	}
@@ -276,12 +309,12 @@ func skipsTheHeld(t *testing.T, rules ...*rule) {
 		}
 		return
 	}
-	requireSame(t, "a sweep beside held rows", swept, sqlstore.Swept{Flows: 7, Tokens: 7, Challenges: 3, ChallengeCounters: 3, Attempts: 3}, sweep.wait(t))
+	requireSame(t, "a sweep beside held rows", swept, sqlstore.Swept{Flows: 7, Tokens: 7, Challenges: 3, ChallengeCounters: 3, Attempts: 3, PendingTOTP: 3}, sweep.wait(t))
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	swept, err := sqlstore.Sweep(t.Context(), sweeper, t0, 100)
-	requireSame(t, "the sweep after it", swept, sqlstore.Swept{Flows: 1, Tokens: 1, Challenges: 1, ChallengeCounters: 1, Attempts: 1}, err)
+	requireSame(t, "the sweep after it", swept, sqlstore.Swept{Flows: 1, Tokens: 1, Challenges: 1, ChallengeCounters: 1, Attempts: 1, PendingTOTP: 1}, err)
 }
 
 func TestSweep_WaitsForNobody(t *testing.T) {
@@ -431,6 +464,13 @@ FROM generate_series($2::int, 1, -1) i`,
 		hold: `UPDATE goauth_challenges SET stage = stage WHERE id = to_char($1::int, 'FM0000')`,
 		n:    3000, plans: [2][]string{{"hashjoin", "nestloop"}, {"mergejoin", "nestloop"}},
 		count: func(swept sqlstore.Swept) int { return swept.Challenges },
+	},
+	"goauth_totp": {
+		fill: `INSERT INTO goauth_totp (subject, slot, id, secret, state, last_step, failures, created_at, expires_at)
+SELECT to_char(i, 'FM0000'), 1, 'a', 'a', 1, 0, 0, 1, $1 FROM generate_series($2::int, 1, -1) i`,
+		hold: `UPDATE goauth_totp SET failures = failures WHERE subject = to_char($1::int, 'FM0000')`,
+		n:    3000, plans: [2][]string{{"hashjoin", "nestloop"}, {"mergejoin", "nestloop"}},
+		count: func(swept sqlstore.Swept) int { return swept.PendingTOTP },
 	},
 	// Each family goes in a unit of its own, so a few are enough. One sweep finds them as they
 	// lie in the table and the other by the index, the earliest end first.

@@ -131,7 +131,7 @@ func Example_erasure() {
 	// Output:
 	// deleted: account-1
 	// the challenge again, refused: true
-	// swept: {Flows:1 Sessions:0 Tokens:0 Challenges:0 ChallengeCounters:0 Attempts:0}
+	// swept: {Flows:1 Sessions:0 Tokens:0 Challenges:0 ChallengeCounters:0 Attempts:0 PendingTOTP:0}
 }
 
 func exampleErasure(ctx context.Context) (err error) {

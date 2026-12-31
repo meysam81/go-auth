@@ -12,6 +12,7 @@ import (
 	"github.com/meysam81/go-auth/v2/session"
 	"github.com/meysam81/go-auth/v2/sqlstore"
 	"github.com/meysam81/go-auth/v2/store"
+	"github.com/meysam81/go-auth/v2/totp"
 )
 
 // sweptTables are the fields of Swept and the table that each counts.
@@ -22,6 +23,7 @@ var sweptTables = []struct{ field, table string }{
 	{"Challenges", "goauth_challenges"},
 	{"ChallengeCounters", "goauth_challenge_counters"},
 	{"Attempts", "goauth_attempts"},
+	{"PendingTOTP", "goauth_totp"},
 }
 
 // countsOf is how many rows each table of sweptTables holds, as a Swept.
@@ -48,7 +50,7 @@ func added(a, b sqlstore.Swept, n int) sqlstore.Swept {
 }
 
 // oneOfEach is how many rows expiring makes for each field.
-var oneOfEach = sqlstore.Swept{Flows: 2, Sessions: 3, Tokens: 2, Challenges: 1, ChallengeCounters: 1, Attempts: 1}
+var oneOfEach = sqlstore.Swept{Flows: 2, Sessions: 3, Tokens: 2, Challenges: 1, ChallengeCounters: 1, Attempts: 1, PendingTOTP: 1}
 
 func TestSweep_RemovesOnlyExpired(t *testing.T) {
 	t.Parallel()
@@ -60,7 +62,7 @@ func TestSweep_RemovesOnlyExpired(t *testing.T) {
 		survivors := p.countsOf(t)
 		others := map[string]int{}
 		for _, table := range []string{
-			"goauth_attempt_marks", "goauth_subjects", "goauth_totp", "goauth_recovery_sheets", "goauth_recovery_codes",
+			"goauth_attempt_marks", "goauth_subjects", "goauth_recovery_sheets", "goauth_recovery_codes",
 			"goauth_webauthn_credentials", "goauth_webauthn_handles", "goauth_session_tokens",
 		} {
 			others[table] = p.count(t, table)
@@ -80,6 +82,57 @@ func TestSweep_RemovesOnlyExpired(t *testing.T) {
 	})
 }
 
+// sweepsEnrolments lets a sweep meet every authenticator that it must leave. The attack: a
+// store that takes a confirmed one switches the second factor of an account off, and nobody
+// removed it (CWE-287). What ends an enrolment is its own expiry alone.
+func sweepsEnrolments(t *testing.T, d db, rules ...*rule) {
+	t.Helper()
+	p := d.migrated(t, options{rules: rules})
+	s, ctx, end := newStores(t, p.handle(t)), t.Context(), t0.UnixMicro()
+	p.put(
+		t, totpRow("ended", 1, totp.Pending, end-1), totpRow("ending", 1, totp.Pending, end),
+		totpRow("live", 1, totp.Pending, end+1), totpRow("without an end", 1, totp.Pending, nil),
+		// Insert stores the expiry that a confirmed record is given, and nothing reads it.
+		totpRow("enabled", 2, totp.Enabled, end-1), totpRow("disabled", 2, totp.Disabled, end), totpRow("plain", 2, totp.Enabled, nil),
+		// This one is replacing its authenticator, and let the enrolment expire.
+		totpRow("both", 1, totp.Pending, end-1), totpRow("both", 2, totp.Enabled, end-1),
+	)
+	type seen struct{ pending, current bool }
+	look := func(subject string) (out seen) {
+		t.Helper()
+		_, pendingErr := s.totps.Pending(ctx, subject, t0)
+		_, currentErr := s.totps.Current(ctx, subject)
+		for _, err := range []error{pendingErr, currentErr} {
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				t.Fatal(err)
+			}
+		}
+		return seen{pendingErr == nil, currentErr == nil}
+	}
+	subjects := map[string]seen{
+		"ended": {}, "ending": {}, "live": {pending: true}, "without an end": {},
+		"enabled": {current: true}, "disabled": {current: true}, "plain": {current: true}, "both": {current: true},
+	}
+	for _, want := range []int{3, 0} {
+		// The sweep changes no answer: what it takes was gone for every caller.
+		for subject, want := range subjects {
+			if got := look(subject); got != want {
+				t.Errorf("%s: the store finds %+v, want %+v", subject, got, want)
+			}
+		}
+		swept, err := sqlstore.Sweep(ctx, s.on(), t0, 100)
+		requireSame(t, "Sweep", swept, sqlstore.Swept{PendingTOTP: want}, err)
+		p.requireRows(t, "after the sweep", map[string]int{
+			"goauth_totp WHERE slot = 2": 4, "goauth_totp WHERE slot = 1": 2, "goauth_totp WHERE slot = 1 AND subject IN ('live', 'without an end')": 2,
+		})
+	}
+}
+
+func TestSweep_PendingAuthenticatorsAlone(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, d db) { sweepsEnrolments(t, d) })
+}
+
 func TestSweep_TakesAtMostTheLimit(t *testing.T) {
 	t.Parallel()
 	each(t, func(t *testing.T, d db) {
@@ -96,7 +149,7 @@ func TestSweep_TakesAtMostTheLimit(t *testing.T) {
 		}
 		for _, want := range []int{3, 3, 1, 0} {
 			swept, err := sqlstore.Sweep(t.Context(), s.on(), t0, 3)
-			requireSame(t, "Sweep", swept, sqlstore.Swept{Flows: want, Sessions: want, Tokens: want, Challenges: want, ChallengeCounters: want, Attempts: want}, err)
+			requireSame(t, "Sweep", swept, sqlstore.Swept{Flows: want, Sessions: want, Tokens: want, Challenges: want, ChallengeCounters: want, Attempts: want, PendingTOTP: want}, err)
 		}
 	})
 }
