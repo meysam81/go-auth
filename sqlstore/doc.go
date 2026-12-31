@@ -225,8 +225,8 @@
 //     attempts are forgotten, so their budgets are full again. A session goes with all of its
 //     tokens or not at all. Run what deletes by an instant where the clock is disciplined.
 //   - Sweep deletes a pending authenticator once it has expired, when no code can confirm it
-//     any more, and never one that was confirmed. No index finds the pending ones, so each
-//     run reads goauth_totp whole: 0.1 seconds for 1,000,000 accounts with an authenticator
+//     any more, and never one that was confirmed. No index is on their expiry, so a run goes
+//     through every authenticator: about 0.1 seconds or less for 1,000,000 accounts with one
 //     (measured on PostgreSQL 15.20 and 19.0).
 //   - Sweep deletes expired tokens, those moved in with [TokenStore.Import] too. The row is
 //     what refuses such a secret a second time. While its plaintext can still be read
