@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -150,6 +151,64 @@ func TestMail_TwoWorkersClaimOneLetter(t *testing.T) {
 	}
 	if n := w.count("mail_queue"); n != 0 {
 		t.Errorf("%d rows stay queued", n)
+	}
+}
+
+// A worker that read a letter and comes back to it late claims nothing: another has tried it
+// since, or it is not due.
+func TestMail_LateClaimGetsNothing(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	advance := w.stopped()
+	a := w.account()
+	w.browser().post("/reset/request", addressBody{Address: a.address}).want(http.StatusAccepted)
+	sends := 0
+	w.app.mail = transport(func(context.Context, string, string, string) error { sends++; return errInjected })
+	read := func() letter {
+		t.Helper()
+		l, err := w.app.letters(t.Context())
+		if err != nil || len(l) != 1 {
+			t.Fatalf("%d letters, %v", len(l), err)
+		}
+		return l[0]
+	}
+	nothing := func(l letter, when string) { //nolint:gocritic // hugeParam: each worker has read it for itself
+		t.Helper()
+		before := sends
+		if err := w.app.deliver(t.Context(), &l); err != nil || sends != before {
+			t.Errorf("%s: %d messages, %v", when, sends-before, err)
+		}
+	}
+	stale := read()
+	if err := w.app.work(t.Context()); !errors.Is(err, errInjected) {
+		t.Fatalf("work: %v", err)
+	}
+	advance(time.Hour)
+	nothing(stale, "after an attempt of another")
+	due := read()
+	advance(-2 * time.Hour)
+	nothing(due, "before it is due")
+}
+
+// More letters than a round reads wait for their next attempt. They hide none that is due.
+func TestMail_WaitingLettersHideNoneThatIsDue(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	for i := range lettersPerRound {
+		l := letter{Kind: mailNotice, Address: fmt.Sprintf("waiting-%d@example.test", i), Send: true}
+		if err := w.app.enqueue(t.Context(), w.app.db, l, facts{Notice: noticeChanged}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := w.app.db.ExecContext(t.Context(), `UPDATE mail_queue SET not_before = $1`, w.now().Add(time.Hour).UnixMicro()); err != nil {
+		t.Fatal(err)
+	}
+	const due = "due@example.test"
+	if err := w.app.enqueue(t.Context(), w.app.db, letter{Kind: mailNotice, Address: due, Send: true}, facts{Notice: noticeChanged}); err != nil {
+		t.Fatal(err)
+	}
+	if sent := w.mails(); len(sent) != 1 || sent[0].To != due {
+		t.Errorf("%d messages were sent, want the one that is due", len(sent))
 	}
 }
 
