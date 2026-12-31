@@ -1,5 +1,12 @@
 name: ci
 
+# A run object of the API names no pull request when the branch is in a fork, so the
+# name of the run does: "#7: title" for a complete run and "#7 description: title" for
+# one that only an edited description started. .github/gate-mirror.sh reads it. For any
+# other event the name is empty, and GitHub gives the run its usual one.
+run-name: >-
+  ${{ github.event_name == 'pull_request' && format('#{0}{1}: {2}', github.event.pull_request.number, github.event.action == 'edited' && github.event.changes.body && !github.event.changes.title && !github.event.changes.base && ' description' || '', github.event.pull_request.title) || '' }}
+
 # `v2` carries the v2 module until `v2.0.0`, when it merges into `main`
 # (docs/ci.md); its pull requests, pushes and releases run here too.
 on:
@@ -10,10 +17,9 @@ on:
     # `edited` re-runs the checks when the title or the base changes: the title is
     # what pr-title and api-diff read. It also fires when the description changes,
     # which no job reads, and release-please writes that a second after each push.
-    # Such a run starts no job but the last one, under another name, so that it
-    # neither cancels the complete run nor replaces the result of ci-gate: see
-    # `concurrency` and the `if` of each job, which are one condition.
-    # .github/ci-runs-test.sh holds them to it.
+    # Such a run starts no job but ci-gate, which repeats the verdict of the complete
+    # run, and it does not cancel that run: see `concurrency` and the `if` of each
+    # job, which are one condition. .github/ci-runs-test.sh holds them to it.
     types:
       - opened
       - synchronize
@@ -318,6 +324,8 @@ jobs:
         run: .github/scheduled-report-test.sh
       - name: Test what each event of a pull request starts
         run: .github/ci-runs-test.sh
+      - name: Test the gate of a description-only run
+        run: .github/gate-mirror-test.sh
       - name: Test which releases of redisstore are refused
         run: .github/redisstore-release-test.sh
       # Also fails when a package has no line in .mutation-floor.
@@ -1205,10 +1213,11 @@ jobs:
   # is a failure here, not a pass -- and it refuses to pass when a job in this
   # file is missing from `needs`, so a new job cannot ship ungated.
   #
-  # A run for a new description alone tested nothing and says so by its name. It is not
-  # skipped: GitHub counts a skipped job as a success, and this one is required.
+  # A run for a new description alone tested nothing, so there this job waits for the
+  # complete run and repeats its verdict. It has the same name, because GitHub looks for
+  # the required check in the newest run, and it is not skipped, because GitHub counts a
+  # skipped job as a success (docs/ci.md).
   ci-gate:
-    name: ${{ (github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base) && 'ci-gate' || 'description only, nothing to test' }}
     if: always()
     needs:
       - test
@@ -1231,9 +1240,11 @@ jobs:
       - redis-store
       - redis-release
     permissions:
+      actions: read # the runs and their jobs, for the last step
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # The wait of the last step ends after 120 minutes, with a message.
+    timeout-minutes: 130
     steps:
       - name: Checkout code
         if: github.event.action != 'edited' || !github.event.changes.body || github.event.changes.title || github.event.changes.base
@@ -1273,3 +1284,17 @@ jobs:
             echo "::error::ci-gate: ${bad//$'\n'/ }"
             exit 1
           fi
+      - name: Checkout the script of the gate
+        if: github.event.action == 'edited' && github.event.changes.body && !github.event.changes.title && !github.event.changes.base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Repeat the verdict of the complete run
+        if: github.event.action == 'edited' && github.event.changes.body && !github.event.changes.title && !github.event.changes.base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          OWN_RUN_ID: ${{ github.run_id }}
+        run: .github/gate-mirror.sh
