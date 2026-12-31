@@ -227,7 +227,8 @@
 //   - Sweep deletes a pending authenticator once it has expired, when no code can confirm it
 //     any more, and never one that was confirmed. No index is on their expiry, so a run goes
 //     through every authenticator: about 0.1 seconds or less for 1,000,000 accounts with one
-//     (measured on PostgreSQL 15.20 and 19.0).
+//     (measured on PostgreSQL 15.20 and 19.0). A pending one without an expiry, which only
+//     a direct caller of the store can write and [totp.Manager] never does, stays.
 //   - Sweep deletes expired tokens, those moved in with [TokenStore.Import] too. The row is
 //     what refuses such a secret a second time. While its plaintext can still be read
 //     again, give Import the expiry that the secret has and never a later one: package
