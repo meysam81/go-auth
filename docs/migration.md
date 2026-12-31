@@ -292,7 +292,7 @@ In your store: drop its clock and compare with `now`; add `AND kind = :kind` to 
 refuse a zero `now` in both methods, and in `Put` an empty id, one over 255 bytes, one that is not UTF-8
 or holds NUL, and an empty kind. An id stays held until its flow expires, consumed or not, so purge with
 `DELETE FROM flows WHERE expires_at < :now` and no longer delete consumed rows early. A refused `Take`
-writes nothing. Run `authtest.FlowStoreSuite`: it checks the two methods. It cannot see your purge, so
+writes nothing. Run `flowtest.Suite`: it checks the two methods. It cannot see your purge, so
 test that statement yourself.
 
 In your handlers: nothing, unless they call `Put` or `Take` themselves, which now need `now` and, for
