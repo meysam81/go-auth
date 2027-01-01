@@ -64,13 +64,14 @@ This release is the output of a security hardening pass. **Your code still
 compiles, but several run-time behaviours changed on purpose** — a control that
 is off by default protects nobody. The most likely to surprise you:
 
-| Change                                       | What you will see                                   | What to do                             |
-| -------------------------------------------- | --------------------------------------------------- | -------------------------------------- |
-| OIDC no longer auto-provisions               | `ErrAccountCreationRefused` on a first-time sign-in | set `oidc.Config.CreatePolicy`         |
-| Sign-in enforces an enrolled second factor   | `basic.ErrMFARequired`                              | use `AuthenticateWithTOTP`, or opt out |
-| TOTP enrolment must be confirmed             | `totp.ErrPendingConfirmation`                       | call `Confirm` after `GenerateSecret`  |
-| HMAC signing keys have a length floor        | `NewTokenManager` fails at startup                  | 32 bytes for HS256                     |
-| Reset/verification tokens are hashed at rest | old links stop working                              | wait out the TTL                       |
+| Change                                                | What you will see                                                                             | What to do                                                              |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| OIDC no longer auto-provisions                        | `ErrAccountCreationRefused` on a first-time sign-in                                           | set `oidc.Config.CreatePolicy`                                          |
+| Sign-in enforces an enrolled second factor            | `basic.ErrMFARequired`                                                                        | use `AuthenticateWithTOTP`, or opt out                                  |
+| TOTP enrolment must be confirmed                      | `totp.ErrPendingConfirmation`                                                                 | call `Confirm` after `GenerateSecret`                                   |
+| HMAC signing keys have a length floor                 | `NewTokenManager` fails at startup                                                            | 32 bytes for HS256                                                      |
+| Reset/verification tokens are hashed at rest          | old links stop working                                                                        | wait out the TTL                                                        |
+| Example schema stores the passkey counter as `BIGINT` | the older column refuses a counter above 2,147,483,647: `ErrSignCountNotPersisted` at sign-in | `ALTER TABLE webauthn_credentials ALTER COLUMN sign_count TYPE BIGINT;` |
 
 The complete, ordered list with remediations is
 [`docs/security-hardening.md` §7](docs/security-hardening.md), and the findings
