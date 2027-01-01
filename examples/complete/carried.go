@@ -131,6 +131,8 @@ type oldRow func(ctx context.Context) (oldSession, error)
 // One can end while it is moved, in both systems, and here there is nothing to end yet. So the
 // stamp is read before the old row: a credential that changed since refuses the session. And
 // the old row is read again after the move: a session that was signed out meanwhile ends.
+// That holds while each of them ends in the old system first and here second: in the other
+// order the second reading can still find the row.
 func (a *app) backfill(ctx context.Context, subject string, row oldRow) (bool, error) {
 	stamp, err := a.sessions.Fingerprint(ctx, a, subject)
 	if err != nil {
@@ -157,22 +159,23 @@ func (a *app) backfill(ctx context.Context, subject string, row oldRow) (bool, e
 		Token: old.Cookie, Subject: subject, Methods: old.Methods, Proofs: held, Since: stamp,
 		AuthTime: old.AuthTime, CreatedAt: old.CreatedAt, ExpiresAt: old.ExpiresAt,
 	}, a.now())
-	if err != nil || !moved {
-		return false, err
+	if err == nil && !moved {
+		return false, nil
 	}
-	_, err = row(ctx)
-	if err == nil {
-		return true, nil
+	// After an error it is not known whether it was moved, and a later run answers false.
+	_, rowErr := row(ctx)
+	if rowErr == nil {
+		return moved, err
 	}
 	// A row that cannot be read may be gone, and no later run looks at a session that was moved.
 	// So it ends too, and its person signs in again.
 	ending, cancel := a.detached(ctx)
 	defer cancel()
 	endErr := a.sessions.End(ending, a.sessionStore, old.Cookie, a.now())
-	if errors.Is(err, store.ErrNotFound) {
-		err = nil
+	if errors.Is(rowErr, store.ErrNotFound) {
+		rowErr = nil
 	}
-	return false, errors.Join(err, endErr)
+	return false, errors.Join(err, rowErr, endErr)
 }
 
 // backing names the credentials behind the methods of an old session. The other system did

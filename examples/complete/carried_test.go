@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -621,5 +622,51 @@ func TestBackfill_AccountThatMayNotSignInNotMoved_CWE285(t *testing.T) {
 		if moved, err := w.app.backfill(t.Context(), a.id, old.stands); err != nil || moved || b.signedIn() || a.sessionsLeft() != 0 {
 			t.Errorf("%s: moved %t, %v, the cookie works: %t", name, moved, err, b.signedIn())
 		}
+	}
+}
+
+// The session ends in both systems while it is moved, and the answer to the commit that makes
+// it active is lost: Adopt reports an error, and the session works. No later run looks at it,
+// so this one reads the old row again all the same (CWE-613).
+func TestBackfill_AdoptFailsAfterItsCommit_CWE613(t *testing.T) {
+	t.Parallel()
+	for name, ends := range map[string]bool{"signed out": true, "still there": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			a := w.account()
+			b, old := w.oldSessionOf(amr.PWD)
+			row := &watched{oldSession: old}
+			if ends {
+				row.after = map[int]func(){1: func() {
+					row.gone = true
+					b.copied().post("/signout", struct{}{}).want(http.StatusOK)
+				}}
+			}
+			var conn int64
+			activated, lost := false, false
+			stop := w.w.on(func(s *step) error {
+				switch {
+				case lost || s.phase != ended:
+				case strings.HasPrefix(s.text, "UPDATE goauth_session") && strings.Contains(s.text, "state"):
+					conn, activated = s.conn, true
+				case activated && s.conn == conn && s.text == "COMMIT":
+					lost = true
+					return errInjected
+				}
+				return nil
+			})
+			moved, err := w.app.backfill(t.Context(), a.id, row.read)
+			stop()
+			if !lost {
+				t.Fatal("no answer to a commit was lost")
+			}
+			if moved || err == nil || row.reads != 2 {
+				t.Errorf("moved %t, %v after %d readings", moved, err, row.reads)
+			}
+			if b.signedIn() == ends {
+				t.Errorf("the cookie works: %t", ends)
+			}
+		})
 	}
 }
