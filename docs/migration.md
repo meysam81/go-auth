@@ -514,7 +514,7 @@ a move everyone signs in once. To keep people signed in, call `session.Manager.A
 - **Until every session was moved, end one in v1 as well**, on a sign-out, when you block an account and on every change of a
   credential. v2 cannot end a session that was not moved yet, and the next run would move it. End it in v1 first and in
   v2 second: in the other order v2 can find nothing to end, and the run still finds the v1 session after the move.
-- **Ask your account check.** `Adopt` does not, and no request does later. Move nothing for an account that a sign-in
+- **Ask your account check.** `Adopt` does not, and `Verify` never does. Move nothing for an account that a sign-in
   would refuse, such as a blocked one or one whose address is not verified
   (`TestBackfill_AccountThatMayNotSignInNotMoved_CWE285`).
 - The request needs the methods of the sign-in and the exact credentials behind them. v1 recorded neither. **Do not move

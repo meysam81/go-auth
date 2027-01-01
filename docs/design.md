@@ -2830,8 +2830,8 @@ It ends it there first and here second. A session can also end in both systems d
 move. So the application reads the fingerprint before the old row, and after a move that
 reported true or an error it reads the row again and ends the session here when the row is
 gone. In the other order `End` can come before the move and find nothing, and the second
-reading still finds the row. `Adopt` checks neither strength nor admission, and no request
-checks admission later: the application moves no session a sign-in would refuse, that of a
+reading still finds the row. `Adopt` checks neither strength nor admission, and `Verify`
+never asks for admission: the application moves no session a sign-in would refuse, that of a
 blocked or unverified account included. **Residual:** a run that dies between `Adopt` and
 the second reading, or whose `End` fails there, leaves a session that was signed out in
 between, and no later run looks at it. Where the old store can hold a row locked, the
@@ -6104,7 +6104,7 @@ security fixes for twelve months from the `v2.0.0` release, with the end date st
   live session in once (`session.Manager.Adopt`), with the methods and proofs that back it, so
   that cookies survive; a session whose proofs the application cannot name is not moved, nor one whose
   methods do not meet the present floor, since `Verify` never applies it
-  (`TestBackfill_BelowFloorNotMoved`), nor one of an account that may not sign in, since no request asks
+  (`TestBackfill_BelowFloorNotMoved`), nor one of an account that may not sign in, since `Verify` never asks
   the account check (`TestBackfill_AccountThatMayNotSignInNotMoved_CWE285`). Access and refresh
   JWTs are not carried over. OpenID Connect flows in flight fail once.
   Federated identities are keyed by provider id, issuer and subject; a GitHub identity's issuer is
