@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.1.5](https://github.com/meysam81/go-auth/compare/v1.1.4...v1.1.5) (2027-01-01)
+
+
+### Bug Fixes
+
+* **webauthn:** refuse a clone that signs in at the same moment ([#196](https://github.com/meysam81/go-auth/issues/196)) ([aa10aba](https://github.com/meysam81/go-auth/commit/aa10aba2af89dfb59491b223ab98f052b95884f9))
+
+
+### Build & Dependencies
+
+* **deps:** update actions/create-github-app-token action to v3.4.0 (main) ([#181](https://github.com/meysam81/go-auth/issues/181)) ([e54dc19](https://github.com/meysam81/go-auth/commit/e54dc19281007f8812d96b731bd1fc350443554c))
+* **deps:** update github/codeql-action action to v4.39.6 (main) ([#180](https://github.com/meysam81/go-auth/issues/180)) ([3fa84cc](https://github.com/meysam81/go-auth/commit/3fa84ccb7ed6ec20fce0e121f3116fe6e5ebe9c5))
+* **deps:** update module golang.org/x/crypto to v0.61.0 (main) ([#182](https://github.com/meysam81/go-auth/issues/182)) ([e61770f](https://github.com/meysam81/go-auth/commit/e61770f57e88f30cab47cc9260696ebbfd7e1b34))
+
+
+### CI
+
+* open the release PR with a GitHub App token, so CI runs on it ([#122](https://github.com/meysam81/go-auth/issues/122)) ([b7a9bc8](https://github.com/meysam81/go-auth/commit/b7a9bc84f817232d4e3188674927978db563dd72))
+* **renovate:** propose only patch releases for the Go floor and toolchain ([#177](https://github.com/meysam81/go-auth/issues/177)) ([b353082](https://github.com/meysam81/go-auth/commit/b353082fc722132881bd82cf7b34cd2e4255e9fa))
+
+
+### Documentation
+
+* say how to widen the passkey counter column of an older example schema ([#209](https://github.com/meysam81/go-auth/issues/209)) ([95226cf](https://github.com/meysam81/go-auth/commit/95226cfd179c66cb8889be5c506fceecfbbf4740))
+
 ## [1.1.4](https://github.com/meysam81/go-auth/compare/v1.1.3...v1.1.4) (2026-12-25)
 
 
