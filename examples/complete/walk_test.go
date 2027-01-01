@@ -207,10 +207,12 @@ func TestWalk_AddressVerification(t *testing.T) {
 	b.post("/signup", signUpBody{Address: a.address, Typed: "short"}).refused(http.StatusUnprocessableEntity, "password")
 	b.post("/signup", signUpBody{Address: " " + strings.ToUpper(a.address), Typed: a.typed}).want(http.StatusAccepted)
 	first, _ := w.mailed("verify")
-	a.password(b).refused(http.StatusForbidden, codeUnverified)
+	a.password(b).refused(http.StatusUnauthorized, "wrong")
+	again, _ := w.mailed("verify") // the sign-in does not say why, and mails the link once more
 	b.post("/verify-address/request", addressBody{Address: a.address}).want(http.StatusAccepted)
 	second, _ := w.mailed("verify")
 	b.post("/verify-address", verifyBody{Link: first, Typed: a.typed}).refused(http.StatusUnauthorized, "link")
+	b.post("/verify-address", verifyBody{Link: again, Typed: a.typed}).refused(http.StatusUnauthorized, "link")
 	b.post("/verify-address", verifyBody{Link: second, Typed: nextInput}).refused(http.StatusUnauthorized, "not_yours")
 	b.post("/verify-address", verifyBody{Link: second, Typed: a.typed}).want(http.StatusOK) // a mistake spent nothing
 	b.post("/verify-address", verifyBody{Link: second, Typed: a.typed}).refused(http.StatusUnauthorized, "link")

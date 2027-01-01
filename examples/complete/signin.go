@@ -25,7 +25,8 @@ import (
 )
 
 const (
-	textWrong      = "Wrong address or password."
+	// For everybody, since only the owner of a new address may learn that it is not verified.
+	textWrong      = "Wrong address or password. A new address is verified first: open the link that was mailed to it."
 	textSecondStep = "That did not work. Try again, or sign in from the start."
 	textCheckMail  = "There were many attempts to sign in to this account. If the password was right, a link is on its way: open it in this browser."
 	textKeyRefused = "This passkey cannot sign you in."
@@ -61,7 +62,7 @@ func (a *app) signInWithPassword(ctx context.Context, q *request[signInBody]) (a
 		return nil, refuse(http.StatusUnauthorized, "wrong", textWrong)
 	}
 	// 2. No address of the client, no sign-in.
-	client, _, err := a.client(q.r)
+	client, source, err := a.client(q.r)
 	if err != nil {
 		return nil, err
 	}
@@ -105,17 +106,29 @@ func (a *app) signInWithPassword(ctx context.Context, q *request[signInBody]) (a
 			Version: known.Version, Since: since, Compared: compared.UTC(), Short: short,
 		})
 	}
-	// 7.
-	if !matched {
+	code := ""
+	if matched {
+		code = u.refusedFor()
+	}
+	// 7. An account whose address is not verified is a mismatch too, in the answer and in the
+	// counts. Its password may be one that a stranger chose at a sign-up a moment ago: any other
+	// answer tells them that the address had no account before (CWE-204).
+	if !matched || code == codeUnverified {
 		err = a.guard.ChargeSources(ctx, a.unbound.counters, client, gate.Decision, false, compared)
 		if err != nil {
 			return nil, err
+		}
+		if matched { // the owner is told where it is safe, in the mailbox
+			err = a.queueLink(ctx, source, mailVerify, address)
+			if err != nil {
+				return nil, err
+			}
 		}
 		return nil, refuse(http.StatusUnauthorized, "wrong", textWrong)
 	}
 	// 8. Why an account is refused is told only to someone who has its password, and such an
 	// account gets no success and no rehash.
-	if code := u.refusedFor(); code != "" {
+	if code != "" {
 		return nil, refusedAccount(code)
 	}
 	err = a.guard.Succeeded(ctx, a.unbound.counters, address, client)

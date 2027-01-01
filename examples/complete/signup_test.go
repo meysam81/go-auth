@@ -223,3 +223,25 @@ func TestVerifyAddress_WithoutAPassword(t *testing.T) {
 	}
 	b.post("/reset", resetBody{Link: a.resetLink(), Next: nextInput}).want(http.StatusOK)
 }
+
+// A stranger signs up with an address and a password of their own choosing, and signs in
+// with them. The two answers do not say whether the address had an account (CWE-204).
+func TestSignUp_ThenSignInDoesNotSayWhetherTheAddressWasTaken_CWE204(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	for name, taken := range map[string]string{
+		"verified":   w.account().address,
+		"unverified": w.account(unverified).address,
+		"disabled":   w.account(disabled).address,
+		"passkey":    w.account(noPassword, withPasskey).address,
+	} {
+		var seen [2]answer
+		for i, address := range []string{taken, "nobody-" + name + "@example.test"} {
+			b := w.browser()
+			b.client = someClient(t).String() + ":1"
+			b.post("/signup", signUpBody{Address: address, Typed: newInput}).want(http.StatusAccepted)
+			seen[i] = b.post("/signin", signInBody{Address: address, Typed: newInput}).refused(http.StatusUnauthorized, "wrong")
+		}
+		alike(t, name, seen[0], seen[1])
+	}
+}
