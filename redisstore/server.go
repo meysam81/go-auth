@@ -30,9 +30,14 @@ func (s *SessionStore) node(ctx context.Context) (*redis.Client, error) {
 // CheckServer refuses a server whose eviction policy is not noeviction: an evicted
 // revocation, tombstone or count is a bypass. It reads maxmemory_policy from INFO
 // memory, which needs no permission for CONFIG, on every master of a cluster and
-// every shard of a ring, and refuses a server that does not answer it or leaves the
-// field out. A ring with a shard that is down is refused, because that shard was not
-// asked. Call it at start.
+// every shard of a ring that is up, and refuses a server that does not answer it or
+// leaves the field out. It refuses a ring of which fewer shards could be asked than its
+// options name, because one of them is down, and a ring of which none could be asked.
+// Call it at start.
+//
+// The client does not say how many shards a ring has once SetAddrs has changed them, so
+// there one that is down can be passed over without an error. Check such a ring while all
+// its shards are up, or check each shard with a client of its own.
 func CheckServer(ctx context.Context, c redis.UniversalClient) (err error) {
 	defer func() { err = annotate("CheckServer", err) }()
 	if absent(c) {
@@ -54,6 +59,9 @@ func CheckServer(ctx context.Context, c redis.UniversalClient) (err error) {
 		err = c.ForEachShard(ctx, check)
 	default:
 		return errUnknownClient
+	}
+	if err == nil && asked.Load() == 0 {
+		return errors.New("no server could be asked")
 	}
 	if err == nil && asked.Load() < want {
 		return fmt.Errorf("%d of %d servers could be asked", asked.Load(), want)

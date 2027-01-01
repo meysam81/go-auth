@@ -227,14 +227,62 @@ func TestCheckServer_RefusesARingWithAShardDown(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := ringOf(t, nil, s.addr, down)
-	for end := time.Now().Add(patience); c.Len() != 1; {
+	hasUp(t, c, 1)
+	if err := CheckServer(t.Context(), c); err == nil || !strings.Contains(err.Error(), "1 of 2") {
+		t.Errorf("a ring with a shard down: %v, want an error that says so", err)
+	}
+}
+
+// hasUp waits until the heartbeat of the ring has found n shards up and no more.
+func hasUp(t *testing.T, c *redis.Ring, n int) {
+	t.Helper()
+	for end := time.Now().Add(patience); c.Len() != n; {
 		if time.Now().After(end) {
-			t.Fatalf("the ring still holds %d shards", c.Len())
+			t.Fatalf("the ring holds %d shards, want %d", c.Len(), n)
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if err := CheckServer(t.Context(), c); err == nil || !strings.Contains(err.Error(), "1 of 2") {
-		t.Errorf("a ring with a shard down: %v, want an error that says so", err)
+}
+
+// A ring takes shards from SetAddrs too, and its options go on naming those it began with.
+// One of which no shard was asked is refused. Of one that answers in part the client does
+// not say that there is another shard, so CheckServer passes it, also when the one that is
+// down was named in the options and another took its place in the count. Its comment says
+// what to do.
+func TestCheckServer_OfARingThatSetAddrsFilled(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	l, err := net.Listen("tcp", "127.0.0.1:0") //nolint:noctx // it is closed at once
+	if err != nil {
+		t.Fatal(err)
+	}
+	down := l.Addr().String()
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		atStart []string
+		later   map[string]string
+		up      int
+		want    string
+	}{
+		"no shard at all": {nil, nil, 0, "no server could be asked"},
+		"no shard in the options, one added and down": {nil, map[string]string{"b": down}, 0, "no server could be asked"},
+		"no shard in the options, one added and up":   {nil, map[string]string{"b": s.addr}, 1, ""},
+		"one shard in the options, one added and down": {
+			[]string{s.addr}, map[string]string{"a": s.addr, "b": down}, 1, "",
+		},
+		"two shards in the options, one of them down, one added and up": {
+			[]string{s.addr, down}, map[string]string{"a": s.addr, "b": down, "c": s.addr}, 2, "",
+		},
+	} {
+		c := ringOf(t, nil, tc.atStart...)
+		c.SetAddrs(tc.later)
+		hasUp(t, c, tc.up)
+		err := CheckServer(t.Context(), c)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
+		}
 	}
 }
 
