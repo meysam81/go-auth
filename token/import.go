@@ -77,7 +77,7 @@ func (m *Manager) Import(ctx context.Context, st Importer, req ImportRequest, no
 		return broken(op, err)
 	}
 	if !ok {
-		return fmt.Errorf("token: %s: the token is not %d to %d printable ASCII bytes starting with Config.Prefix", op, minPresented, maxPresented)
+		return fmt.Errorf("token: %s: the token is not %d to %d printable ASCII bytes other than the space, starting with Config.Prefix", op, minPresented, maxPresented)
 	}
 	r := Record{
 		Digest:    digests[0], // of the active key
