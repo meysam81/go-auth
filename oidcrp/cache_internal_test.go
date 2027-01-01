@@ -3,7 +3,6 @@ package oidcrp
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strconv"
 	"testing"
 	"testing/synctest"
@@ -194,23 +193,6 @@ func TestCache_RefetchFloor(t *testing.T) {
 	}
 	if got := ask("a", other, instant.Add(time.Minute)); got == nil || n != 4 {
 		t.Errorf("a minute later: %v, %d fetches", got, n)
-	}
-}
-
-// The floors are bounded, and at the bound nothing is refetched early.
-func TestCache_FloorsAreBounded(t *testing.T) {
-	t.Parallel()
-	d := newDocuments(time.Hour)
-	for i := range maxFloors {
-		if !d.spend(floorKey{provider: fmt.Sprint(i)}, instant) {
-			t.Fatalf("floor %d is closed", i)
-		}
-	}
-	if d.spend(floorKey{provider: "new"}, instant.Add(time.Minute-1)) || len(d.floors) != maxFloors {
-		t.Errorf("past the bound: %d floors", len(d.floors))
-	}
-	if !d.spend(floorKey{provider: "new"}, instant.Add(time.Minute)) || len(d.floors) != 1 {
-		t.Errorf("old floors stay: %d", len(d.floors))
 	}
 }
 

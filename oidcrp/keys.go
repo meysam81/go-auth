@@ -161,7 +161,7 @@ func (c *Client) fetchKeys(from string) fetchDocument {
 // that names no key: the provider may have rotated. Each of the two sets is held to
 // maxTried, so a refused sign-in costs at most 8 checks. While the last request for the
 // set failed, a token that the newest set cannot answer for is not refused: the error is
-// that of the request.
+// that of the request. So it is when a request was due and there was no room to note it.
 func (c *Client) signed(ctx context.Context, p Provider, meta metadata, raw string, now time.Time) ([]byte, error) {
 	token, err := peek(raw, p.Issuer, p.Algorithms)
 	if err != nil {

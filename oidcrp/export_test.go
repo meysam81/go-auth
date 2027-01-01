@@ -12,3 +12,6 @@ const (
 	MaxShare = maxShare
 	MaxHeld  = maxHeld
 )
+
+// MaxOwnFloors is how many key sets one provider may have read again in a minute.
+const MaxOwnFloors = maxOwnFloors

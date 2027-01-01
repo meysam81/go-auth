@@ -25,9 +25,13 @@ const (
 	// maxUsers is how many providers a document remembers that asked for it.
 	maxUsers     = 8
 	refetchFloor = time.Minute
-	// maxFloors bounds the memory of the floor. Past it nothing is refetched early
-	// until an entry is a minute old.
-	maxFloors = 4 * maxDocuments
+	// maxFloors bounds the memory of the floors, and maxOwnFloors what one provider may
+	// take of them, so that one which names a new URL for its keys at every sign-in closes
+	// the table to nobody but itself. Only a key set is asked for again before its age, so a
+	// provider whose URL stays needs one floor in a minute; the others are for a URL that
+	// moves. It takes maxFloors/maxOwnFloors providers, 1024, to fill the table.
+	maxFloors    = 4 * maxDocuments
+	maxOwnFloors = 4
 )
 
 // document is what one URL held. What was read is never changed after it is stored, so
@@ -174,7 +178,8 @@ func (d *documents) get(ctx context.Context, provider string, at place, now time
 // provider cannot spend what that provider needs. While the last request for the place
 // failed, whoever made it, nobody knows what the provider publishes now: that is an
 // error, beside the document when a newer one than tried is held. The caller may take
-// what that one answers, and never what it lacks for a refusal.
+// what that one answers, and never what it lacks for a refusal. A request that was due
+// and found no room for its floor is that error too: nobody asked.
 func (d *documents) refetch(ctx context.Context, provider string, at place, tried *document, now time.Time, fetch fetchDocument) (*document, error) {
 	d.mu.Lock()
 	_, h := d.find(at)
@@ -183,20 +188,26 @@ func (d *documents) refetch(ctx context.Context, provider string, at place, trie
 		return h.doc, unread(h.stale) //nolint:nilnil // the document answers first, see above
 	}
 	key := floorKey{provider: provider, at: at}
-	if d.inflight[at] == nil && !d.spend(key, now) {
-		defer d.mu.Unlock()
-		if h != nil {
-			return nil, unread(h.stale)
+	if d.inflight[at] == nil {
+		switch d.spend(key, now) {
+		case floorClosed:
+			defer d.mu.Unlock()
+			if h != nil {
+				return nil, unread(h.stale)
+			}
+			return nil, unread(d.floors[key].stale)
+		case floorNoRoom:
+			defer d.mu.Unlock()
+			return nil, unread(true)
+		case floorOpened:
 		}
-		last, noted := d.floors[key]
-		return nil, unread(last.stale || !noted)
 	}
 	f := d.start(ctx, provider, at, now, fetch)
 	d.mu.Unlock()
 	return f.wait(ctx)
 }
 
-// unread is the error of a place whose last request failed.
+// unread is the error of a place whose last request failed, or was due and not made.
 func unread(stale bool) error {
 	if !stale {
 		return nil
@@ -217,19 +228,42 @@ func (d *documents) note(at place, failed bool) {
 	}
 }
 
+// spent is what became of a wish to ask again.
+type spent uint8
+
+const (
+	floorNoRoom spent = iota // the request is due, and there is no room to note it
+	floorClosed              // this provider asked for the place less than a minute ago
+	floorOpened
+)
+
 // spend opens the floor of key once a minute. The caller holds the lock.
-func (d *documents) spend(key floorKey, now time.Time) bool {
-	if last, ok := d.floors[key]; ok && apart(now, last.asked) < refetchFloor {
-		return false
+func (d *documents) spend(key floorKey, now time.Time) spent {
+	d.lift(now)
+	if _, ok := d.floors[key]; ok {
+		return floorClosed
 	}
-	if len(d.floors) >= maxFloors {
-		d.expire(now, 0)
-		if len(d.floors) >= maxFloors {
-			return false
+	own := 0
+	for k := range d.floors {
+		if k.provider == key.provider {
+			own++
 		}
 	}
+	if own >= maxOwnFloors || len(d.floors) >= maxFloors {
+		return floorNoRoom
+	}
 	d.floors[key] = floor{asked: now}
-	return true
+	return floorOpened
+}
+
+// lift drops the floors that are a minute old: they hold nobody back, and take no room
+// from a provider that needs one. The caller holds the lock.
+func (d *documents) lift(now time.Time) {
+	for k, last := range d.floors {
+		if apart(now, last.asked) >= refetchFloor {
+			delete(d.floors, k)
+		}
+	}
 }
 
 // expire drops the documents and the floors that are too old to be used, if every has
@@ -239,11 +273,7 @@ func (d *documents) expire(now time.Time, every time.Duration) {
 		return
 	}
 	d.swept = now
-	for k, last := range d.floors {
-		if apart(now, last.asked) >= refetchFloor {
-			delete(d.floors, k)
-		}
-	}
+	d.lift(now)
 	for at := range d.entries {
 		if e, h := d.find(at); apart(now, h.doc.fetched) >= d.ttl {
 			d.drop(e)
