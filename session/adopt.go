@@ -71,8 +71,10 @@ func (r *AdoptRequest) check(now time.Time) error {
 //
 // A session can also end in both systems while it is moved, when there is nothing here to
 // end yet. So call Fingerprint before you read its row in the other system: a credential
-// that changed since then refuses the session. After Adopt reported true, read that row
-// again, and call End with Token if it is gone.
+// that changed since then refuses the session. After Adopt reported true or an error, read
+// that row again, and call End with Token if it is gone. End every session in the other
+// system first and here second: in the other order End can come before the move and find
+// nothing, and the row is still there when it is read again.
 //
 // Adopt judges neither the credentials nor their strength, and asks no account check: move
 // no session that a sign-in would refuse now. Every request compares Since and Proofs with
