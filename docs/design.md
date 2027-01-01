@@ -105,11 +105,13 @@ against the credentials held now; the session cookie carries the `__Host-` prefi
 script; state-changing requests pass an origin guard. What does not: no token here is bound to a key the
 client holds, so a stolen token works from anywhere until it expires or is revoked; a deployment that
 trusts access tokens without reading the session record accepts that one outlives a revocation or a
-credential change until it expires, at most 15 minutes plus the verifier's clock leeway of at most 60
-seconds; and a script running in the application's page can act as the user while it runs.
+credential change until it expires: at most 15 minutes behind `session.Stateless`, or the configured
+`Lifetime` (up to 24 hours) for a `jwtx.Verifier` the application calls itself, plus the verifier's clock
+leeway of at most 60 seconds; and a script running in the application's page can act as the user while it
+runs.
 
-What answers the sixth: `oauthrs` has audience, client-token and sender-constraint rules, each a
-required, named choice.
+What answers the sixth: `oauthrs` has audience and client-token rules, each a required, named choice, and
+always refuses a token bound to a key.
 
 Out of scope: physical access to the running process, a compromised Go toolchain, and side channels
 below a network-observable timing difference.
@@ -121,31 +123,31 @@ below a network-observable timing difference.
 One module at the repository root, and one further module for the Redis stores. A package imports only
 what its row lists, beside the standard library.
 
-| Package                                                                 | Status                  | Owns                                                                                                                                                                  | Imports from this module                                                                  | Other modules                                                             |
-| ----------------------------------------------------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `amr`                                                                   | built                   | methods, factor classes, policy, credential state                                                                                                                     | none                                                                                      | none                                                                      |
-| `store`                                                                 | built                   | the single-use `FlowStore`, shared sentinels, flow ids                                                                                                                | none                                                                                      | none                                                                      |
-| `audit`                                                                 | built                   | the closed event vocabulary, a required `Logger`, `Discard`, a `log/slog` adapter                                                                                     | `amr`                                                                                     | none                                                                      |
-| `keyring`                                                               | built                   | key ids and states, per-purpose subkeys, self-describing digests and sealed values, two-phase rotation, the `Secret` type                                             | none                                                                                      | `golang.org/x/crypto`                                                     |
-| `httpx`                                                                 | built                   | outbound clients: public addresses only at connect time, or pinned to one internal address                                                                            | none                                                                                      | none                                                                      |
-| `hash`                                                                  | built                   | password hashing: argon2id written, bcrypt imported, parameter bounds, a concurrency limiter, equal-cost verification                                                 | none                                                                                      | `golang.org/x/crypto` (`argon2`, `bcrypt`)                                |
-| `token`                                                                 | built                   | one-time secrets: mint, keyed digest, check, single-winner consume, invalidation per subject                                                                          | `keyring`, `audit`, `store`                                                               | none                                                                      |
-| `attempt`                                                               | built                   | attempt budgets: fixed-window counters, keyed budget keys, the password sign-in guard, its step-up marks, client network buckets                                      | `keyring`, `audit`                                                                        | none                                                                      |
-| `jwtx`                                                                  | built                   | typed JWT issue and verify, one issuer and verifier per token family                                                                                                  | `keyring`, `amr`                                                                          | none                                                                      |
-| `session`                                                               | built                   | server-side session families: keyed token digests, minting against a credential fingerprint, rotation with reuse detection, re-authentication, revocation, attributes | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
-| `totp`                                                                  | built                   | RFC 6238 enrolment and verification, sealed secrets, durable replay guard, failure cap                                                                                | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
-| `recovery`                                                              | built                   | single-use codes, keyed subject-bound digests, atomic spend                                                                                                           | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
-| `challenge`                                                             | built                   | typed second-step and step-up store, opaque hand-off token, per-class budgets, the step-up rule                                                                       | `keyring`, `audit`, `store`, `amr`                                                        | none                                                                      |
-| `webauthn`                                                              | built                   | registration, second-factor and passkey ceremonies                                                                                                                    | `store`, `amr`, `audit`                                                                   | `github.com/go-webauthn/webauthn`                                         |
-| `oidcrp`                                                                | built                   | relying party for OpenID Connect and plain OAuth 2.0; presets as data: handshake in, verified facts out                                                               | `keyring`, `audit`, `store`, `httpx`                                                      | `github.com/coreos/go-oidc/v3` (with `go-jose/v4`), `golang.org/x/oauth2` |
-| `httpmw`                                                                | built                   | the session cookie, origin guards, client address, credential extraction, session and access-token middleware                                                         | `keyring`, `audit`, `amr`, `session`, `jwtx`                                              | none                                                                      |
-| `oauthrs`                                                               | built                   | bearer extraction, introspection under required choices, protected-resource metadata, challenges                                                                      | `internal/outbound`                                                                       | none                                                                      |
-| `hydra`                                                                 | built                   | Ory Hydra admin client: login and consent answers with audience, revocation, clients                                                                                  | `internal/outbound`                                                                       | none                                                                      |
-| `sqlstore`                                                              | built, changes designed | the typed stores and the flow store on SQLite and PostgreSQL                                                                                                          | `store`, `keyring`, `amr`, `session`, `token`, `attempt`, `challenge`, `totp`, `recovery` | none, no driver; PostgreSQL 15+ and SQLite 3.37+                          |
-| `sqlstore/webauthnstore`                                                | built                   | the WebAuthn stores on the same schema                                                                                                                                | `sqlstore`, `store`, `webauthn`                                                           | none                                                                      |
-| `authtest/...`                                                          | built, changes designed | one conformance suite per contract, memory stores, a virtual authenticator, a mock identity provider                                                                  | the package under test and its row, and the internal test helpers                         | the package's own                                                         |
-| module `redisstore` (`github.com/meysam81/go-auth/redisstore`, on `v0`) | built                   | flow, session and attempt stores on Redis 7+                                                                                                                          | `store`, `keyring`, `amr`, `session`, `attempt`                                           | `github.com/redis/go-redis/v9`                                            |
-| `examples/`                                                             | built, changes designed | a complete runnable application and a one-package passkey demo; not production code                                                                                   | anything                                                                                  |                                                                           |
+| Package                                                                 | Status                  | Owns                                                                                                                                                                  | Imports from this module                                                                                              | Other modules                                      |
+| ----------------------------------------------------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `amr`                                                                   | built                   | methods, factor classes, policy, credential state                                                                                                                     | none                                                                                                                  | none                                               |
+| `store`                                                                 | built                   | the single-use `FlowStore`, shared sentinels, flow ids                                                                                                                | none                                                                                                                  | none                                               |
+| `audit`                                                                 | built                   | the closed event vocabulary, a required `Logger`, `Discard`, a `log/slog` adapter                                                                                     | `amr`                                                                                                                 | none                                               |
+| `keyring`                                                               | built                   | key ids and states, per-purpose subkeys, self-describing digests and sealed values, two-phase rotation, the `Secret` type                                             | none                                                                                                                  | `golang.org/x/crypto`                              |
+| `httpx`                                                                 | built                   | outbound clients: public addresses only at connect time, or pinned to one internal address                                                                            | none                                                                                                                  | none                                               |
+| `hash`                                                                  | built                   | password hashing: argon2id written, bcrypt imported, parameter bounds, a concurrency limiter, equal-cost verification                                                 | none                                                                                                                  | `golang.org/x/crypto` (`argon2`, `bcrypt`)         |
+| `token`                                                                 | built                   | one-time secrets: mint, keyed digest, check, single-winner consume, invalidation per subject                                                                          | `keyring`, `audit`, `store`                                                                                           | none                                               |
+| `attempt`                                                               | built                   | attempt budgets: fixed-window counters, keyed budget keys, the password sign-in guard, its step-up marks, client network buckets                                      | `keyring`, `audit`                                                                                                    | none                                               |
+| `jwtx`                                                                  | built                   | typed JWT issue and verify, one issuer and verifier per token family                                                                                                  | `keyring`, `amr`                                                                                                      | none                                               |
+| `session`                                                               | built                   | server-side session families: keyed token digests, minting against a credential fingerprint, rotation with reuse detection, re-authentication, revocation, attributes | `keyring`, `audit`, `store`, `amr`                                                                                    | none                                               |
+| `totp`                                                                  | built                   | RFC 6238 enrolment and verification, sealed secrets, durable replay guard, failure cap                                                                                | `keyring`, `audit`, `store`, `amr`                                                                                    | none                                               |
+| `recovery`                                                              | built                   | single-use codes, keyed subject-bound digests, atomic spend                                                                                                           | `keyring`, `audit`, `store`, `amr`                                                                                    | none                                               |
+| `challenge`                                                             | built                   | typed second-step and step-up store, opaque hand-off token, per-class budgets, the step-up rule                                                                       | `keyring`, `audit`, `store`, `amr`                                                                                    | none                                               |
+| `webauthn`                                                              | built                   | registration, second-factor and passkey ceremonies                                                                                                                    | `store`, `amr`, `audit`                                                                                               | `github.com/go-webauthn/webauthn`                  |
+| `oidcrp`                                                                | built                   | relying party for OpenID Connect and plain OAuth 2.0; presets as data: handshake in, verified facts out                                                               | `keyring`, `audit`, `store`, `httpx`                                                                                  | `github.com/coreos/go-oidc/v3` (with `go-jose/v4`) |
+| `httpmw`                                                                | built                   | the session cookie, origin guards, client address, credential extraction, session and access-token middleware                                                         | `keyring`, `audit`, `amr`, `session`, `jwtx`                                                                          | none                                               |
+| `oauthrs`                                                               | built                   | bearer extraction, introspection under required choices, protected-resource metadata, challenges                                                                      | `internal/outbound`                                                                                                   | none                                               |
+| `hydra`                                                                 | built                   | Ory Hydra admin client: login and consent answers with audience, revocation, clients                                                                                  | `internal/outbound`                                                                                                   | none                                               |
+| `sqlstore`                                                              | built, changes designed | the typed stores and the flow store on SQLite and PostgreSQL                                                                                                          | `store`, `keyring`, `amr`, `session`, `token`, `attempt`, `challenge`, `totp`, `recovery`, `sqlstore/internal/sqlkit` | none, no driver; PostgreSQL 15+ and SQLite 3.37+   |
+| `sqlstore/webauthnstore`                                                | built                   | the WebAuthn stores on the same schema                                                                                                                                | `sqlstore`, `store`, `webauthn`, `sqlstore/internal/sqlkit`                                                           | none                                               |
+| `authtest/...`                                                          | built, changes designed | one conformance suite per contract, memory stores, a virtual authenticator, a mock identity provider                                                                  | the package under test and its row, and the internal test helpers                                                     | the package's own                                  |
+| module `redisstore` (`github.com/meysam81/go-auth/redisstore`, on `v0`) | built                   | flow, session and attempt stores on Redis 7+                                                                                                                          | `store`, `keyring`, `amr`, `session`, `attempt`                                                                       | `github.com/redis/go-redis/v9`                     |
+| `examples/`                                                             | built, changes designed | a complete runnable application and a one-package passkey demo; not production code                                                                                   | anything                                                                                                              |                                                    |
 
 "Built" is on the `v2` branch today; "changes designed" means that this document already describes more of
 it than the branch holds. The imports are those of the designed package.
@@ -212,7 +214,7 @@ package shows up in review.
 | `auth/webauthn` as written                                               | The user handle was the application's user ID (the spec wants random bytes with no meaning); sign-in was user-ID-first only, the F-29 oracle; no `excludeCredentials`; backup flags lived in an untyped map. Replaced by `webauthn`.                                                                                         |
 | `jwt.ParseUnverified`                                                    | Reading unverified claims invites trusting them.                                                                                                                                                                                                                                                                             |
 | `totp.GenerateCurrentCode` at run time                                   | A server never needs a current code. A test helper in `authtest` generates one.                                                                                                                                                                                                                                              |
-| TOTP QR code and configurable time step                                  | One profile; the application renders any QR code.                                                                                                                                                                                                                                                                            |
+| TOTP QR code                                                             | One profile; the application renders any QR code.                                                                                                                                                                                                                                                                            |
 | Plaintext TOTP secrets, `ActivateOnGenerate`                             | Secrets are always sealed, and pending until proved.                                                                                                                                                                                                                                                                         |
 | `DeleteCredential`, `GetUserCredentials`                                 | The application's own query on its own table.                                                                                                                                                                                                                                                                                |
 | `session.Rotate` as a helper, session id length settings                 | Each sign-in is a new family; lengths are fixed.                                                                                                                                                                                                                                                                             |
@@ -283,8 +285,10 @@ key.
    be recorded. A rolled-back attempt is a free guess and a rolled-back step is a replayable code. The
    session store given to a mint, refresh, re-authentication or restamp commits each method on its own,
    so those four never run inside the caller's transaction, and a store bound to one refuses their
-   writes. `sqlstore` refuses, on a store bound to a
-   transaction, the writes that must survive a rollback.
+   writes. `sqlstore` refuses, on a store bound to a transaction, the writes that §6.19, rule 9, lists.
+   `Revoke`, `RevokeSubject` and `Purge` run bound, also the revoke by which a refresh ends a family, and
+   so does `CountAttempt` on a pending record. `MarkCloneSuspected` runs bound too, and the caller commits
+   it.
 2. **Every invariant that needs atomicity is one named store method, and the library calls it itself.**
    Its contract states the guarantee, the SQL shape and what a store without transactions does instead,
    which is one script per method, and a conformance suite races it:
@@ -294,17 +298,21 @@ key.
    - `token`: `Insert`, `Replace`, `Consume`, `Invalidate`, `Import`, each behind a row lock on the
      subject held to the end of the transaction;
    - `attempt`: `Counter.Hit` (one upsert), `Sweeper.Sweep` (which re-checks the close in the delete);
-   - `session`: `Create`, `Activate`, `Rekey`, `Revoke`, `RevokeSubject`, `Rotate`, `SetAttrs`, `Purge`;
+   - `session`: `Create`, `Activate`, `Rekey`, `Revoke`, `RevokeSubject`, `Lookup`, `Rotate`,
+     `EraseSuccessors`, `Touch`, `SetAttrs`, `Purge`;
    - `challenge`: `Create` (one upsert per subject, class and session), `Spend`, `Advance`, `Consume`,
-     `Charge`, `Refund`;
-   - `totp`: `CountAttempt`, `AdvanceStep`, `Enable`, `Reseal`; `recovery`: `Replace`, `Spend`.
+     `Charge`, `Refund`, `Discard`;
+   - `totp`: `CountAttempt`, `AdvanceStep`, `Enable`, `Reseal`, `Insert` (`Importer`); `recovery`:
+     `Replace`, `Spend`.
 
    In SQL, the first statement of a multi-statement method writes and takes its lock, and an expected
    conflict is `ON CONFLICT DO NOTHING` judged by the row count, never a driver error. On PostgreSQL
    every method that adds a row under a subject, removes a subject's rows as a set, or moves a row into a
    slot another holds, takes the subject row first: an uncommitted row is invisible to a concurrent
-   removal. `recovery`'s `Spend` takes it too, because it commits with `challenge`'s `Advance`. Locks are
-   taken in one order, the subject row first. A unit ends confirmed or its connection is discarded.
+   removal. `challenge`'s `Spend` and `Charge` are the exception: they add to their counters without it, so
+   a `Charge` can leave a counter row beside a concurrent `DeleteSubject`. `recovery`'s `Spend` takes the
+   subject row too, because it commits with `challenge`'s `Advance`. Locks are taken in one order, the
+   subject row first. A unit ends confirmed or its connection is discarded.
 
 3. **A field the library needs is never answered by its zero value.** A stored record with a missing id,
    key, digest or time, a zero state or an unknown version is a store fault: the call fails closed. So is
@@ -430,10 +438,10 @@ Two narrow, documented exceptions, both after a valid signature or on a path tha
 - `ErrUnknownCredential` (discoverable sign-in only): the presented credential maps to no subject. Its
   holder learns only that this RP has forgotten it, which is what WebAuthn Level 3's
   `PublicKeyCredential.signalUnknownCredential` acts on.
-- `ErrCloneSuspected`: the signature was valid and the counter went backwards, or the credential is
-  already marked and stays refused, and proves no session (see `amr`, suspension), until the application
-  clears the mark. It is a `*CloneSuspectedError` carrying the subject, so the application can tell the
-  owner even after a discoverable sign-in.
+- `ErrCloneSuspected`: the signature was valid and the counter of a credential judged device-bound did not
+  advance past a non-zero stored one, or the credential is already marked and stays refused, and proves no
+  session (see `amr`, suspension), until the application clears the mark. It is a `*CloneSuspectedError`
+  carrying the subject, so the application can tell the owner even after a discoverable sign-in.
 
 ---
 
@@ -603,8 +611,9 @@ act on it.
 **Persisted values, never changed:** `Method` strings; `InputKind`, `Requirement` and `Class` numbers
 (`Unmeetable` is 255); the 8-byte `PasswordVersion`; and `Epoch`, which `session` writes into the
 fingerprint as 8 big-endian bytes. New kinds are appended. A `Fingerprint` is opaque outside `session`,
-which verifies it under the key it names and refuses an empty one on either side; two values are never
-compared with `==`, since a key promotion would end every session and two empty values would be equal.
+which verifies it under the key it names and refuses an empty one on either side. A fingerprint is never
+judged against a credential state with `==`, since a key promotion would end every session and two empty
+values would be equal. `challenge` does compare two reads of one stored record with `==`.
 
 **Audit events:** none. **Dependencies:** the standard library only.
 
@@ -717,7 +726,8 @@ A store holds ids of up to 255 bytes compared as bytes, kinds of up to 64 bytes 
 version byte or key id: the `Kind` string versions the payload. A rollback or format change costs the
 flows in flight, which fail once and are restarted; flows live minutes.
 
-**Audit events:** none; the ceremonies emit. **Dependencies:** the standard library only.
+**Audit events:** none; the ceremonies emit. **Dependencies:** the standard library and
+`internal/verdicts`.
 
 **Out.** No list, delete or extend, and no payload encryption: the store is trusted. Typed challenge
 state lives in `challenge`. **Residuals.** Expiry is judged by the caller's clock: a slow instance accepts
@@ -843,7 +853,8 @@ accepts it as proof of anything. Password events carry no identifier, since it i
    logger.
 9. The vocabulary grows in minor releases, so a logger that switches on types keeps a default arm.
 
-Persisted formats and atomic store methods: none. Depends on the standard library and `amr`.
+Persisted formats and atomic store methods: none. Depends on the standard library, `amr` and
+`internal/verdicts`.
 
 Deliberately out: an asynchronous or batching logger (a queue makes its own loss decision), tamper
 evidence and retention (the sink's). Residuals: the adapter cannot stop an email used as a subject or
@@ -1000,9 +1011,10 @@ id and value, and `KeyID` finds the rows under an old key without any key.
 1. **Two phases.** Ship the new key as `VerifyOnly` to every instance, then make it
    `Active` and the old one `VerifyOnly`. Promoting first lets an instance on the old ring
    meet a key it does not have. It cannot judge what was made under it: where the value names
-   its key the packages answer an infrastructure failure, never a refusal; a presented secret
-   names none, so `session`, `token`, `challenge` and `recovery` refuse it like an unknown one
-   and spend nothing, and a sign-out there ends nothing.
+   its key the packages answer an infrastructure failure, never a refusal, except `jwtx`, which
+   refuses a token under a `kid` it lacks as `ErrInvalidToken`; a presented secret names none,
+   so `session`, `token`, `challenge` and `recovery` refuse it like an unknown one and spend
+   nothing, and a sign-out there ends nothing.
    So a key reaches every instance before any instance writes under it.
 2. Rolling back from phase 2 to phase 1 is safe. Rolling back to a ring without the new key
    refuses or fails everything made under it, and `token.Import` does not see there that it
@@ -1025,7 +1037,7 @@ id and value, and `KeyID` finds the rows under an old key without any key.
 A ring is immutable: a change of keys is a restart.
 
 No store, no audit events (the ring holds no subject). Dependencies: the standard library
-and `golang.org/x/crypto/chacha20poly1305`; no package of this module.
+and `golang.org/x/crypto/chacha20poly1305`; of this module only `internal/verdicts`.
 
 **Out:** key loading, generation and storage (the application passes bytes); a KMS or
 hardware interface (the ring needs the master bytes); bulk re-sealing (the library does not
@@ -1165,9 +1177,10 @@ the old writer and writing no `NewEncoded`; then set with `Hash` and write rehas
 parameters or `MaxBytes`: first raise `MaxStoredMemoryKiB` and `MaxBytes` (still accepting only the old
 password length); then change `Params`, list the old set in `StoredAlso` and accept longer passwords.
 Going back one release is safe, two is not. A dormant account keeps its old string; a set stays listed
-until no string uses it or the operator accepts that those accounts are tellable by time. Lowering a
-maximum, or moving to `NoBcrypt` with bcrypt strings left, locks their owners out; `ValidateImported`
-over the column finds them first.
+until no string uses it or the operator accepts that those accounts are tellable by time. Lowering
+`MaxStoredMemoryKiB` below what a stored string needs, or moving to `NoBcrypt` with bcrypt strings left,
+locks the owners of those strings out; `ValidateImported` over the column finds them first. Lowering
+`MaxBytes` locks out longer passwords, and nothing stored shows whose.
 
 #### Work and time
 
@@ -1288,7 +1301,8 @@ factor.
 #### Audit, dependencies
 
 No events: the package holds no subject; the application records sign-in failures and password changes.
-It imports the standard library and `golang.org/x/crypto` (`argon2`, `bcrypt`), no package of this module.
+It imports the standard library and `golang.org/x/crypto` (`argon2`, `bcrypt`); of this module only
+`internal/verdicts`.
 
 #### Out, and residuals
 
@@ -1409,10 +1423,10 @@ both instants: issued before expiry, expiry after now and at most 30 days after 
    covers the whole string under `token.<Purpose>`, so a reset token is never a
    verification token, even in one table. A keyed digest permits no precomputation; a
    password KDF on a random value would only be a denial-of-service lever.
-4. **A presented token** is digested only if it is 22 to 256 printable ASCII bytes starting
-   with `Prefix`; anything else is `ErrInvalidToken` without a store call. The bound is
-   wider than what `Issue` mints so that imported secrets verify; 22 is the shortest
-   spelling of 128 bits.
+4. **A presented token** is digested only if it is 22 to 256 printable ASCII bytes other
+   than the space (0x21 to 0x7E), starting with `Prefix`; anything else is
+   `ErrInvalidToken` without a store call. The bound is wider than what `Issue` mints so
+   that imported secrets verify; 22 is the shortest spelling of 128 bits.
 5. **`Issue`** calls `Replace` or `Insert` as `Older` says, then logs, and returns the
    plaintext only if both succeed.
 6. **`Consume` and `Check`** compute one digest per ring key and require the returned record
@@ -1871,14 +1885,17 @@ whose every request fails.
 3. **No redirect is followed**; a 3xx is the response. A redirect would send a token or
    client secret to a host nobody configured. Through `HTTP()` a 3xx whose `Location` does
    not parse is an error and not a response: `net/http` parses the header before it asks the
-   redirect rule (measured with Go 1.26.12 and 1.27.5).
+   redirect rule (measured with Go 1.26.12 and 1.27.5). On a 307 or 308 `net/http` also calls
+   the request's `GetBody` before it asks that rule, and an error of `GetBody` comes in place
+   of the response.
 4. TLS 1.2 or later, verified. `Timeout` covers the whole exchange, body included.
 5. `Do` returns the body in memory; a status outside 2xx is not an error; a body over the
    cap is an error and no response. Its error names method, scheme and host, never path,
    query or user info. Through `Do` and `HTTP()` alike, an error of the request body and the
    cause that ended the context come from the caller: one that carries a sentinel of this
    module, `store.ErrNotFound` apart, is kept as text only, so a shared context that ended because one request was
-   refused does not make another read as refused.
+   refused does not make another read as refused. The one exception is the `GetBody` error of
+   rule 3: through `HTTP()` it keeps the sentinel it carries.
 6. **Connection bounds are fixed**, because `net/http` dials on a context that outlives the
    request, so `Timeout` alone lets a stalled handshake keep a socket for ever: dial and
    TLS handshake the smaller of `Timeout` and 10s; idle timeout 90s; 100 idle connections,
@@ -1970,8 +1987,8 @@ URL redacts before logging.
 
 **Proof.** Named attack tests dial private, loopback and metadata addresses against a live
 listener, rebind a name between lookup and dial, send cleartext, set proxy variables, change
-the default transport, redirect with every 3xx code, exceed body and header caps, stall a
-handshake and dial past a pinned address. A table covers each refused block and embedded
+the default transport, redirect with 301, 302, 303, 307 and 308, exceed body and header
+caps, stall a handshake and dial past a pinned address. A table covers each refused block and embedded
 form. Two unexported seams (resolver, post-check hook) keep the tests off the network. Fuzz
 targets: `ParseHTTPSURL` and `PublicAddr` (an accepted address is never non-public, nor is
 any IPv4 address it embeds).
@@ -1979,9 +1996,11 @@ any IPv4 address it embeds).
 ### 6.9 `jwtx`: typed JSON Web Tokens
 
 `jwtx` mints and verifies JSON Web Tokens, one typed issuer and verifier per
-token family, with the algorithm bound to the key, every claim required and a
-required maximum lifetime (RFC 8725). It never reads an unverified token, never
-fetches a key, never encrypts and never decides whether a session is live.
+token family, with the algorithm bound to the key, the claims `iss`, `aud`,
+`sub`, `jti`, `iat`, `exp` and `gav` required, `sid`, `nbf`, `auth_time` and
+`amr` optional, and a required maximum lifetime (RFC 8725). It never reads an
+unverified token, never fetches a key, never encrypts and never decides whether
+a session is live.
 
 #### Shape
 
@@ -2030,7 +2049,8 @@ family, a `T` that is not a struct or names a reserved claim in any letter case
 anywhere in `T` that versions of Go could read differently (a name is ASCII
 letters, digits, `_`, `-` and `.`, or none; the options are `omitempty`,
 `omitzero` and `string`; so `embed`, with which Go 1.27 writes the members of a
-field into the payload and Go 1.26 does not, is refused), and key sets that are
+field into the payload and Go 1.26 does not, is refused; a type that writes and
+reads its own JSON may have any tag, since nothing reads it), and key sets that are
 empty, repeat an id, hold two active keys or a wrong key type, RSA under 2048 bits
 or with a modulus or exponent `crypto/rsa` verifies nothing under, a non-P-256 or
 off-curve ECDSA key, an Ed25519 key that is short or of small order (anyone can sign under
@@ -2071,9 +2091,10 @@ stand for the session: ask `VerifyFamily`.
 Compact JWS. Header `alg`, `kid`, `typ`; `gav` = 1 is the format version;
 `aud` a string; times in whole seconds; ECDSA signatures are 64-byte `R || S`. A signature can
 have variants, so token bytes are not an identifier: use `jti`. A retired key
-stays verify-only for the longest lifetime (a rollback to a set without the new
-`kid` refuses the new tokens); a `gav` change is accepted beside
-the old one for one lifetime. No stores, no audit events (its callers emit).
+stays verify-only until the longest lifetime plus the leeway has passed (a
+rollback to a set without the new `kid` refuses the new tokens); a `gav` change is accepted beside
+the old one for one lifetime. No stores, no audit events: a token that `Verify`
+refuses records no event, in `httpmw`, `session` or anywhere else.
 Dependencies: standard library, `keyring`, `amr`; `Issue` signs through
 `crypto.Signer`, so a key may live in a key management service.
 
@@ -2160,7 +2181,7 @@ type Config struct { // every field required
 	Ring       *keyring.Ring
 	Audit      audit.Logger
 	Policy     amr.Policy
-	Lifetime   time.Duration // absolute: 1 minute to 366 days
+	Lifetime   time.Duration // absolute: 1 minute to 366 days; does not bound an adopted session, which brings its own ExpiresAt
 	Idle       time.Duration // 1 minute to Lifetime
 	Deadline   time.Duration // 100ms to 30s, for one mint, refresh, re-authentication or restamp
 	TouchEvery time.Duration // above 0 and at most Idle/2, or NoTouch
@@ -2190,6 +2211,39 @@ func (m *Manager) Purge(ctx context.Context, p Purger, subject string, now time.
 func (m *Manager) Sweep(ctx context.Context, r Rotator, now time.Time) (int, error)
 func (m *Manager) Adopt(ctx context.Context, st Store, req AdoptRequest, now time.Time) (bool, error) // a session of another system, once
 func (m *Manager) Revocation() Revocation
+
+// Session is a verified family as the application may see it.
+type Session struct {
+	Family     string
+	Subject    string
+	Methods    []amr.Method
+	Proofs     []amr.Proof // the credentials the sign-in and later steps proved
+	AuthTime   time.Time
+	CreatedAt  time.Time
+	ExpiresAt  time.Time
+	IdleAt     time.Time // the earlier of ExpiresAt and the instant it ends unused
+	Generation uint64
+	Attrs      Attrs
+	FederatedStandIn bool // Record.FederatedStandIn
+}
+
+// Issued carries a token that left the process only after activation.
+type Issued struct {
+	Token    keyring.Secret
+	Session  Session
+	Replaced string // the family ended by Mint, "" if none
+}
+
+// Info is one row of a device list.
+type Info struct {
+	Family     string
+	Methods    []amr.Method
+	AuthTime   time.Time
+	CreatedAt  time.Time
+	LastSeenAt time.Time
+	ExpiresAt  time.Time
+	FederatedStandIn bool // Record.FederatedStandIn
+}
 
 type MintRequest struct {
 	Subject  string          // 1 to 255 bytes, opaque
@@ -2233,17 +2287,26 @@ var (
 	ErrConflict       = errors.New("session: conflict")        // SetAttrs lost a compare-and-set
 	ErrPurged         = errors.New("session: subject purged")  // from Store.Create
 )
+
+// RefusedError matches ErrRefused and carries why.
+type RefusedError struct {
+	Code   string       // Admission.Code
+	Reason audit.Reason // not_active, not_admitted, factor_required, credential_changed, mint_raced or unknown
+}
 ```
 
 Nothing has a default. `New` refuses a nil ring or logger, a policy with no
 factors, a bound outside its range and a zero mode. A nil or zero `Manager`
-errors on every method. A zero `Phase`, `Verdict` or `RotateOutcome` refuses; a
+errors on every method that returns an error; its `Revocation` is the zero value,
+which `httpmw` refuses. A zero `Phase`, `Verdict` or `RotateOutcome` refuses; a
 stored zero `State` or `TokenState` is a store fault. A request lacking a required field is a programming error with no store call (`Since` is empty, and
 required to be, only with a `Ticket`); an empty `Added` is refused (`credential_changed`), also with no store call. `Verify` demands `Toucher` on every call unless
 `NoTouch`; `Refresh` and `Sweep` error under `NoRotation`. `Admit` and reader
 errors are infrastructure failures, never a refusal, a pass or "holds nothing";
 the reader reads the writer. A mint for a purged subject is refused. `Attrs` prints, logs
-and marshals its version and length, never its data.
+and marshals its version and length, never its data, except under the verbs `%p`
+and `%w`: `fmt` calls no method for those and prints the fields, and `go vet`
+reports both.
 
 #### Records, rotation and policy values
 
@@ -2285,7 +2348,7 @@ type Record struct {
 	FederatedStandIn bool
 	AuthTime     time.Time
 	CreatedAt    time.Time
-	ActivateBy   time.Time // CreatedAt + Config.Deadline; a pending family cannot be activated at or after it
+	ActivateBy   time.Time // the instant of Mint or Adopt + Config.Deadline; a pending family cannot be activated at or after it
 	LastSeenAt   time.Time
 	ExpiresAt    time.Time // absolute; never extended
 	RevokedAt    time.Time
@@ -2435,7 +2498,8 @@ const NoGrace time.Duration = -1
 
 // Rotating sets the grace window (NoGrace, or 1s to 10s), the clock skew
 // tolerated between instances (0 to 5s) and the most rotations one family may
-// make (1 to 1000000); the refresh after the last one ends the family.
+// make (1 to 1000000); the refresh after the last one ends the family. A
+// re-authentication or a restamp counts as a rotation.
 func Rotating(grace, skew time.Duration, maxRotations int) RotationPolicy
 
 // NoTouch declares that a request never writes: idle time runs from creation
@@ -2476,8 +2540,9 @@ fingerprint and its epoch are the fence while that revoke is late or lost.
   tokens: one signed under a ring key the instance lacks has a `kid` it does not
   know, and `jwtx` refuses it, so the request is `Unauthorized` and not
   `Unavailable`. That ends no session. A session that has ended or is past a limit is refused all the same, and
-  where only the attributes cannot be read, so is one whose credentials changed, and
-  a token that was rotated away still ends its session.
+  where only the attributes cannot be read, `Verify`, `VerifyFamily` and `Refresh` still
+  refuse one whose credentials changed, while `Reauthenticate`, `Restamp` and
+  `ConfirmTicket` answer a fault. A token that was rotated away still ends its session.
 - The application raises the epoch in the same unit as every credential change:
   set, change, reset, invalidation, removal, enrolment, linking, a clone mark
   set or cleared. It only rises. Zero, like an unanswered kind, is an
@@ -2512,23 +2577,23 @@ measured by the manager as well as carried in the context, so a slow account
 check cannot stretch it; past it is an infrastructure failure. `Activate` receives `now` plus the elapsed time and is
 never called late, so an old pending row cannot be activated and the grace
 window starts when the successor becomes current. Undoing writes run without the
-caller's cancellation, so a hung-up client leaves nothing half-made. Instants
-are truncated to microseconds.
+caller's cancellation. What a hung-up client leaves cannot be used: a pending
+family or a pending successor may remain. Instants are truncated to microseconds.
 
 Every reading of the credential state is judged in this order, stopping at the
 first failure:
 
-1. its fingerprint verifies against the reference (`Since`, the stored stamp, or
+1. every proof is held and not suspended;
+2. `Policy.Backed(methods, proofs, state)`;
+3. its fingerprint verifies against the reference (`Since`, the stored stamp, or
    for a restamp the first reading); an empty reference verifies nothing;
-2. every proof is held and not suspended;
-3. `Policy.Backed(methods, proofs, state)`;
 4. where asked, `Admit` answers admit;
 5. the methods meet the higher of the floor and `Require`. A named waiver with a
    `Federated` method lowers the floor only, never `Require`.
 
 The order matters: a changed credential is judged before the floor, so a refresh
 that finds both refuses without revoking. A stamp written by a step comes from a
-reading that just passed item 1, never a later one. The application answers `FederatedStandsIn`, at every
+reading that just passed item 3, never a later one. The application answers `FederatedStandsIn`, at every
 phase, only while the provider's setting allows the stand-in at the moment `Admit` is asked;
 `AdmitRequest.Proofs` names the link, and so the provider. At a sign-in phase it also needs the decision
 made at the provider callback, never the method set, or a held factor would be skipped; the callback's
@@ -2542,8 +2607,8 @@ the family rests on, so the answer can differ by provider, and `Session` and `In
 
 #### Mint order
 
-1. The request is complete; `Replaces` is read and kept only if live and the
-   subject's own.
+1. The request is complete; `Replaces` is read and kept unless it is revoked or
+   expired, and only if it is the subject's own; an idle or pending one is kept.
 2. Read the state; items 1 to 3.
 3. `Admit`; items 4 and 5.
 4. `Create` the family and token pending, `ActivateBy = now + Deadline`.
@@ -2580,7 +2645,7 @@ or subject) answers as not found. Both hold wherever a record is read by what a
 caller presented, `Replaces` included; either is a store fault in the answer of
 `List`. `End` needs only the ids. A refusal writes nothing. A rotated token is
 refused here; only `Refresh` judges reuse. A failed `Touch` fails the call. A
-limit is not reached until its instant has passed, and a clock that moved back
+session is valid until each limit, not at it, and a clock that moved back
 neither refuses a session nor moves its recorded visit back.
 `Admit` and the floor are not applied per request: the floor moves only with
 what the fingerprint covers, and blocking an account revokes its sessions.
@@ -2654,8 +2719,9 @@ before the change, or a stolen session could restart, with each change, every wi
 
 The modifier leaves with its assertion. `mfa` says that one assertion verified the user, and a session
 does not record which of its passkeys made it. So `mfa` stays in `Methods` in two cases only: `UserVerified`
-names a passkey, one of `Proofs`, that gave it in this request, or the record has `mfa` and every passkey it
-records is still among the proofs. Otherwise it is dropped, and the methods that are left are judged as
+names a passkey, one of `Proofs`, that gave it in this request, or the record has `mfa`, records at least
+one passkey, and every passkey it records is still among the proofs. Otherwise it is dropped, and the
+methods that are left are judged as
 always. A session with two passkeys that loses one therefore loses `mfa` too, whichever it was, until a
 request names an assertion that verified the user. A record without `mfa` lends none, because another request
 of the session may have dropped it: a request that was built before that, or is made again after `ErrRetry`,
@@ -2742,7 +2808,9 @@ token and needs no key. So a backfill can run any number of times: a session tha
 was ended, erased or re-keyed here is never adopted again, after a promotion, after
 the first key was retired, and when instances with different rings run at once, since
 the id is the primary key of the families. It answers false for one that was moved
-before, for an expired one and for a purged subject. A store forgets a family once
+before, for an expired one, for a purged subject and for one that a revoke ended
+during the call. After an error a rerun answers false once the family was written: a
+person whose session was left half-way signs in again. A store forgets a family once
 `ExpiresAt` has passed, and `Adopt` refuses to move one from then on, which is why
 that instant is the same on every run. The id tells whoever reads it nothing about a
 token of 128 random bits; it is no digest to look a token up by, and a token from a
@@ -2758,16 +2826,21 @@ on error and is never used by the minting calls. Access-token holders read
 methods and authentication time from the record when they have it. `Stateless(max)` trusts an
 access token until `exp`, so an ended session works for at most `max` plus the
 verifier's leeway; a verifier with a longer lifetime is refused at start. In
-both modes `exp` never passes the family's `ExpiresAt`.
+both modes the library does not tie `exp` to the session: set `Claims.ExpiresAt`
+to the earlier of `now` plus the issuer's `Lifetime` and `Session.ExpiresAt`.
 
 #### Atomic store methods
 
 Every method that changes a family first updates its row, which takes the lock;
 the lock order is subject, then family.
 
-- `Create`: family and token together or not; never beside a tombstone.
+- `Create`: family and token together or not; never beside a tombstone. It answers
+  `ErrPurged` for a purged subject and `store.ErrDuplicate` for a held family id or
+  digest.
 - `Get`, `Lookup`: one snapshot; `Lookup` compares digests as bytes. `List`: one
-  snapshot of a subject's live families, attributes left out.
+  snapshot of a subject's live families, attributes left out. In Redis it is two
+  reads: a family that begins between them can be missing, so the list can be
+  empty when that family replaces the only one.
 - `Activate`: one winner; never on a revoked or late family.
 - `Rekey`: compare-and-set on the generation.
 - `Revoke`: subject-scoped, one decision on the family row.
@@ -2789,16 +2862,16 @@ up to the database: on SQLite one holder on a second connection can keep it wait
 
 #### Persisted formats
 
-| Value               | Form                                                                                                                       | Rotation                             |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
-| token               | 32 random bytes, base64url; never stored                                                                                   | -                                    |
-| token digest        | `keyring.Digest` of the string, purpose `session.token`                                                                    | a removed key refuses                |
-| family id           | 16 random bytes, base64url; adopted: of SHA-256 over `Frame("go-auth/session/adopted/v1", token)`                          | -                                    |
-| fingerprint         | base64url `keyring.Digest`, purpose `session.fingerprint`                                                                  | a removed key ends sessions under it |
-| sealed successor    | purpose `session.successor`, bound to family and both digests                                                              | unopenable: retry; no key: a fault   |
-| sealed attributes   | purpose `session.attrs`, bound to subject, family, version                                                                 | a removed key fails the session      |
-| record              | methods, proofs (kind and id), the stand-in flag, microsecond instants                                                     | input kinds are never renumbered     |
-| confirmation ticket | `keyring.Sealed`, `session.confirm`, AD `Frame(subject, family)`; version 1, generation, expiry, fingerprint, added proofs | lives at most 15 minutes             |
+| Value               | Form                                                                                                                       | Rotation                                                                                                          |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| token               | 32 random bytes, base64url; never stored                                                                                   | -                                                                                                                 |
+| token digest        | `keyring.Digest` of the string, purpose `session.token`                                                                    | a removed key refuses                                                                                             |
+| family id           | 16 random bytes, base64url; adopted: of SHA-256 over `Frame("go-auth/session/adopted/v1", token)`                          | -                                                                                                                 |
+| fingerprint         | base64url `keyring.Digest`, purpose `session.fingerprint`                                                                  | a removed key ends no family: a check of the stamp faults, and a token whose own digest names that key is unknown |
+| sealed successor    | purpose `session.successor`, bound to family and both digests                                                              | unopenable: retry; no key: a fault                                                                                |
+| sealed attributes   | purpose `session.attrs`, bound to subject, family, version                                                                 | a removed key fails the session                                                                                   |
+| record              | methods, proofs (kind and id), the stand-in flag, microsecond instants                                                     | input kinds are never renumbered                                                                                  |
+| confirmation ticket | `keyring.Sealed`, `session.confirm`, AD `Frame(subject, family)`; version 1, generation, expiry, fingerprint, added proofs | lives at most 15 minutes                                                                                          |
 
 The digest is over the token string, so existing tokens of 22 to 128 base64url
 characters can be adopted (`Adopt`). Deploy a key verify-only everywhere before making it
@@ -2849,7 +2922,8 @@ worth an alert. A refusal that cannot be recorded keeps its sentinel and
 also matches `audit.ErrNotRecorded`; a grant that cannot be recorded is not
 handed out and a removal stands, both returning only `ErrNotRecorded`. An error of a store or a callback
 that carries a sentinel of any package but `store.ErrNotFound` is kept as text only, so an outage matches
-none of them; `ErrPurged` alone, from `Create`, is an answer.
+none of them. From `Create`, `ErrPurged` is an answer, and to `Adopt` so is `store.ErrDuplicate`, unless
+another sentinel is beside it.
 
 Dependencies: standard library, `keyring`, `audit`, `store`, `amr`.
 
@@ -2879,8 +2953,9 @@ Dependencies: standard library, `keyring`, `audit`, `store`, `amr`.
 #### How it is proven
 
 `sessiontest` runs on the in-memory store, SQLite, Postgres and Redis, forcing
-interleavings through the harness seam (rotate, activate and re-key against
-revoke, purge and each other; create inside and outside a caller's
+interleavings through the harness seam (rotate and activate against revoke,
+purge, re-key and each other; re-key against another re-key and the revoke of
+its family; create inside and outside a caller's
 transaction), including revocation against a holder rotating without pause.
 Mutant stores that must fail cover each condition of the state machine, the
 tombstone, subject scoping and locking, lock order, digest comparison and
@@ -3008,8 +3083,9 @@ host; a present and empty `Origin` or `Sec-Fetch-Site`; a second header of eithe
 that repeats a `Host` which is none, such as `a:0`.
 
 A refusal stands even if its event fails, and `Refuse` gets the logging error; it writes the response,
-and one that writes nothing leaves an empty 200 with the handler still not called. The lenient guard's
-reason is `fetch_site` when the header was present, else `origin`; the strict guard's is `origin` for
+and one that writes nothing leaves an empty 200 with the handler still not called. A second header of
+either name is the reason of that header. Otherwise the lenient guard's reason is `fetch_site` when
+`Sec-Fetch-Site` was present, else `origin`; the strict guard's is `origin` for
 the `Origin` rule and `fetch_site` otherwise. A guard stands before every unsafe cookie-reachable
 route, sign-in and sign-out included, or a cross-site form signs a visitor into the attacker's
 account.
@@ -3067,7 +3143,8 @@ one, whose configuration has no such answer, `Unauthorized`.
 
 Persisted formats and stores: none of its own (the stores are `session`'s; the cookie value and bearer
 header are opaque here). Audit: `RequestRefused` with `origin` or `fetch_site`, no header value;
-authentication refusals come from `session`. Depends on the standard library, `keyring`, `audit`,
+a refused access token (signature, claims, missing `sid`) records no event, and the refusals `session`
+makes are recorded there. Depends on the standard library, `keyring`, `audit`,
 `amr`, `session`, `jwtx`; no router, no WebAuthn library.
 
 Deliberately out: CSRF tokens, CORS and Content-Type rules (`SameSite` plus the guard answer CSRF);
@@ -3133,7 +3210,10 @@ func SafeReturnPath(s string) bool
 // Subject and Session (Link only), ReturnTo, LoginHint, AppData (at most 2 KiB).
 // Callback: Request, Route (provider id of the matched redirect URI, "" on a shared one),
 // Subject and Session of a live session presented with the request.
+// Begun: RedirectURL, Binding (the cookie that binds the flow to the browser).
 // Result: Verified, Purpose, Subject, Session, ReturnTo, AppData, Tokens, Clear.
+// Tokens: Access, Refresh, IDToken, AccessExpiresAt, RefreshExpiresAt.
+// Endpoints: Authorization, Token, User, Emails (empty only with NeverProven).
 
 type Verified struct {
 	ProviderID, Issuer, Subject, Tenant            string // Issuer concrete; Subject never empty
@@ -3147,6 +3227,8 @@ type Verified struct {
 
 var ErrRefused, ErrInvalidCallback, ErrNoEndSession error
 // *ProviderError matches ErrInvalidCallback: a bound, unspent flow got a provider error.
+// ProviderError: Code, Purpose, AppData (returned from the BeginRequest), Clear (expires the
+// binding cookie; send it).
 ```
 
 Every zero value refuses: client, result, callback and every enum. `Handoff`
@@ -3187,12 +3269,13 @@ anything is read, spent or sent. Provider `Tokens` are returned only with
   end. The error names the list and the place of the entry, such as
   `RefusedTenants[0]`, and never its value;
 - an algorithm outside RS256/384/512, PS256/384/512, ES256/384/512, EdDSA;
-- `OIDC` with `Endpoints` or `PrimaryVerifiedEmail`;
+- `OIDC` without the `openid` scope or without `Algorithms`, or with `Endpoints` or
+  `PrimaryVerifiedEmail`;
 - `OAuth2` with a tenant template, `ClientAuthDiscovered`, a claim-based email
-  proof, any authority, or a missing authorization, token or user endpoint; with
-  authorization or token endpoint off the issuer's origin; and, when
-  `RequestChosen`, user or emails endpoint off it. Nothing signed binds that
-  profile's issuer, so its endpoints must;
+  proof, any authority, or a missing authorization, token or user endpoint; without
+  an emails endpoint unless the proof is `NeverProven`; with authorization or token
+  endpoint off the issuer's origin; and, when `RequestChosen`, user or emails endpoint
+  off it. Nothing signed binds that profile's issuer, so its endpoints must;
 - `SharedRedirect` without `RequestChosen`; `ExternalEntry` with it;
   `SharedRedirectWithoutIssuer` without `SharedRedirect` or with
   `ResponseIssuerRequired`.
@@ -3345,9 +3428,10 @@ package's, with `ClockSkew` as the only tolerance and `IssuerAliases` as the onl
 3. `iss` is the issuer, an alias or the filled template, and equals the response
    `iss` after aliases. Under a template an `iss` that does not fit it finds no key,
    so the refusal is recorded as `signature`.
-4. `aud` contains the client id; `azp`, whenever present, equals it and is
-   required with several audiences. Other audiences are accepted when `azp`
-   matches, a stated departure from OIDC Core 3.1.3.7 step 3.
+4. `aud` contains the client id; `azp`, when it is a non-empty string, equals it.
+   Any other `azp` counts as missing, and one is required with several audiences. Other
+   audiences are accepted when `azp` matches, a stated departure from OIDC Core 3.1.3.7
+   step 3.
 5. `exp` required, `now < exp + skew`.
 6. `iat` required, not in the future and not before the flow began, within skew.
 7. `nbf`, if present, not in the future beyond skew.
@@ -3395,7 +3479,8 @@ which serves logs and the choice whether to retry.
   that asked for them. A heavier document is used and not kept. A provider over its
   share loses its own; when the whole is full the provider that holds the most gives
   way; a document two providers use leaves with neither of them alone. What is too
-  old leaves with the next call.
+  old leaves with a later call that reads or stores a document; reads sweep at most once
+  a minute.
 - An unfitting key set is refetched at most once a minute per provider and URL, so
   one connection cannot spend another's refetch. While the last request for the set
   failed, whichever connection made it, a token whose key the newest set lacks is an
@@ -3449,7 +3534,7 @@ purpose or reason). Written with `audit.Record`: an unrecorded `Begin` or
 `Complete` hands out nothing; a refusal keeps its sentinel and also matches
 `audit.ErrNotRecorded`; a taken flow stays spent. Dependencies: `go-oidc/v3`
 (pinned), `go-jose/v4`, `x/oauth2` only through `go-oidc` (this package never calls
-it), standard crypto, and `keyring`, `audit`, `store`, `httpx`.
+it), standard crypto, and `keyring`, `audit`, `store`, `httpx`, `internal/verdicts`.
 
 #### Out, and residuals
 
@@ -3526,6 +3611,10 @@ const (
 	Recovery              // an exchange that has spent a recovery code; only Advance makes one
 )
 
+// String returns the audit name: sign_in, federated_sign_in, step_up, recovery. It is empty for
+// ClassUnset and for a number that is no class.
+func (c Class) String() string
+
 // Record is one open challenge.
 type Record struct {
 	ID            string
@@ -3534,7 +3623,7 @@ type Record struct {
 	Class         Class
 	Action        string // step-up only: the one action it authorises
 	Session       string // step-up only: the session family it belongs to
-	Stage         string // the application's step name, empty until a step sets one
+	Stage         string // the application's step name, empty until Start or a step sets one
 	Methods       []amr.Method
 	Proofs        []amr.Proof
 	Since         amr.Fingerprint
@@ -3660,11 +3749,33 @@ type Proven struct {
 	Proof   amr.Proof
 }
 
+// StartRequest opens a challenge.
+type StartRequest struct {
+	Subject string
+	Class   Class
+	Action  string          // required for StepUp, empty otherwise
+	Session string          // required for StepUp, empty otherwise
+	Proven  []Proven        // required except for StepUp
+	Since   amr.Fingerprint // required except for StepUp: read before the first proof
+	Stage   string          // empty for an ordinary second step
+	Facts   []byte
+}
+
+// Handoff is what the client returns with its next proof.
+type Handoff struct {
+	Token     keyring.Secret
+	ID        string
+	ExpiresAt time.Time
+}
+
 // Expect states what an endpoint serves; the zero value refuses everything.
 type Expect struct{ /* unexported */ }
 func ExpectSignIn() Expect                      // SignIn, FederatedSignIn; in Peek and OpenRecovery also Recovery
 func ExpectStepUp(action, session string) Expect // only StepUp for this action and session
 func (e Expect) At(stage string) Expect          // without it only a challenge with no stage
+
+// Record returns a copy of the challenge the attempt was spent on.
+func (a Attempt) Record() Record
 
 func (m *Manager) Start(ctx context.Context, st Store, req StartRequest, now time.Time) (Handoff, error)
 func (m *Manager) Peek(ctx context.Context, st Store, token keyring.Secret, e Expect, now time.Time) (Record, error) // spends nothing
@@ -3738,7 +3849,7 @@ so, with `Input: amr.RecoveryInput`.
 Each would open a hole silently, so none returns a sentinel: an empty `Subject`; an unset class,
 `Recovery`, or an unused class at `Start`; a missing `Since` outside `StepUp`; an empty `Subject`,
 `Session` or `Action` at `SpendOneShot` (they would merge counters or authorise no action); a
-`RecoveryInput` proof on an attempt not from `OpenRecovery` (it would spend the sign-in budget on recovery
+`RecoveryInput` proof on a sign-in attempt not from `OpenRecovery` (it would spend the sign-in budget on recovery
 codes); a `RecoveryInput` proof at `Start` (it would never meet the `Recovery` budget); any other proof on an
 attempt from `OpenRecovery` while the challenge is a sign-in, so until a recovery code is spent (one factor
 could be guessed on two budgets); `Action` or `Session` present on a sign-in class or absent on `StepUp`;
@@ -3752,7 +3863,8 @@ nothing; an incomplete credential state.
 #### Errors
 
 `Peek`, `Open` and `OpenRecovery` answer a malformed, unknown or expired token, a class, action, session or
-stage the `Expect` does not accept, and an exhausted challenge, all with `ErrInvalidChallenge`. A full
+stage the `Expect` does not accept, a live record of a class this process declares `Unused()` (another
+release beside it may write one), and an exhausted challenge, all with `ErrInvalidChallenge`. A full
 counter is `*LockedError`. A lost compare-and-set is `ErrInvalidChallenge`; a method already recorded
 (other than `mfa`) is `ErrProofRequired`, since a second code from one sheet is not a second proof. A store
 failure matches no sentinel, and one that carries a sentinel of any package but `store.ErrNotFound` is kept
@@ -4012,8 +4124,9 @@ The replay guard is keyed on the time step, never the string.
 
 A success clears the count. `Confirm` follows the same order on the pending record, reseals it as
 `Enabled` and calls `Enable` with the matched step, so the confirming code cannot be used again. Failures
-on a pending record never touch the current one. `totp_disabled` is logged whenever this call's count
-reached `MaxFailures` and the call did not clear it, so a replayed code sent last cannot disable silently.
+on a pending record never touch the current one. `totp_disabled` is logged whenever this call took the last
+place of the current record and did not then clear the count, so a replayed code sent last cannot disable
+silently.
 A record that another `Confirm` has just promoted is the current one, and a late attempt at it counts there:
 a `Confirm` whose attempt took the last place and did not succeed therefore reads `Current` once more,
 detached from the request's cancellation, to learn whether it disabled that record.
@@ -4030,16 +4143,16 @@ it moves an existing enrolment, and `totp_confirmed` would claim a proof nobody 
 
 #### Atomic store methods
 
-| Method               | Guarantee                                                                                                                                                                                 |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PutPending`         | replaces the pending record, never the current one                                                                                                                                        |
-| `Pending`, `Current` | the unexpired pending record; the enabled or disabled one; an error is never "none"                                                                                                       |
-| `CountAttempt`       | adds a failure only below `max`, on a live pending or enabled record; an enabled one reaching `max` is disabled in the same statement                                                     |
-| `AdvanceStep`        | only a step greater than `LastStep`, on enabled or disabled; sets enabled, zero failures (a disabled record is reached only by an attempt counted before a later one took the last place) |
-| `Enable`             | promotes that pending id over the current record, all or nothing, one winner                                                                                                              |
-| `Reseal`             | replaces the sealed bytes only while they equal the old ones                                                                                                                              |
-| `Delete`             | removes both slots                                                                                                                                                                        |
-| `Insert`             | writes the current slot only when empty                                                                                                                                                   |
+| Method               | Guarantee                                                                                                                                                                                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PutPending`         | replaces the pending record, never the current one                                                                                                                                                                       |
+| `Pending`, `Current` | the unexpired pending record; the enabled or disabled one; an error is never "none"                                                                                                                                      |
+| `CountAttempt`       | adds a failure only below `max`, on a live pending or enabled record; an enabled one reaching `max` is disabled in the same statement                                                                                    |
+| `AdvanceStep`        | only a step greater than `LastStep`, on enabled or disabled; sets enabled, zero failures (a disabled record is reached by the attempt that itself took the last place, or by one counted before a later attempt took it) |
+| `Enable`             | promotes that pending id over the current record, all or nothing, one winner                                                                                                                                             |
+| `Reseal`             | replaces the sealed bytes only while they equal the old ones                                                                                                                                                             |
+| `Delete`             | removes both slots                                                                                                                                                                                                       |
+| `Insert`             | writes the current slot only when empty                                                                                                                                                                                  |
 
 #### Persisted formats
 
@@ -4157,6 +4270,7 @@ func FingerprintInputs(current ...Status) amr.Inputs
 var ErrInvalidCode error // wrong, spent, malformed or unenrolled alike
 ```
 
+`Generated` carries the sheet id and the codes (`[]keyring.Secret`, in four groups of four), shown once.
 `Verified` carries subject, method, proof (`RecoveryInput`, the sheet id), remaining and instant.
 
 #### Behaviour
@@ -4420,11 +4534,14 @@ type CloneSuspectedError struct {
 
 `New` refuses an empty relying party, a nil `Audit`, an incoherent RP ID and origin set, and an origin
 that is not written as a browser writes it (a default port, for instance); every
-method of a nil or zero `RP` returns a plain error. `RegistrationOptions` holds `Kind`, `Purpose`
+method of a nil or zero `RP` but `ID` returns a plain error. `RegistrationOptions` holds `Kind`, `Purpose`
 (required) and `Conditional` (passkeys only); `SecondFactorOptions` holds `Purpose`, `RequireUV` and
 `TrustUserVerification`, which says the application verified another factor of this subject in the same
 exchange. A required `Audit` makes an existing `New` fail at run time while an API diff shows only an
 added field, so the change is declared as breaking.
+
+`BeginSecondFactor` for a subject with no credential of this RP ID is `ErrInvalidCredentials` with a
+`webauthn_refused` event; it writes no flow and creates no handle.
 
 A passkey's input id is its credential id followed by `CreatedAt` in microseconds, truncated before the
 insert. An authenticator chooses its credential id, so the id alone is not new on every change: removing
@@ -4463,8 +4580,9 @@ addition:
    counter does not advance past a non-zero stored one is marked. A marked credential stays refused.
    Backup eligibility comes from the stored credential.
    - For an imported credential it was never recorded. An assertion records it and adopts the credential,
-     unless the stored counter is not zero and the assertion claims backup eligibility: then only the
-     counter is recorded, and the credential keeps its imported version and its stored backup flags.
+     unless the stored counter is not zero and the assertion claims backup eligibility: then the counter and
+     the last use are recorded, and `UVInitialized` as for any credential under `TrustUserVerification`, but
+     the credential keeps its imported version and its stored backup flags.
    - Until it is adopted, an imported credential with a non-zero counter is judged device-bound, whatever
      its row or the assertion says. So a copy of its key cannot exempt itself, and the real key is not
      refused for what the copy claimed.
@@ -4562,7 +4680,8 @@ addition:
 - `MarkCloneSuspected`: one update; `store.ErrNotFound` when no row matches. Its context is not ended by
   the request (rule 12).
 - `HandleStore.Ensure`: create-if-absent; a handle held by another subject is an error and is never moved.
-- `HandleStore.Subject`: exact byte comparison.
+- `HandleStore.Subject`: exact byte comparison; `store.ErrNotFound` when no subject holds the handle, and no
+  other answer means that.
 
 No method takes `now`: a write carries its time in its arguments and none decides expiry.
 
@@ -4586,7 +4705,7 @@ error. An infrastructure failure or a programming error emits nothing.
 
 #### Dependencies
 
-`github.com/go-webauthn/webauthn` (pinned exactly); `store`, `amr`, `audit`.
+`github.com/go-webauthn/webauthn` (pinned exactly); `store`, `amr`, `audit`, `internal/verdicts`.
 
 #### Out, and residuals
 
@@ -4679,6 +4798,18 @@ func HasBearer(r *http.Request) bool
 // NotBefore and Ext.
 func (t Token) HasScopes(required ...string) bool
 
+// An identifier is a canonical https URL, http only on a loopback host, without user info,
+// query or fragment.
+type ResourceConfig struct {
+	Resource              string   // required, an identifier
+	AuthorizationServers  []string // required, at least one identifier
+	ScopesSupported       []string // required, at least one RFC 6749 scope token, no duplicates
+	ResourceName          string   // optional
+	ResourceDocumentation string   // optional; the rule of an identifier, and https only
+}
+
+type ErrorCode string // NoErrorCode (refused), InvalidToken, InsufficientScope
+
 func NewResource(cfg ResourceConfig) (*Resource, error)
 func (r *Resource) Metadata() []byte
 func (r *Resource) MetadataURL() string
@@ -4690,9 +4821,12 @@ var ErrInvalidToken = errors.New("oauthrs: invalid token")
 ```
 
 Every zero choice is refused at construction, because a default would answer a security question nobody
-asked; so are empty credentials and ones holding CR or LF. `ErrorCode` is `invalid_token` or
-`insufficient_scope`; its zero value is refused by `WriteChallenge`. Calls on nil or zero values return
-a plain error and write nothing. Credentials are plain strings, since the package compiles only the
+asked; so are empty credentials and ones holding CR or LF. `InvalidToken` is
+`invalid_token` and `InsufficientScope` is `insufficient_scope`; the zero `ErrorCode`, `NoErrorCode`, is
+refused by `WriteChallenge`.
+`Verify`, `WriteChallenge` and `WriteAuthRequired` on a nil or zero value return a plain error and write
+nothing. `Metadata`, `MetadataURL` and `MetadataPath` have no error to return: they panic on a nil `Resource`
+and answer empty on a zero one. Credentials are plain strings, since the package compiles only the
 standard library; Basic authentication form-encodes them first (RFC 6749 section 2.3.1). The new
 required values break every caller at run time while an API diff shows only added fields, so the change
 is declared as breaking.
@@ -4702,8 +4836,8 @@ is declared as breaking.
 1. `https` is always accepted. `http` is accepted for a loopback host, and for any host only with
    `NoIntrospectionAuth()`, which declares a network the application controls: a client credential is
    never sent in clear. That second case departs from RFC 7662 section 4, and whoever can answer in the
-   server's place can then make any token active. No configured URL has a query or a fragment, not even an
-   empty one.
+   server's place can then make any token active. No URL that is dialed or published has a query or a
+   fragment, not even an empty one; `Issuer` is a string compared with `iss`.
 2. A token that is not a b64token of at most 4096 bytes is refused without a request.
 3. Positive cache, then refusal cache, keyed by the token's SHA-256.
 4. With a `CacheTTL`, one request per distinct token at a time: a concurrent call joins it. Without one no
@@ -4798,8 +4932,9 @@ one request and with the error of the cap, so no smaller page is asked for and n
 5. A repeated page token is refused, and consent listing stops at 100 pages; a caller looping over clients
    bounds its own loop. A page has 50 records and is read up to 16 MiB, since clients choose how long their
    registrations and request URLs are; one over that is asked for again with 10, then with one, so a list of
-   large records takes more pages. A single record over it is an `OversizedRecordError` with its id, for the
-   application to remove it, and the token of the next page. The client's `Timeout` covers one request, so it
+   large records takes more pages. A single record over it is an `OversizedRecordError` with its id, or
+   `""` when the part that was read does not show it, for the application to remove it, and the token of the
+   next page. The client's `Timeout` covers one request, so it
    must leave Hydra the time to build a page of 50 records, however large, and to send the 16 MiB that are
    read of it; Hydra itself cuts an answer it has not sent after 10 seconds (measured on v26.2.0).
 6. `DeleteClient`, the only method that puts a caller's id into a request path, refuses an empty id, a dot
@@ -4923,6 +5058,8 @@ hold NUL are refused; flow `Take` answers `store.ErrNotFound` for such an id or 
 
 1. A method of one statement is judged by its row count or `RETURNING` row, never read then write.
 2. A method of several statements is one unit and **its first statement writes**, so it takes its lock.
+   A refused `Spend` or `Charge` reads why after its unit, and `CountAttempt` on a bound handle reads the
+   state after an update that matched no row, outside any unit.
 3. A unit is READ COMMITTED on PostgreSQL, asked for by name, because a serializable default would fail
    units under load. On SQLite it is `BEGIN IMMEDIATE` on a dedicated connection, because a deferred
    transaction that reads and then writes fails instead of waiting. On a bound handle it is a savepoint,
@@ -4935,13 +5072,15 @@ hold NUL are refused; flow `Take` answers `store.ErrNotFound` for such an id or 
 5. Every outcome but success rolls the unit back: a `false`, a duplicate or a not-found after a write
    commits nothing, and on a bound handle stays an answer. A token `Consume` that finds one secret live
    twice is the exception: it answers not-found and keeps its marks on both.
-6. A duplicate is `ON CONFLICT ... DO NOTHING` judged by the row count, never a driver error: there is no
-   driver to ask, and on PostgreSQL a failed statement aborts the transaction.
+6. A duplicate is `ON CONFLICT ... DO NOTHING` judged by the row count, not a driver error: there is no
+   driver to ask, and on PostgreSQL a failed statement aborts the transaction. The exception is a recovery
+   sheet that names one digest twice: it fails on the primary key and its unit is rolled back.
 7. **The subject row is the per-subject lock.** Every method that adds a row under a subject, removes a
    subject's rows as a set or moves a row into a slot another holds locks it first. Under READ COMMITTED a
    removal cannot see an uncommitted row, so otherwise a session survives revoke-all and a second factor
-   survives its own removal. `recovery`'s `Spend` takes it too, because it commits with `challenge`'s
-   `Advance`.
+   survives its own removal. `challenge`'s `Spend` and `Charge` are the exception: they add to their
+   counters without it, so a `Charge` can leave a counter row beside a concurrent `DeleteSubject`.
+   `recovery`'s `Spend` takes it too, because it commits with `challenge`'s `Advance`.
 8. Lock order: the subject row, then family rows, then token rows; challenge rows before counter rows. A
    deadlock or serialisation failure is an infrastructure failure that writes nothing.
    One order departs from it: a `totp` `Confirm` in a caller's transaction counts first and `Enable` then
@@ -4974,23 +5113,23 @@ hold NUL are refused; flow `Take` answers `store.ErrNotFound` for such an id or 
 
 Each package states what its methods mean. What `sqlstore` guarantees:
 
-| Method                                                       | Guarantee                                                                                                                             |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `FlowStore.Put`, `Take`                                      | one winner; an id stays held after use; `Take` consumes only a flow of the kind it names                                              |
-| session `Create`                                             | family and token together, never beside a purge tombstone                                                                             |
-| `Activate`, `Rekey`, `SetAttrs`, `Touch`                     | conditional on state, generation or revision; a touch only moves forward                                                              |
-| `Revoke`, `RevokeSubject`, `Purge`                           | family rows first; a revoke erases attributes and sealed successors; `Purge` leaves a tombstone                                       |
-| `Rotate`                                                     | one decision under the family lock; a replay writes nothing; a rotated digest is kept as long as its family                           |
-| token `Insert`, `Replace`, `Consume`, `Invalidate`, `Import` | serialised per subject; a token is consumed once; an imported secret is stored once, used or not                                      |
-| `Counter.Hit`; `Mark`, `Unmark`                              | one upsert that opens or counts a window; marks are never swept                                                                       |
-| challenge `Create`                                           | one open record per (subject, class, session)                                                                                         |
-| `Spend`, `Charge`                                            | the attempt and every counter, or nothing                                                                                             |
-| `Advance`                                                    | applies only on the current digest, sets the class, replaces any other record of the new slot, else changes nothing and answers false |
-| `Consume`, `Refund`, `Discard`                               | once, with its refunds; only inside the window taken from; every open record of the subject                                           |
-| TOTP `CountAttempt`, `AdvanceStep`, `Enable`                 | count and disable in one statement; a step is accepted once; one winner promotes                                                      |
-| recovery `Replace`, `Spend`                                  | exactly one current sheet; a code is spent once                                                                                       |
-| `RecordAssertion`                                            | compare-and-set on the counter; `UVInitialized` only rises; a clone mark is never cleared by it                                       |
-| credential `Insert`, handle `Ensure`                         | a credential id is held once; a handle is never moved                                                                                 |
+| Method                                                       | Guarantee                                                                                                                                                   |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FlowStore.Put`, `Take`                                      | one winner; an id stays held after use; `Take` consumes only a flow of the kind it names                                                                    |
+| session `Create`                                             | family and token together, never beside a purge tombstone                                                                                                   |
+| `Activate`, `Rekey`, `SetAttrs`, `Touch`                     | conditional on state, generation or revision; a touch only moves forward                                                                                    |
+| `Revoke`, `RevokeSubject`, `Purge`                           | family rows first; a revoke erases attributes and sealed successors; `Purge` leaves a tombstone                                                             |
+| `Rotate`                                                     | one decision under the family lock; a replay writes nothing; a rotated digest is kept as long as its family, unless a `Rekey` drops it (`DropRotatedSince`) |
+| token `Insert`, `Replace`, `Consume`, `Invalidate`, `Import` | serialised per subject; a token is consumed once; an imported secret is stored once, used or not                                                            |
+| `Counter.Hit`; `Mark`, `Unmark`                              | one upsert that opens or counts a window; marks are never swept                                                                                             |
+| challenge `Create`                                           | one open record per (subject, class, session)                                                                                                               |
+| `Spend`, `Charge`                                            | the attempt and every counter, or nothing                                                                                                                   |
+| `Advance`                                                    | applies only on the current digest, sets the class, replaces any other record of the new slot, else changes nothing and answers false                       |
+| `Consume`, `Refund`, `Discard`                               | once, with its refunds; only inside the window taken from; every open record of the subject                                                                 |
+| TOTP `CountAttempt`, `AdvanceStep`, `Enable`                 | count and disable in one statement; a step is accepted once; one winner promotes                                                                            |
+| recovery `Replace`, `Spend`                                  | exactly one current sheet; a code is spent once                                                                                                             |
+| `RecordAssertion`                                            | compare-and-set on the counter; `UVInitialized` only rises; a clone mark is never cleared by it                                                             |
+| credential `Insert`, handle `Ensure`                         | a credential id is held once; a handle is never moved                                                                                                       |
 
 #### Persisted formats and the migrator
 
@@ -5217,7 +5356,7 @@ tables stand, owns the upgrade and rollback rule, and tests its copy against `Sc
    not-found, no further call is made on it and the transaction is ended.
 
 Audit events: none. Imports: `store`, `keyring`, `amr`, `session`, `token`, `attempt`, `challenge`,
-`totp`, `recovery`; `webauthnstore` adds `webauthn`. No external module.
+`totp`, `recovery` and `sqlstore/internal/sqlkit`; `webauthnstore` adds `webauthn`. No external module.
 
 #### Out, and residuals
 
@@ -5286,15 +5425,20 @@ func NewCounter(cfg Config) (*Counter, error)
 func CheckServer(ctx context.Context, c redis.UniversalClient) error
 ```
 
+`EraseSuccessors` and `CheckServer` work over a `*redis.Client`, a `*redis.ClusterClient` and a `*redis.Ring`
+only, and fail over any other type.
+
 A nil client or a bad prefix is a constructor error; `{` and `}` are refused because they would move a
 key's cluster slot. `Counter` has no sweeper: keys expire. `CheckServer` asks every master of a cluster
 and every shard of a ring.
 
 #### Invariants
 
-1. **One script per writing method, with every key it touches declared in `KEYS`.** A family's token rows
+1. **Each write is one script, with every key it touches declared in `KEYS`**, but for `Reset`, which is one
+   `DEL`. A family's token rows
    are fields of the family's key, so a family method's keys follow from its arguments. `Create` first reads
-   which old members of the subject's set it may forget. `Purge` alone writes in two.
+   which old members of the subject's set it may forget. `Purge` writes in two scripts, `RevokeSubject`
+   writes a hold first when the set grew, and `EraseSuccessors` runs one script for each family.
 2. **A revoke-all cannot be starved.** `RevokeSubject` passes every family of the subject; if the
    set grew since it was read, the script sets a hold, a key that lasts 5 seconds and makes `Create` fail for
    that subject, and answers "changed". The server counts those seconds. No instant of a caller is compared, so
@@ -5338,27 +5482,30 @@ and every shard of a ring.
 
 #### Atomic store methods
 
-Each answers every case as the `sqlstore` statement of the same name, so both stores agree on every row of
-the `session` outcome table. One case is an exception: `Counter.Hit` refuses a window under one microsecond,
-which `sqlstore` counts; its instants are whole microseconds, so such a window is closed when it opens or
-ends at the next one.
+Each answers as the `sqlstore` statement of the same name except where this section says otherwise, so both
+stores agree on every row of the `session` outcome table. On arguments no manager passes, the two may differ:
+what one refuses with an error the other may accept or answer false.
+`Counter.Hit` refuses a window under one microsecond, which `sqlstore` counts; its instants are whole
+microseconds, so such a window is closed when it opens or ends at the next one. `FlowStore.Put` also takes the
+id of an expired flow again, which `sqlstore` holds until `Sweep` deletes the row.
 
-| Method                                     | Guarantee                                                                                          |
-| ------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| `FlowStore.Put`, `Take`                    | a live id is held, consumed or not; one winner; another kind is not found                          |
-| `Counter.Hit`, `Peek`                      | one window per key, counted atomically                                                             |
-| `Create`                                   | family, row, index and set together, after one read; refused by a tombstone or a hold              |
-| `Activate`, `Rekey`, `SetAttrs`, `Touch`   | conditional on state, generation or revision; the first two refuse a subject being purged          |
-| `Rotate`                                   | one decision; a replay returns the sealed successor, head digest and generation and writes nothing |
-| `Revoke`                                   | one family, on fixed keys, so a rotating token holder cannot delay it                              |
-| `RevokeSubject`, `Purge`                   | every family at once; `Purge` leaves a tombstone and takes two steps                               |
-| `EraseSuccessors`, `List`, `Get`, `Lookup` | per family; reads decide nothing; `Get` and `Lookup` find no subject being purged                  |
+| Method                                     | Guarantee                                                                                                                                                                                                  |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FlowStore.Put`, `Take`                    | a live id is held, consumed or not; one winner; another kind is not found                                                                                                                                  |
+| `Counter.Hit`, `Peek`                      | one window per key, counted atomically                                                                                                                                                                     |
+| `Create`                                   | family, row, index and set together, after one read; refused by a tombstone or a hold                                                                                                                      |
+| `Activate`, `Rekey`, `SetAttrs`, `Touch`   | conditional on state, generation or revision; the first two refuse a subject being purged                                                                                                                  |
+| `Rotate`                                   | one decision; a replay returns the sealed successor, head digest and generation and writes nothing; a held next digest is an error that matches no sentinel, where `sqlstore` answers `store.ErrDuplicate` |
+| `Revoke`                                   | one family, on fixed keys, so a rotating token holder cannot delay it                                                                                                                                      |
+| `RevokeSubject`, `Purge`                   | every family at once; `Purge` leaves a tombstone and takes two steps                                                                                                                                       |
+| `EraseSuccessors`, `List`, `Get`, `Lookup` | per family; reads decide nothing; `Get` and `Lookup` find no subject being purged                                                                                                                          |
 
 #### Persisted format
 
 `p` is `Prefix` followed by `:1:`; the `1` is the layout version. `{s}` is the literal hash tag of the
 session keyspace. `<d>` is the digest's bytes in unpadded base64url. Field values use the value encodings
-of `sqlstore`, instants as decimal microseconds; an absent instant is an absent field.
+of `sqlstore`, instants as decimal microseconds; an absent instant is an absent field. Unlike `sqlstore`, this
+store refuses a proof kind it does not know, on write and on read.
 
 | Key                          | Type       | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Expires with                |
 | ---------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
@@ -5460,8 +5607,9 @@ error, and a later sweep erases what is left (measured on two masters, 8.12.2, w
 
 #### How it is proven
 
-`flowtest`, `sessiontest` with every capability and `attempttest` on a single Redis 7 node and on a one-node
-Redis 8 cluster, which refuses a script whose keys span slots. Named tests cover what the suites cannot: only
+`flowtest`, `sessiontest` with every capability but `SharedTransaction`, and `attempttest` on a single Redis 7
+node and on a one-node Redis 8 cluster, which refuses a script whose keys span slots. Named tests cover what
+the suites cannot: only
 declared keys are touched; every refusal leaves the keyspace unchanged; a re-key does the same work for 10 and
 for 1,000,000 rotated rows; a full server still revokes; revoke-all gives up rather than loop and ends while
 sign-ins continue, whatever the clock of the instance that signs in, from a minute behind to a minute ahead of
@@ -5502,7 +5650,8 @@ becomes `flowtest.Suite`, the WebAuthn suite and virtual authenticator move to `
 #### Surface
 
 ```go
-// The shape of every store suite; the store type and capabilities differ.
+// The common shape; the store type and capabilities differ. sessiontest adds Tx and tokentest
+// adds Unit, each set with its capability; New and Seam of webauthntest return both stores.
 type Harness struct {
 	New          func(t *testing.T) token.Store // required: fresh for each subtest
 	NewSubject   func(t *testing.T) string      // required where records name a subject
@@ -5537,9 +5686,9 @@ func NewMemoryStore() *MemoryStore // correct, for tests and examples, never pro
 
 #### Persisted formats, audit events, dependencies
 
-None persisted and no events. Each suite imports the package it tests and two internal helpers
-(`internal/roundtrip`, the field filler; `internal/mutant`, the runner), with `store` and `amr` where its
-types need them; `webauthntest` adds a CBOR module. No suite imports another.
+None persisted and no events. Each suite imports the package it tests, `hashtest` none, and two internal
+helpers (`internal/roundtrip`, the field filler; `internal/mutant`, the runner), with `store`, `amr` and
+`keyring` where needed; `webauthntest` also imports go-webauthn's protocol packages. No suite imports another.
 
 #### Out
 
@@ -5601,9 +5750,9 @@ the token and user endpoints.
 
 1. The honest mock enforces the protocol, so dropping a defence fails without any
    attack: it requires code flow, its client id, the registered redirect URI, an
-   S256 challenge and a nonce; refuses a used, unknown or foreign code, a wrong
-   redirect URI, verifier, secret or unlisted auth method; and requires the access
-   token and email scope for user data.
+   S256 challenge and, except for `GitHubProfile` (OAuth 2.0), a nonce; refuses a used,
+   unknown or foreign code, a wrong redirect URI, verifier, secret or unlisted auth
+   method; and requires the access token and email scope for user data.
 2. Attacks on discovery or keys are armed before a client first fetches them, and
    the test asserts the fetch, or a cache would hide the attack.
 3. ID tokens carry `iat` from the mock's clock and expire five minutes later;
@@ -5633,7 +5782,7 @@ possession. The reader reads one snapshot of the writer, answers an unknown id a
 nothing with a non-zero epoch, and answers an unconverted second factor from another system as held and
 suspended, so that the password alone cannot sign in and enrol a new factor. The marker is derived from the carried-over value and ends when that value is consumed: by the enrolment
 of an authenticator or a confirmed passkey, by its conversion, by a removal that would otherwise leave
-only suspended factors, or by the operator. Each consumes it in the one transaction that raises the
+nothing but the carried factor, or by the operator. Each consumes it in the one transaction that raises the
 epoch, so a conversion run again cannot bring it back, and clears the value, which is a secret in clear.
 
 #### Orders it shows
@@ -5646,7 +5795,8 @@ epoch, so a conversion run again cannot bring it back, and clears the value, whi
    change that adds or removes a way in revokes the other sessions; where sessions are in another store
    the revoke is recorded as owed, retried until acknowledged, and run before any further change. Until
    then the change is answered as a fault, never as done; recovery codes that it wrote are in that answer,
-   marked as unfinished, since they are shown now or never.
+   marked as unfinished, since they are shown now or never. A new clone mark revokes nothing: it
+   raises the epoch alone, which refuses every session by its stamp, and no revoke is owed.
 2. **Transactions.** No mint, refresh or re-authentication runs inside an application transaction.
    Attempts, challenges, flows and the counts of codes for an authenticator in use are written outside it,
    so a rollback never gives a guess back. One count is written inside the transaction of a change: that of
@@ -5684,9 +5834,9 @@ epoch, so a conversion run again cannot bring it back, and clears the value, whi
    before the password, so a stolen session cannot disable the owner's authenticator. An account with no
    password and no such passkey is answered "unavailable" with nothing spent, and first sets a password
    through a mailed link, which creates and removes no factor. No step-up touches the sign-in budgets.
-8. **Mailbox proof** before an account's first second factor, and before a linked identity on an account
-   without one, bound to the session family, the action (for a link the provider too) and the epoch. The
-   password alone therefore adds nothing that outlives a reset.
+8. **Mailbox proof** before an account's first second factor, and before a linked identity or a new recovery
+   sheet on an account without one, bound to the session family, the action (for a link the provider too) and
+   the epoch. The password alone therefore adds nothing that outlives a reset.
 9. **Keeping the session** after a change (a conditionally created passkey proves nothing until the
    owner confirms it behind a step-up; 6.16): revoke the others, discard open challenges after a password
    change, a replaced sheet, a removed factor or an unlink, then `Reauthenticate` after a proof, or
@@ -6001,9 +6151,9 @@ Numbers are never reused.
     pages call (`httpmw`).
 23. **The server-side session record is the source of truth.** A JWT is optional and carries the family id.
 24. **Refresh tokens rotate; a rotation completes at activation, and within the grace window (at most 10 seconds) plus the tolerated clock skew every
-    replay of the old token returns the same sealed successor**; anything else is reuse and ends the
-    family, for as long as the family lives. A cap on rotations bounds what one family stores, and a
-    deployment may choose no window.
+    replay of the old token returns the same sealed successor until that successor is itself rotated**;
+    anything else is reuse and ends the family, for as long as the family lives. A cap on rotations bounds
+    what one family stores, and a deployment may choose no window.
 25. **The application's admission check is asked at every mint and every refresh.** A held second factor
     raises the required strength, and only a named waiver, recorded on the session family at the mint, lets a federated sign-in stand in.
 26. **One key ring, a subkey per purpose, and digests and sealed values that carry their key id and a
@@ -6042,8 +6192,8 @@ Numbers are never reused.
 40. **A TOTP secret disabled by failures is still held**: new proofs are refused, sessions continue.
 41. **A cap is counted before the comparison, in a row of its own.**
 42. **Recovery codes are 80 bits under a keyed digest, not a password hash.**
-43. **A write that must survive a rollback is refused on a transaction-bound `sqlstore` store.** The rule
-    would otherwise rest on every caller remembering it.
+43. **A write that must survive a rollback is refused on a transaction-bound `sqlstore` store**, in the
+    cases §6.19, rule 9, lists. The rule would otherwise rest on every caller remembering it.
 44. **Every suite ships broken stores that must fail it, and a harness declares how each raced method is
     atomic.** A suite that cannot fail proves nothing.
 45. **A session is kept without a new proof only across a credential it has just added**, and keeps exactly
@@ -6086,10 +6236,10 @@ exception, because their client library must not enter every consumer's dependen
 **Why not an OIDC server?** Decision 12.
 
 **Why argon2id with bcrypt import?** argon2id is memory-hard and takes the whole password; bcrypt is
-neither, and stops at 72 bytes. `v2.0.0` must still verify every string v1 stored, so bcrypt is read and
-never written. Existing strings move at their next sign-in, the only moment the password is in hand. The
-cost of the overlap is one extra KDF run per attempt for as long as a bcrypt string remains, and one for
-each listed parameter set.
+neither, and stops at 72 bytes. `v2.0.0` must still verify every string v1 stored but one of bcrypt cost
+above 15 (§9), so bcrypt is read and never written. Existing strings move at their next sign-in, the only
+moment the password is in hand. The cost of the overlap is one extra KDF run per attempt for as long as a
+bcrypt string remains, and one for each listed parameter set.
 
 **Why one fingerprint over every credential and not a stamp per credential?** A stamp of the proving
 credential ends a session when that credential goes, but not when a second factor is added, so a
@@ -6191,7 +6341,7 @@ branch](https://github.com/meysam81/go-auth/blob/v1/docs/security-hardening.md).
 | F-20                   | discovery and token exchange on an unbounded default client                                               | `httpx` bounds every request (a timeout and a response cap), follows no redirect and connects only to public addresses or to one configured one                             |
 | F-21                   | identity provider claims copied into the application's own JWT                                            | verified facts only; an upstream `amr` never enters the method set                                                                                                          |
 | F-22, F-34             | hand-mirrored audit decorators missed new methods, then recorded every refresh and revocation anonymously | primitives emit their own events; no wrappers                                                                                                                               |
-| F-23                   | untested code in the paths that mattered; the linter ran on defaults                                      | `.golangci.yml`; coverage floors that only rise and refuse an unlisted package; fuzz targets; revert-the-fix tests                                                          |
+| F-23                   | untested code in the paths that mattered; the linter ran on defaults                                      | `.golangci.yml`; coverage floors whose fall is reported to the review and which refuse an unlisted package; fuzz targets; revert-the-fix tests                              |
 | F-24                   | a 300-nanosecond challenge TTL: an untyped `300` passed as a `time.Duration`                              | every lifetime is a bounded `time.Duration`, required but for the WebAuthn ceremony timeout, which defaults to 5 minutes                                                    |
 | F-25, F-28             | a cloned authenticator was undetectable; Level 3 backup flags were not persisted                          | typed credential fields, a conditional counter update and a clone mark                                                                                                      |
 | F-27                   | WebAuthn ceremonies and OIDC flows shared one state namespace                                             | `Take` matches `Flow.Kind`; purpose and subject are checked on what it returns                                                                                              |

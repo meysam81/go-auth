@@ -43,9 +43,9 @@ stored value changes. `sqlstore` gains a schema step.
   writes under it, and this does not happen.
 - `token.Manager.Import`: run it only where the ring holds every key in use. An instance that lacks the key of the first
   import does not see that import, and a second one there lets a spent secret be used once more. That is not new.
-- `keyring`: retire a key only when every session that was refreshed under it has expired. A refresh gives a session a
-  token of the new key, but the tokens rotated under the old one are then unknown, and a stolen one no longer ends the
-  session. The package comment says so now; the behavior is not new.
+- `keyring`: retire a key only when every session that began or was refreshed under it has expired. A refresh gives a
+  session a token of the new key, but the tokens rotated under the old one are then unknown, and a stolen one no longer
+  ends the session. The package comment says so now; the behavior is not new.
 - `oidcrp`: after a request for a provider's key set failed, a sign-in whose key is not in the held set is an outage
   until a set was read, a minute at most. It was `ErrInvalidCallback`, with a refusal in the log. No more requests are
   made than before.
@@ -132,7 +132,7 @@ No signature changes.
 - Both lists read up to 16 MiB of a page, so an HTTP client with a response cap of its own needs a larger one,
   and its `Timeout` must leave the server the time to build a page of 50 records, however large, and to send
   that much of it.
-  One record that alone is over that is an `*OversizedRecordError` with its id and the token of the next page:
+  One record that alone is over that is an `*OversizedRecordError` with its id (`""` when the part read does not show it) and the token of the next page:
   remove the record and list again.
 - With Ory Hydra's dynamic client registration on, bound the body of a registration in front of the server.
 - A test double must accept the `page_size` parameter.
@@ -265,7 +265,7 @@ for `sub`), and any call while `Now` returns the zero time. The scope member spl
 | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `authtest.FlowStoreSuite(newStore)`                                                       | `flowtest.Suite(flowtest.Harness{New: newStore, Atomic: []string{"Put", "Take"}})`                                                                   |
 | `authtest.WebAuthnStoreSuite(authtest.WebAuthnHarness{NewStores: ..., NewSubject: ...})`  | `webauthntest.Suite(webauthntest.Harness{New: ..., NewSubject: ..., Atomic: []string{"Insert", "RecordAssertion", "MarkCloneSuspected", "Ensure"}})` |
-| `authtest.NewMemoryFlowStore()`                                                           | `flowtest.NewMemoryStore()`                                                                                                                          |
+| `authtest.NewMemoryFlowStore(clock)`                                                      | `flowtest.NewMemoryStore()`                                                                                                                          |
 | `authtest.NewMemoryWebAuthnStore()`, `authtest.MemoryWebAuthnStore`                       | `webauthntest.NewMemoryStore()`, `webauthntest.MemoryStore`                                                                                          |
 | `authtest.NewAuthenticator`, `Authenticator`, `AuthenticatorConfig`, `Ceremony`, `Tamper` | the same names in `webauthntest`                                                                                                                     |
 | `authtest.FillNonZero`                                                                    | removed; the suites fill records themselves                                                                                                          |
@@ -282,11 +282,11 @@ the suites store pairs that differ only in letter case, in their last byte or in
 
 ### `store`: the flow store takes the clock and the kind
 
-| Before                               | After                           |
-| ------------------------------------ | ------------------------------- |
-| `Put(ctx, id, f)`                    | `Put(ctx, id, f, now)`          |
-| `Take(ctx, id)`                      | `Take(ctx, id, kind, now)`      |
-| `authtest.NewMemoryFlowStore(clock)` | `authtest.NewMemoryFlowStore()` |
+| Before                               | After                       |
+| ------------------------------------ | --------------------------- |
+| `Put(ctx, id, f)`                    | `Put(ctx, id, f, now)`      |
+| `Take(ctx, id)`                      | `Take(ctx, id, kind, now)`  |
+| `authtest.NewMemoryFlowStore(clock)` | `flowtest.NewMemoryStore()` |
 
 In your store: drop its clock and compare with `now`; add `AND kind = :kind` to the `UPDATE` of `Take`;
 refuse a zero `now` in both methods, and in `Put` an empty id, one over 255 bytes, one that is not UTF-8
@@ -569,7 +569,7 @@ What changes shape everywhere:
 - **A constructor returns an error for what is missing**, the key ring and the `audit.Logger` included where the
   package uses them. `audit.Discard()` says that you want no events.
 - **Stores are passed to each call** and never held, so a call can run in your transaction. `sqlstore` refuses on a
-  transaction the writes that must survive a rollback.
+  transaction the writes that [the design](design.md), section 6.19, lists.
 - **`now` is an argument** of a call that judges or stores an instant. `webauthn`, `oauthrs` and the middleware of
   `httpmw` have a clock in their configuration instead.
 - **A refusal matches one sentinel.** An error that matches none is an outage or a mistake in the call: answer it as a

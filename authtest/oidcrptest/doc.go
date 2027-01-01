@@ -3,9 +3,9 @@
 // It is a TLS server on loopback that speaks four profiles: generic OpenID
 // Connect, Google, Microsoft and the OAuth 2.0 profile of GitHub. With [NoAttack]
 // it is an honest provider, and a strict one: it refuses a request without PKCE,
-// without a nonce, from another client or for another redirect URI, and a code
-// that was used. An implementation that drops a defense fails against the honest
-// mock too.
+// without a nonce (except for [GitHubProfile], which is OAuth 2.0), from another
+// client or for another redirect URI, and a code that was used. An implementation that
+// drops a defense fails against the honest mock too.
 //
 // The order of a test: [IdP.SignIn], [IdP.Arm] if wanted, then Begin of the
 // oidcrp.Client, [IdP.Authorize] with the URL and the cookie it returned, then

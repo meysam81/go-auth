@@ -193,8 +193,10 @@ type Toucher interface {
 
 // Lister reads a subject's families for a device list.
 type Lister interface {
-	// List returns active families with ExpiresAt after now, Attrs left empty. It
-	// is one SELECT that does not read the attributes.
+	// List returns active families with ExpiresAt after now, Attrs left empty. In
+	// SQL it is one SELECT that does not read the attributes. The Redis store takes
+	// two trips: a family that begins between them can be missing, so the list can
+	// be empty when that family replaces the only one.
 	List(ctx context.Context, subject string, now time.Time) ([]Record, error)
 }
 

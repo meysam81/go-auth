@@ -191,9 +191,11 @@
 //
 // A set stays in StoredAlso until no string uses it, or until the operator accepts
 // that the remaining accounts can be told apart by time. Lowering
-// MaxStoredMemoryKiB or MaxBytes locks out whoever is above the new value, and
+// MaxStoredMemoryKiB locks out the owners of the strings above the new value, and
 // NoBcrypt locks out the owners of the bcrypt strings that remain.
 // ValidateImported over the column finds the strings before a release does.
+// Lowering MaxBytes locks out whoever has a longer password, and nothing stored
+// shows who that is.
 //
 // # What remains
 //

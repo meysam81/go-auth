@@ -88,16 +88,19 @@
 //
 // The backup eligibility of an [ImportedVersion] credential was never recorded. An
 // assertion records it and adopts the credential, but not when the stored counter
-// is not zero and the assertion claims backup eligibility: then only the counter is
-// recorded, and the credential keeps its version and its stored flags and is judged
-// as bound to its device, so that a copy of its key cannot exempt itself. The cost:
-// a synced passkey that was imported with a non-zero counter stays judged so.
+// is not zero and the assertion claims backup eligibility: then the counter and the
+// last use are recorded, and UVInitialized as for any credential under
+// TrustUserVerification, but the credential keeps its version and its stored backup
+// flags and is judged as bound to its device, so that a copy of its key cannot exempt
+// itself. The cost: a synced passkey that was imported with a non-zero counter stays
+// judged so.
 //
 // # Events
 //
 // Every ceremony that is decided leaves one event with the [audit.Logger] New
-// requires, named by the purpose and the subject and never by a credential's own
-// id. A registration is logged before the credential is inserted, because the store
+// requires, which names the subject where it is known and never a credential by its
+// own id (audit.CredentialRef); only webauthn_refused names the purpose. A registration
+// is logged before the credential is inserted, because the store
 // has no delete: a credential never exists without its event. An Insert that then
 // finds the id taken is followed by a refusal. An assertion is logged after it is
 // recorded, and a clone suspicion after the mark. When an event cannot be recorded,

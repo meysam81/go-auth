@@ -105,8 +105,11 @@ func NewPinned(cfg PinnedConfig) (*Client, error) { return newPinned(cfg, seams{
 // Timeout is set on the client, not in its Transport: a caller that puts the
 // Transport into an http.Client of its own sets the Timeout there too.
 //
-// Two things differ from Do. A redirect whose Location does not parse is an
+// Three things differ from Do. A redirect whose Location does not parse is an
 // error of net/http, not the response (measured with Go 1.26.12 and 1.27.5).
+// On a 307 or 308 net/http calls the GetBody of the request before it keeps the
+// redirect: an error of GetBody comes in place of the response, with any error
+// of this module that it carries still in its chain.
 // CloseIdleConnections does nothing: the
 // connections belong to c, and an idle one ends after 90s.
 //

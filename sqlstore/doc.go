@@ -146,6 +146,10 @@
 //	INSERT INTO goauth_subjects (subject, rev) VALUES (:subject, 1)
 //	ON CONFLICT (subject) DO UPDATE SET rev = goauth_subjects.rev + 1
 //
+// [ChallengeStore.Spend] and [ChallengeStore.Charge] are the exception: they add to their
+// counters without that row, so a Charge can leave a counter row beside a [DeleteSubject]
+// that runs at the same moment. Such a counter row only restricts.
+//
 // An application that deletes a subject's rows as a set takes it first too: under READ
 // COMMITTED a removal does not see a row that is not committed yet, and what is being
 // enrolled at that moment would survive it.
