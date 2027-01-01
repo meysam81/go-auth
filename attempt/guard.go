@@ -296,15 +296,14 @@ func (g *PasswordGuard) identify(ctx context.Context, c Counter, m Marks, keys [
 	return Gate{Decision: d}, nil
 }
 
-// charges reports whether an attempt that was compared under d is one that did
-// not sign in. A match at Proceed or Friction is settled by Succeeded, and at
+// charges reports whether an attempt under d can be one that did not sign in. At
 // Closed nothing was compared, so nothing can have matched.
 func (d Decision) charges(matched bool) bool {
 	switch d {
-	case Proceed, Friction, Closed:
-		return !matched
-	case Ceiling:
+	case Proceed, Friction, Ceiling:
 		return true
+	case Closed:
+		return !matched
 	default:
 		return false
 	}
@@ -313,6 +312,12 @@ func (d Decision) charges(matched bool) bool {
 // ChargeSources hits the source budgets for a compared attempt that did not sign
 // in: a mismatch at Proceed or Friction, every attempt at Ceiling or Closed. It
 // records PasswordRefused and never returns [ErrExceeded].
+//
+// At Proceed or Friction matched is true for an attempt whose password was right and
+// which the application refused after its own account checks and answers as a mismatch.
+// It is charged like one, and the event says that the password matched. A match that
+// signs in, or that is refused in words of its own, is not charged. At Closed nothing was
+// compared, so matched is an error there.
 //
 // A failed hit does not keep the other one or the event back: a caller who
 // disconnects makes the store fail, and must not erase the trace of a guess.
