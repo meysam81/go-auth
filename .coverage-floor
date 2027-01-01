@@ -28,35 +28,35 @@
 #
 # Format: <package path relative to the module root> <floor percent>
 amr 97
-attempt 96
+attempt 97
 audit 97
 authtest/attempttest 91
 authtest/challengetest 92
 authtest/flowtest 91
-authtest/hashtest 88
+authtest/hashtest 89
 authtest/oidcrptest 95
 authtest/recoverytest 92
 authtest/sessiontest 91
-authtest/tokentest 92
-authtest/totptest 91
+authtest/tokentest 93
+authtest/totptest 92
 authtest/webauthntest 89
 challenge 97
 hash 97
 httpmw 97
 httpx 97
-hydra 96
-internal/mutant 86
+hydra 97
+internal/mutant 87
 internal/outbound 91
-internal/roundtrip 88
+internal/roundtrip 89
 internal/verdicts 97
 jwtx 97
-keyring 93
+keyring 94
 oauthrs 96
 oidcrp 96
 recovery 96
 session 95
 store 94
-token 94
+token 95
 totp 96
 webauthn 95
 # These three are what runs without a database. What the statements reach has floors of
