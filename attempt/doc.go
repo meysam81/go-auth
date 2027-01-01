@@ -28,9 +28,9 @@
 //
 // Everything that was not set refuses: a nil or zero Limiter, guard or [Key], a
 // Key made by another Limiter, an empty identifier or part, a client address that
-// was not resolved, a zero now, a zero Gate. Such a call reaches no store and
-// records no event. A Key belongs to the Limiter that made it, so an application
-// builds each Limiter once, at start-up.
+// was not resolved (except in Lift, which then resets no pair), a zero now, a zero
+// Gate. Such a call reaches no store and records no event. A Key belongs to the
+// Limiter that made it, so an application builds each Limiter once, at start-up.
 //
 // # Password sign-in
 //

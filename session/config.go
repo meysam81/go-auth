@@ -165,7 +165,8 @@ type Config struct {
 // Manager applies the mint rules; stores and readers are passed to each call.
 //
 // It is immutable and safe for concurrent use. Every method of a nil or zero
-// Manager returns an error.
+// Manager that can return an error does; Revocation returns the zero value, which
+// package httpmw refuses.
 type Manager struct {
 	cfg  Config
 	keys map[string]bool // the key ids of the ring

@@ -13,8 +13,8 @@ import (
 )
 
 // TokenStore is a [token.Store], a [token.Finder] and a [token.Importer]. It reads no
-// clock. A used or an expired record stays until its row is deleted; the package
-// documentation has the statement for that.
+// clock. A used or an expired record stays until [Sweep] deletes its row, once it has
+// expired.
 type TokenStore struct{ h Handle }
 
 var (

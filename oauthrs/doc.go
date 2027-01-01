@@ -85,8 +85,10 @@
 // store.ErrNotFound is kept as text only, so it does not read as a refusal. An
 // error's text is for logs only and never carries the token or the credential.
 //
-// A nil or zero [Introspector] or [Resource] returns a plain error and writes
-// nothing.
+// [Introspector.Verify], [Resource.WriteChallenge] and [Resource.WriteAuthRequired]
+// of a nil or zero value return a plain error and write nothing. [Resource.Metadata],
+// [Resource.MetadataURL] and [Resource.MetadataPath] have no error to return: they
+// panic on a nil Resource and answer empty on a zero one.
 //
 // # What the application must do
 //

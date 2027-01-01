@@ -91,8 +91,9 @@ get.
   the newest release, so code that needs a newer standard library fails before
   a consumer on the declared version finds out. For Go module updates, Renovate
   proposes only versions that build on that version (`constraintsFiltering` in
-  `renovate.json` on `main`, the only one Renovate reads); tool pins in the
-  workflows are not filtered. For the `go` directive itself, and a `toolchain` line
+  `renovate.json` on `main`, the only one Renovate reads), security fixes
+  excepted (`vulnerabilityAlerts`); tool pins in the workflows are not
+  filtered. For the `go` directive itself, and a `toolchain` line
   should one appear, it proposes patch releases alone, which carry the security
   fixes: the minor version is raised by hand. A security alert is the exception: one
   whose fix needs a newer minor version may still propose it for a `toolchain` line.

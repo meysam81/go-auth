@@ -88,10 +88,10 @@
 // wraps. A stored state or proof kind, and an outcome of Rotate, that this release
 // does not define is one, and so is a value under a key the ring lacks. An error of a store, the reader or the account check that
 // carries a sentinel of any package of this module but store.ErrNotFound is kept as
-// text only, so an outage matches none of them. The one exception is an answer:
-// ErrPurged from Create, with no other sentinel beside it. An event that cannot be
-// recorded also matches audit.ErrNotRecorded; a grant is then not handed out, and a
-// removal stands.
+// text only, so an outage matches none of them. Two errors of Create are answers, with
+// no other sentinel beside them: ErrPurged, and to Adopt also store.ErrDuplicate. An
+// event that cannot be recorded also matches audit.ErrNotRecorded; a grant is then not
+// handed out, and a removal stands.
 //
 // When the answer of a store write is lost, nobody holds the token it made. After
 // Create, Rotate and Activate the token the client presented is judged as before, or,
@@ -116,7 +116,8 @@
 //     acting family, and raise the epoch in the unit of the change. In one
 //     database commit both together. Otherwise record the revoke as owed in the
 //     commit of the change and retry until it succeeds, before any further change
-//     of that subject's credentials.
+//     of that subject's credentials. A new clone mark needs no revoke: the
+//     raised epoch refuses every session by its stamp.
 //  5. Set MintRequest.Replaces to the session the request arrived with. If it
 //     belongs to another subject, end it with [Manager.End].
 //  6. Clear a clone mark only after a RevokeSubject that keeps nothing succeeded,
