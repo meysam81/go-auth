@@ -59,7 +59,7 @@ the reasons for them in [`docs/design.md`](docs/design.md).
 | [`token`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/token)         | One-time secrets for resets, verification links and invitations: a store sees only keyed digests, one caller wins, and issuing can end the older links.                                          |
 | [`hash`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/hash)           | Password hashing: argon2id written, bcrypt imported, bounds on every stored string, and equal work for every kind of account.                                                                    |
 | [`attempt`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/attempt)     | Attempt budgets: fixed-window counters under keys that name nobody, the hit order of password sign-in, step-up marks, client networks.                                                           |
-| [`jwtx`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/jwtx)           | JSON Web Tokens, one typed issuer and verifier per token family: the key decides the algorithm, every claim is required, a maximum lifetime.                                                     |
+| [`jwtx`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/jwtx)           | JSON Web Tokens, one typed issuer and verifier per token family: the key decides the algorithm, `iss`, `aud`, `sub`, `jti`, `iat`, `exp` and `gav` are required, a maximum lifetime.             |
 | [`session`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/session)     | Server-side sessions: minting against a credential fingerprint, refresh rotation with reuse detection, re-authentication, revocation, device lists.                                              |
 | [`challenge`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/challenge) | The second step of a sign-in, a step-up for one action, a recovery: an opaque token, attempts spent before the compare, budgets per subject and session.                                         |
 | [`recovery`](https://pkg.go.dev/github.com/meysam81/go-auth/v2/recovery)   | Single-use recovery codes: a sheet per subject, stored as keyed digests bound to it, each code spent atomically and once.                                                                        |
@@ -101,7 +101,7 @@ Until v2 has a stable release, `@latest` resolves to its newest prerelease; the
 
 A passkey registration and sign-in with no browser: a software authenticator from `webauthntest`
 stands in for the user's key, and in-memory stores stand in for your tables. Save it as `main.go`
-in a module that has run the `go get` above, and run `go run .`.
+in a module that has run the `go get` above, then run `go mod tidy` and `go run .`.
 
 ```go
 package main
@@ -436,10 +436,11 @@ else is a server failure. Grant the audience `oauthrs.RequireAudience` asks for 
 
 ## v1
 
-v1 is on `main` until `v2.0.0`, then on the `v1` branch. Its import path is unchanged:
+v1 is on `main` until `v2.0.0`, then on the `v1` branch. Its module path is unchanged; import its
+packages, such as `session`:
 
 ```go
-import "github.com/meysam81/go-auth"
+import "github.com/meysam81/go-auth/session"
 ```
 
 v1 receives security fixes as described in [`SECURITY.md`](SECURITY.md). The

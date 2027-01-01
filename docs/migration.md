@@ -43,9 +43,9 @@ stored value changes. `sqlstore` gains a schema step.
   writes under it, and this does not happen.
 - `token.Manager.Import`: run it only where the ring holds every key in use. An instance that lacks the key of the first
   import does not see that import, and a second one there lets a spent secret be used once more. That is not new.
-- `keyring`: retire a key only when every session that was refreshed under it has expired. A refresh gives a session a
-  token of the new key, but the tokens rotated under the old one are then unknown, and a stolen one no longer ends the
-  session. The package comment says so now; the behavior is not new.
+- `keyring`: retire a key only when every session that began or was refreshed under it has expired. A refresh gives a
+  session a token of the new key, but the tokens rotated under the old one are then unknown, and a stolen one no longer
+  ends the session. The package comment says so now; the behavior is not new.
 - `oidcrp`: after a request for a provider's key set failed, a sign-in whose key is not in the held set is an outage
   until a set was read, a minute at most. It was `ErrInvalidCallback`, with a refusal in the log. No more requests are
   made than before.
@@ -265,7 +265,7 @@ for `sub`), and any call while `Now` returns the zero time. The scope member spl
 | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `authtest.FlowStoreSuite(newStore)`                                                       | `flowtest.Suite(flowtest.Harness{New: newStore, Atomic: []string{"Put", "Take"}})`                                                                   |
 | `authtest.WebAuthnStoreSuite(authtest.WebAuthnHarness{NewStores: ..., NewSubject: ...})`  | `webauthntest.Suite(webauthntest.Harness{New: ..., NewSubject: ..., Atomic: []string{"Insert", "RecordAssertion", "MarkCloneSuspected", "Ensure"}})` |
-| `authtest.NewMemoryFlowStore()`                                                           | `flowtest.NewMemoryStore()`                                                                                                                          |
+| `authtest.NewMemoryFlowStore(clock)`                                                      | `flowtest.NewMemoryStore()`                                                                                                                          |
 | `authtest.NewMemoryWebAuthnStore()`, `authtest.MemoryWebAuthnStore`                       | `webauthntest.NewMemoryStore()`, `webauthntest.MemoryStore`                                                                                          |
 | `authtest.NewAuthenticator`, `Authenticator`, `AuthenticatorConfig`, `Ceremony`, `Tamper` | the same names in `webauthntest`                                                                                                                     |
 | `authtest.FillNonZero`                                                                    | removed; the suites fill records themselves                                                                                                          |
@@ -282,11 +282,11 @@ the suites store pairs that differ only in letter case, in their last byte or in
 
 ### `store`: the flow store takes the clock and the kind
 
-| Before                               | After                           |
-| ------------------------------------ | ------------------------------- |
-| `Put(ctx, id, f)`                    | `Put(ctx, id, f, now)`          |
-| `Take(ctx, id)`                      | `Take(ctx, id, kind, now)`      |
-| `authtest.NewMemoryFlowStore(clock)` | `authtest.NewMemoryFlowStore()` |
+| Before                               | After                       |
+| ------------------------------------ | --------------------------- |
+| `Put(ctx, id, f)`                    | `Put(ctx, id, f, now)`      |
+| `Take(ctx, id)`                      | `Take(ctx, id, kind, now)`  |
+| `authtest.NewMemoryFlowStore(clock)` | `flowtest.NewMemoryStore()` |
 
 In your store: drop its clock and compare with `now`; add `AND kind = :kind` to the `UPDATE` of `Take`;
 refuse a zero `now` in both methods, and in `Put` an empty id, one over 255 bytes, one that is not UTF-8
