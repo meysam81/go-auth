@@ -37,7 +37,8 @@ func (s *SessionStore) node(ctx context.Context) (*redis.Client, error) {
 //
 // The client does not say how many shards a ring has once SetAddrs has changed them, so
 // there one that is down can be passed over without an error. Check such a ring while all
-// its shards are up, or check each shard with a client of its own.
+// its shards are up, or check each shard with a client of its own. A ring that SetAddrs
+// left with fewer shards than its options name is refused although all of them are up.
 func CheckServer(ctx context.Context, c redis.UniversalClient) (err error) {
 	defer func() { err = annotate("CheckServer", err) }()
 	if absent(c) {

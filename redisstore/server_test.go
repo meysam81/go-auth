@@ -275,6 +275,9 @@ func TestCheckServer_OfARingThatSetAddrsFilled(t *testing.T) {
 		"two shards in the options, one of them down, one added and up": {
 			[]string{s.addr, down}, map[string]string{"a": s.addr, "b": down, "c": s.addr}, 2, "",
 		},
+		"two shards in the options, one of them taken out, the other up": {
+			[]string{s.addr, down}, map[string]string{"a": s.addr}, 1, "1 of 2",
+		},
 	} {
 		c := ringOf(t, nil, tc.atStart...)
 		c.SetAddrs(tc.later)
