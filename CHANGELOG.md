@@ -1,5 +1,28 @@
 # Changelog
 
+## [2.0.0-alpha.8](https://github.com/meysam81/go-auth/compare/v2.0.0-alpha.7...v2.0.0-alpha.8) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* close what the fifth review round found in the refetch limit, the server check and the move of old sessions ([#210](https://github.com/meysam81/go-auth/issues/210))
+
+### Bug Fixes
+
+* close what the fifth review round found in the refetch limit, the server check and the move of old sessions ([#210](https://github.com/meysam81/go-auth/issues/210)) ([5c95711](https://github.com/meysam81/go-auth/commit/5c9571112193ce1dca5f70bf17c2bafbd6d4865b))
+* **examples:** nothing secret of one account stays in the page for the next person ([#206](https://github.com/meysam81/go-auth/issues/206)) ([703c038](https://github.com/meysam81/go-auth/commit/703c03848e22e54f90119bd7fc1ad43fa1291148))
+
+
+### CI
+
+* raise nine coverage floors by one point ([#211](https://github.com/meysam81/go-auth/issues/211)) ([1f79e88](https://github.com/meysam81/go-auth/commit/1f79e88a07340d150ccb04a9eaf592395f760086))
+
+
+### Documentation
+
+* name the suite of the flow store by its package in the move guide ([#205](https://github.com/meysam81/go-auth/issues/205)) ([627c390](https://github.com/meysam81/go-auth/commit/627c3907435ef324f253f8818767bc5e1b6f7f99))
+* the design, the guides and the package comments follow the code ([#208](https://github.com/meysam81/go-auth/issues/208)) ([05e0752](https://github.com/meysam81/go-auth/commit/05e0752d7945325e2aab309b994ffb29e1ff507b))
+
 ## [2.0.0-alpha.7](https://github.com/meysam81/go-auth/compare/v2.0.0-alpha.6...v2.0.0-alpha.7) (2026-12-31)
 
 
