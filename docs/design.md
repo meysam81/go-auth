@@ -2862,16 +2862,16 @@ up to the database: on SQLite one holder on a second connection can keep it wait
 
 #### Persisted formats
 
-| Value               | Form                                                                                                                       | Rotation                                                                                                             |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| token               | 32 random bytes, base64url; never stored                                                                                   | -                                                                                                                    |
-| token digest        | `keyring.Digest` of the string, purpose `session.token`                                                                    | a removed key refuses                                                                                                |
-| family id           | 16 random bytes, base64url; adopted: of SHA-256 over `Frame("go-auth/session/adopted/v1", token)`                          | -                                                                                                                    |
-| fingerprint         | base64url `keyring.Digest`, purpose `session.fingerprint`                                                                  | a removed key ends no family: `VerifyFamily` faults, and a cookie whose digest names that key is unknown and refused |
-| sealed successor    | purpose `session.successor`, bound to family and both digests                                                              | unopenable: retry; no key: a fault                                                                                   |
-| sealed attributes   | purpose `session.attrs`, bound to subject, family, version                                                                 | a removed key fails the session                                                                                      |
-| record              | methods, proofs (kind and id), the stand-in flag, microsecond instants                                                     | input kinds are never renumbered                                                                                     |
-| confirmation ticket | `keyring.Sealed`, `session.confirm`, AD `Frame(subject, family)`; version 1, generation, expiry, fingerprint, added proofs | lives at most 15 minutes                                                                                             |
+| Value               | Form                                                                                                                       | Rotation                                                                                                          |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| token               | 32 random bytes, base64url; never stored                                                                                   | -                                                                                                                 |
+| token digest        | `keyring.Digest` of the string, purpose `session.token`                                                                    | a removed key refuses                                                                                             |
+| family id           | 16 random bytes, base64url; adopted: of SHA-256 over `Frame("go-auth/session/adopted/v1", token)`                          | -                                                                                                                 |
+| fingerprint         | base64url `keyring.Digest`, purpose `session.fingerprint`                                                                  | a removed key ends no family: a check of the stamp faults, and a token whose own digest names that key is unknown |
+| sealed successor    | purpose `session.successor`, bound to family and both digests                                                              | unopenable: retry; no key: a fault                                                                                |
+| sealed attributes   | purpose `session.attrs`, bound to subject, family, version                                                                 | a removed key fails the session                                                                                   |
+| record              | methods, proofs (kind and id), the stand-in flag, microsecond instants                                                     | input kinds are never renumbered                                                                                  |
+| confirmation ticket | `keyring.Sealed`, `session.confirm`, AD `Frame(subject, family)`; version 1, generation, expiry, fingerprint, added proofs | lives at most 15 minutes                                                                                          |
 
 The digest is over the token string, so existing tokens of 22 to 128 base64url
 characters can be adopted (`Adopt`). Deploy a key verify-only everywhere before making it
@@ -3085,7 +3085,7 @@ that repeats a `Host` which is none, such as `a:0`.
 A refusal stands even if its event fails, and `Refuse` gets the logging error; it writes the response,
 and one that writes nothing leaves an empty 200 with the handler still not called. A second header of
 either name is the reason of that header. Otherwise the lenient guard's reason is `fetch_site` when
-the header was present, else `origin`; the strict guard's is `origin` for
+`Sec-Fetch-Site` was present, else `origin`; the strict guard's is `origin` for
 the `Origin` rule and `fetch_site` otherwise. A guard stands before every unsafe cookie-reachable
 route, sign-in and sign-out included, or a cross-site form signs a visitor into the attacker's
 account.

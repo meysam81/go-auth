@@ -83,7 +83,7 @@
 // again with 10, then with one. Large records so take more pages, and
 // [Client.ListConsentSessions] reaches its stop of 100 pages, an error, with
 // fewer grants. One record that alone is over 16 MiB is an
-// [*OversizedRecordError] that names it, for the application to remove, and the
+// [*OversizedRecordError] with its id, "" when the part read does not show it, to remove, and the
 // next page. Revoking by Subject needs no list and works all the same.
 //
 // The Timeout of the *http.Client covers one request, so it must leave Hydra the

@@ -132,7 +132,7 @@ No signature changes.
 - Both lists read up to 16 MiB of a page, so an HTTP client with a response cap of its own needs a larger one,
   and its `Timeout` must leave the server the time to build a page of 50 records, however large, and to send
   that much of it.
-  One record that alone is over that is an `*OversizedRecordError` with its id and the token of the next page:
+  One record that alone is over that is an `*OversizedRecordError` with its id (`""` when the part read does not show it) and the token of the next page:
   remove the record and list again.
 - With Ory Hydra's dynamic client registration on, bound the body of a registration in front of the server.
 - A test double must accept the `page_size` parameter.
@@ -569,7 +569,7 @@ What changes shape everywhere:
 - **A constructor returns an error for what is missing**, the key ring and the `audit.Logger` included where the
   package uses them. `audit.Discard()` says that you want no events.
 - **Stores are passed to each call** and never held, so a call can run in your transaction. `sqlstore` refuses on a
-  transaction the writes that must survive a rollback.
+  transaction the writes that [the design](design.md), section 6.19, lists.
 - **`now` is an argument** of a call that judges or stores an instant. `webauthn`, `oauthrs` and the middleware of
   `httpmw` have a clock in their configuration instead.
 - **A refusal matches one sentinel.** An error that matches none is an outage or a mistake in the call: answer it as a

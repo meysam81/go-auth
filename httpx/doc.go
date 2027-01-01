@@ -30,7 +30,8 @@
 //     server sent it, and the cap counts those bytes.
 //   - An error of the request body, and the cause that ended the context, come from
 //     the caller. One that carries an error this module answers with is kept as text
-//     only, so it does not read as an answer about the exchange.
+//     only, so it does not read as an answer about the exchange. The one
+//     exception is the GetBody error above: HTTP keeps what it carries.
 //
 // The rules live in one http.RoundTripper that [Client.Do] and [Client.HTTP]
 // share. It is not an *http.Transport, so no type assertion reaches the dialer,
