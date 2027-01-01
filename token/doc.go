@@ -28,10 +28,10 @@
 // The prefix lets secret scanners and log redaction recognize a token.
 //
 // A presented token is digested only if it is 22 to 256 printable ASCII bytes
-// that start with the prefix. Anything else is [ErrInvalidToken] without a store
-// call. The rule is wider than what Issue mints, so that a secret an application
-// issued before, and moved in with Import, still verifies; 22 characters are the
-// shortest spelling of 128 bits.
+// other than the space (0x21 to 0x7E) that start with the prefix. Anything else
+// is [ErrInvalidToken] without a store call. The rule is wider than what Issue
+// mints, so that a secret an application issued before, and moved in with Import,
+// still verifies; 22 characters are the shortest spelling of 128 bits.
 //
 // # Answers
 //

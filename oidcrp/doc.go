@@ -60,8 +60,8 @@
 //     issuer of the token;
 //   - iss is Issuer or an alias byte for byte, or the template with tid, and is
 //     the iss of the response;
-//   - aud holds the client id; azp, when present, is the client id, and it is
-//     required beside a second audience;
+//   - aud holds the client id; azp, when it is a non-empty string, is the client id.
+//     Any other azp counts as missing, and one is required beside a second audience;
 //   - now is before exp, and iat and nbf are not after now, each within ClockSkew;
 //     iat is not before the flow began;
 //   - nonce is the one of the flow;
@@ -95,9 +95,10 @@
 // keys. Those one provider asked for take at most 256 KiB of it; one document over that
 // is used and not kept, and is then read for every call. A provider over its share loses
 // its own documents, and when all is full the one that holds the most gives way, so no
-// provider drives out another that holds less. What is too old leaves with the next call
-// of the client, a minute later at most. A document in flight is not counted: it is
-// bounded by the cap of the body and by how many flows the application lets begin.
+// provider drives out another that holds less. What is too old leaves with a later
+// call that reads or stores a document; reads sweep at most once a minute. A document in
+// flight is not counted: it is bounded by the cap of the body and by how many flows the
+// application lets begin.
 //
 // An object of more than 1024 members or a list of more than 1024 entries, at any depth
 // of any answer, the header and the claims of the ID token included, refuses that answer

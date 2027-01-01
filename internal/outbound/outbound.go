@@ -1,5 +1,5 @@
-// Package outbound bounds every request the library sends to a server the
-// application names: a client that carries a timeout and never follows a
+// Package outbound bounds the requests that oauthrs and hydra send to a server
+// the application names: a client that carries a timeout and never follows a
 // redirect, and a response read that stops at a cap.
 package outbound
 

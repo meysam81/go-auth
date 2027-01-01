@@ -1,7 +1,8 @@
 // Package jwtx mints and verifies JSON Web Tokens, with one typed issuer and
 // verifier per token family.
 //
-// The algorithm is bound to the key, every claim is required and every token has
+// The algorithm is bound to the key, the claims iss, aud, sub, jti, iat, exp and
+// gav are required (sid, nbf, auth_time and amr are optional) and every token has
 // a maximum lifetime (RFC 8725). The package never reads a token it has not
 // verified, never fetches a key, never encrypts and never decides whether a
 // session is still live. It reads no clock and stores nothing.

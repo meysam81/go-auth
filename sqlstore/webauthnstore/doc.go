@@ -14,8 +14,7 @@
 // way. Beside an error, every other result is the zero value.
 //
 // When an account is deleted, stop serving it first, or an enrolment that begins after
-// the deletion writes new rows. Then delete its rows in goauth_webauthn_credentials and
-// goauth_webauthn_handles, in a transaction that takes the subject's row first, as the
-// documentation of [sqlstore] says; a passkey that is being enrolled would outlive
-// them otherwise.
+// the deletion writes new rows. Then follow "Erasing an account" of [sqlstore]:
+// session.Manager.Purge, then sqlstore.DeleteSubject, which deletes its passkeys and
+// user handle.
 package webauthnstore

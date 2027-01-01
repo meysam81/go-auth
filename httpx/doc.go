@@ -16,7 +16,9 @@
 //   - A redirect is the response. Following it would send a token or a client
 //     secret to a host nobody configured. The client from HTTP returns an error
 //     instead when the Location does not parse: net/http parses it before it
-//     asks the redirect rule (measured with Go 1.26.12 and 1.27.5).
+//     asks the redirect rule (measured with Go 1.26.12 and 1.27.5). On a 307 or
+//     308 it also calls the GetBody of the request before that rule: an error of
+//     GetBody comes in place of the response.
 //   - TLS 1.2 or later, verified against RootCAs or the system roots.
 //   - Timeout covers the whole exchange, the body included. A context deadline
 //     applies as well. For a client from HTTP it is the Timeout of that client,

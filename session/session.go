@@ -43,7 +43,7 @@ type Record struct {
 	FederatedStandIn bool
 	AuthTime         time.Time
 	CreatedAt        time.Time
-	ActivateBy       time.Time // CreatedAt + Config.Deadline; a pending family cannot be activated at or after it
+	ActivateBy       time.Time // Mint or Adopt time + Config.Deadline; a pending one is late then
 	LastSeenAt       time.Time
 	ExpiresAt        time.Time // absolute; never extended
 	RevokedAt        time.Time

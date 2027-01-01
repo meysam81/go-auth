@@ -73,14 +73,15 @@
 //     then make it Active and the old one VerifyOnly. Promoting first lets an
 //     instance on the old ring meet a value under a key it does not have. Such an
 //     instance cannot judge the value. Where the value names its key, the packages of
-//     this module answer an infrastructure failure, which refuses and ends nothing;
-//     an application asks KeyID before it takes a false of Verify or an [ErrOpen]
-//     for an answer about a person. A secret that somebody presents names no key: in
-//     packages token, challenge and recovery, as in session, one made under that key is
-//     refused there like an unknown one, and nothing is spent. A sign-out ends nothing
-//     there: End of package session answers nil for a session that was written under the
-//     key, which lives until another instance ends it or it expires. So a key reaches every
-//     instance before any instance writes under it.
+//     this module answer an infrastructure failure, which refuses and ends nothing,
+//     except package jwtx, which refuses a token under a kid it lacks as its
+//     ErrInvalidToken; an application asks KeyID before it takes a false of Verify or
+//     an [ErrOpen] for an answer about a person. A secret that somebody presents names
+//     no key: in packages token, challenge and recovery, as in session, one made under
+//     that key is refused there like an unknown one, and nothing is spent. A sign-out
+//     ends nothing there: End of package session answers nil for a session that was
+//     written under the key, which lives until another instance ends it or it expires.
+//     So a key reaches every instance before any instance writes under it.
 //  2. Rolling back from phase 2 to phase 1 is safe. Rolling back to a ring
 //     without the new key is not: what was made under that key is refused, or
 //     fails, until it returns. Import of package token does not see there that it moved a

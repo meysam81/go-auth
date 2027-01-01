@@ -52,7 +52,7 @@ type Record struct {
 	Class         Class
 	Action        string // step-up only: the one action it authorizes
 	Session       string // step-up only: the session family it belongs to
-	Stage         string // the application's step name, empty until a step sets one
+	Stage         string // the application's step name, empty until Start or a step sets one
 	Methods       []amr.Method
 	Proofs        []amr.Proof
 	Since         amr.Fingerprint

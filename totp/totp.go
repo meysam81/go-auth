@@ -105,8 +105,8 @@ type Store interface {
 	// id, enabled or disabled. It stores step, sets Enabled and clears Failures.
 	// Anything else is false and no error.
 	//
-	// It takes a disabled record because the one caller that can reach it then
-	// had its attempt counted before a later one used the last place.
+	// It takes a disabled record: one is reached by the attempt that itself took
+	// the last place, or by one counted before a later attempt took it.
 	//
 	// The SQL shape is one statement, where no changed row is false:
 	//   UPDATE totp SET last_step = :step, failures = 0, state = 2
