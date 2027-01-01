@@ -245,3 +245,29 @@ func TestSignUp_ThenSignInDoesNotSayWhetherTheAddressWasTaken_CWE204(t *testing.
 		alike(t, name, seen[0], seen[1])
 	}
 }
+
+// The stranger of the test above also reads their own mailbox. They have spent the budget of
+// their network to the last letter but one, sign in with the address of somebody else, and ask
+// for a letter to themselves. It comes whether or not the address had an account (CWE-204).
+func TestSignUp_ThenSignInIsNotReadFromTheBudgetOfTheNetwork_CWE204(t *testing.T) {
+	t.Parallel()
+	for name, taken := range map[string]bool{"taken": true, "free": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, withLimits(func(l *limits) { l.LinkSource.Max = 2 }))
+			own, address := w.account(), "somebody@example.test"
+			if taken {
+				address = w.account().address
+			}
+			b := w.browser()
+			b.post("/signup", signUpBody{Address: address, Typed: newInput}).want(http.StatusAccepted)
+			b.post("/reset/request", addressBody{Address: "nobody@example.test"}).want(http.StatusAccepted)
+			b.post("/signin", signInBody{Address: address, Typed: newInput}).refused(http.StatusUnauthorized, "wrong")
+			w.mails()
+			b.post("/reset/request", addressBody{Address: own.address}).want(http.StatusAccepted)
+			if sent := w.mails(); len(sent) != 1 || sent[0].To != own.address {
+				t.Errorf("%d letters came, want the one to the stranger", len(sent))
+			}
+		})
+	}
+}

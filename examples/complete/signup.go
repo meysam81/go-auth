@@ -122,7 +122,10 @@ func (a *app) requestLink(kind string) func(ctx context.Context, q *request[addr
 		if !ok {
 			return nil, refuse(http.StatusUnprocessableEntity, "address", "This is no mail address.")
 		}
-		err = a.queueLink(ctx, source, kind, address)
+		ok, _, err = a.spend(ctx, a.linkSource, source)
+		if err == nil && ok { // a source over its budget must not use up the one of an address
+			err = a.queueLink(ctx, kind, address)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -130,14 +133,10 @@ func (a *app) requestLink(kind string) func(ctx context.Context, q *request[addr
 	}
 }
 
-// queueLink queues a mailed link within the budgets of the network that asks and of the
-// address. Over one of them it queues nothing and says nothing.
-func (a *app) queueLink(ctx context.Context, source, kind, address string) error {
-	ok, _, err := a.spend(ctx, a.linkSource, source)
-	if err != nil || !ok { // a source over its budget must not use up the one of an address
-		return err
-	}
-	ok, _, err = a.spend(ctx, a.linkRecipient, address)
+// queueLink queues a mailed link within the budget of the address. Over it, it queues nothing
+// and says nothing.
+func (a *app) queueLink(ctx context.Context, kind, address string) error {
+	ok, _, err := a.spend(ctx, a.linkRecipient, address)
 	if err != nil || !ok {
 		return err
 	}

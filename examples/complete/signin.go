@@ -62,7 +62,7 @@ func (a *app) signInWithPassword(ctx context.Context, q *request[signInBody]) (a
 		return nil, refuse(http.StatusUnauthorized, "wrong", textWrong)
 	}
 	// 2. No address of the client, no sign-in.
-	client, source, err := a.client(q.r)
+	client, _, err := a.client(q.r)
 	if err != nil {
 		return nil, err
 	}
@@ -114,12 +114,14 @@ func (a *app) signInWithPassword(ctx context.Context, q *request[signInBody]) (a
 	// counts. Its password may be one that a stranger chose at a sign-up a moment ago: any other
 	// answer tells them that the address had no account before (CWE-204).
 	if !matched || code == codeUnverified {
-		err = a.guard.ChargeSources(ctx, a.unbound.counters, client, gate.Decision, false, compared)
+		err = a.guard.ChargeSources(ctx, a.unbound.counters, client, gate.Decision, matched, compared) // the log has the truth
 		if err != nil {
 			return nil, err
 		}
-		if matched { // the owner is told where it is safe, in the mailbox
-			err = a.queueLink(ctx, source, mailVerify, address)
+		// The owner is told where it is safe, in the mailbox. The budget of this network is left
+		// alone, as at a sign-up: a stranger could read from their own letters that it was spent.
+		if matched {
+			err = a.queueLink(ctx, mailVerify, address)
 			if err != nil {
 				return nil, err
 			}

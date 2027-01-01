@@ -289,9 +289,12 @@ func TestSignIn_UnverifiedAnswersAsMismatch_CWE204(t *testing.T) {
 		t.Errorf("%d successes were counted", n)
 	}
 	// The pair and the network of the other client, less the identifier, which stands at two
-	// now, and the two budgets of the letter.
-	if n := counted(); n != counters+1+2 {
-		t.Errorf("%d counters stand at one, want %d", n, counters+3)
+	// now, and the budget of the address for the letter. That of the network stays as it is.
+	if n := counted(); n != counters+1+1 {
+		t.Errorf("%d counters stand at one, want %d", n, counters+2)
+	}
+	if text := w.shared.log.String(); strings.Count(text, "matched=true") != 1 || strings.Count(text, "matched=false") != 1 {
+		t.Errorf("the log does not tell the right password from the wrong one: %s", text)
 	}
 	if a.user() != before || a.sessionsLeft() != 0 {
 		t.Error("the row of the account changed, or a session was minted")
