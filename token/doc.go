@@ -103,7 +103,8 @@
 // store refuses when any is held, spent or not: a digest names its key, so a
 // second run after a rotation would otherwise bring a spent secret back to life.
 // The check sees only the keys in the ring, so remove no key while the plaintext
-// source of a moved secret can still be read again. A digest in another format
+// source of a moved secret can still be read again. Import a secret and delete its old row
+// in one unit of work, or it works in both places; see [Manager.Import]. A digest in another format
 // cannot be moved; its links expire on their own.
 //
 // Move one secret in for exactly one subject. The store locks the subject and not

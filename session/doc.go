@@ -77,7 +77,8 @@
 // with the cookie it holds. It moves each one once: a backfill can run again after a key
 // rotation, and on several instances, and brings no session back that was ended here. Until
 // every session was moved, end one in the other system as well: one that was not moved yet
-// cannot be ended here.
+// cannot be ended here. Adopt asks no account check and does not see a session that ends
+// while it is moved; its comment has the order to keep.
 //
 // # Errors
 //

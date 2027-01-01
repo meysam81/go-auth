@@ -7,6 +7,20 @@ prereleases of v2, then [from v1 to v2](#from-v1-to-v2).
 
 Newest first.
 
+### A key set that was not asked for, and a right password that is refused
+
+No signature, no store method and no stored value changes.
+
+- `oidcrp`: a provider has its key sets read again early at most four times a minute, each URL once. A sign-in that
+  wants one more is an outage, where the set was read again before. One that finds the table of all providers full is an
+  outage too, where it was `ErrInvalidCallback` with a `signature` refusal in the log.
+- `redisstore.CheckServer` refuses a ring of which it could ask no shard. It passed one whose options name no shard
+  while all that `SetAddrs` had added were down.
+- `attempt.PasswordGuard.ChargeSources` takes `matched` as true at `Proceed` and `Friction`, where it was an error: for a
+  right password that your account checks refuse and that you answer as a mismatch. Answer an account whose address is
+  not verified that way. Whoever signs up with an address and signs in with the password they chose reads from any
+  other answer that the address had no account.
+
 ### A confirming request under a key the ring lacks
 
 No signature, no store method and no stored value changes.
@@ -32,7 +46,8 @@ stored value changes. `sqlstore` gains a schema step.
   Give each session the same `ExpiresAt` on every run, and adopt only values from a cryptographic random source.
 - Until the backfill is complete, end a session in the other system as well: on a sign-out, on a revoke and on every
   change of a credential. `End` answers nil for a cookie that was not moved yet and `RevokeSubject` does not reach its
-  session, so the next run would move it and the cookie would work. That is not new.
+  session, so the next run would move it and the cookie would work. That is not new. Nor does `Adopt` see a session that
+  ends while it is moved: read the fingerprint before the old row, and the row again afterwards ([Sessions](#sessions)).
 - `session`: a value under a key the ring lacks is now a fault, which matches no sentinel and records no event. Before,
   a `Since` and a `Ticket` were `ErrRefused` with `credential_changed`, sealed attributes were `ErrInvalidSession`, and
   a sealed successor was `ErrRetry`. You see it only when a key became active before every instance had it, or after
@@ -484,6 +499,9 @@ v1.1.0 and v1.1.1 stored the token itself. `Import` takes such a token into a ma
 lifetime you had configured. It refuses an `ExpiresAt` more than 30 days ahead (`TestImport_RefusesBadRequest` of
 `token`): for a token with a longer lifetime give an earlier one, or let people ask for a new link.
 
+Move each link in one unit of work: lock the v1 row, require it still there, import the token and delete the row. With
+two databases delete first, then import. Otherwise a link that was spent in one version works in the other.
+
 #### Sessions
 
 v1 looks a session up by its id, by default 32 random bytes in base64url. v2 stores a keyed digest of the token. Without
@@ -493,8 +511,12 @@ a move everyone signs in once. To keep people signed in, call `session.Manager.A
   `Config.SessionIDBytes` of 16 to 96 gives, and the cookie a name that you still read.
 - It moves each session once, so the backfill can run again: it answers false for one that was moved before, also when
   that one was signed out since (`TestBackfill_AfterAPromotionRevivesNoSignedOutSession_CWE613`).
-- **Until every session was moved, end one in v1 as well**, on a sign-out and on every change of a credential. v2 cannot
-  end a session that was not moved yet, and the next run would move it.
+- **Until every session was moved, end one in v1 as well**, on a sign-out, when you block an account and on every change of a
+  credential. v2 cannot end a session that was not moved yet, and the next run would move it. End it in v1 first and in
+  v2 second: in the other order v2 can find nothing to end, and the run still finds the v1 session after the move.
+- **Ask your account check.** `Adopt` does not, and no request does later. Move nothing for an account that a sign-in
+  would refuse, such as a blocked one or one whose address is not verified
+  (`TestBackfill_AccountThatMayNotSignInNotMoved_CWE285`).
 - The request needs the methods of the sign-in and the exact credentials behind them. v1 recorded neither. **Do not move
   a session whose proofs you cannot name.**
 - **Do not move a session that is weaker than a sign-in must be now.** Ask `amr.Policy.Backed` against the present state, and
@@ -504,10 +526,19 @@ a move everyone signs in once. To keep people signed in, call `session.Manager.A
   such as `amr.Fresh`, reads them. One you do not know is an instant long past.
 - `Adopt` has no field for `FederatedStandIn`. Do not move a session that would meet the floor only because a provider
   was allowed to stand in for the second factor: its person signs in again.
-- `Since` is what `session.Manager.Fingerprint` answers for the subject. Read it before the state that you judge
-  the session by (`TestBackfill_FactorEnrolledBetweenTheReadings`). `Adopt` refuses a request without one. If you write
+- `Since` is what `session.Manager.Fingerprint` answers for the subject. Read it first: before the row of the
+  old session, so that a password reset after that reading refuses the session
+  (`TestBackfill_CredentialChangedAfterTheRowWasRead_CWE613`), and before the state that you judge the session by
+  (`TestBackfill_FactorEnrolledBetweenTheReadings`). `Adopt` refuses a request without one. If you write
   a family yourself, one without it makes every request with its cookie a server error
   (`TestBackfill_WithoutAFingerprintEveryRequestFails`).
+- **When `Adopt` answers true or an error, read the old row again.** If it is gone, its owner signed out during the
+  move: call `session.Manager.End` with the cookie value (`TestBackfill_SessionEndedWhileItIsMoved_CWE613`). After an
+  error the session may have been moved all the same (`TestBackfill_AdoptFailsAfterItsCommit_CWE613`). If the row cannot
+  be read, end the session too, since no later run looks at one that was moved
+  (`TestBackfill_OldRowUnreadableAfterTheMove`). A run that dies before the second reading leaves such a session. Where
+  the v1 store can hold a row locked, hold it from its reading until `Adopt` has returned: a sign-out then waits, and no
+  second reading is needed.
 - `ExpiresAt` is the instant you choose, the same on every run; no request compares it with `Config.Lifetime`. `backfill`
   in `carried.go` is an example.
 

@@ -33,7 +33,8 @@
 // counted attempt is not counted. A refresh token that was replaced is the current one
 // again and the token that replaced it is unknown. A re-key is undone: the session has its
 // old token, methods and fingerprint. A session that ended because a token was used twice
-// is active again. The store cannot detect this.
+// is active again. The store cannot detect this. A restart from a snapshot that is older
+// than the last writes undoes the same things.
 //
 // What you can do:
 //
@@ -119,7 +120,7 @@
 //
 //   - maxmemory-policy noeviction. An evicted revocation, tombstone or count is a
 //     bypass, and an evicted subject set hides live sessions from RevokeSubject. Call
-//     [CheckServer] at start.
+//     [CheckServer] at start. For a ring that SetAddrs changes, its comment says when.
 //   - Sessions on a server of their own, apart from flows and counts, which anyone
 //     who is not signed in can create. A full server refuses sign-ins, refreshes that
 //     finish, step-ups and counts; it still revokes, purges and takes flows. A step-up
@@ -174,7 +175,10 @@
 //     now of the instance that opens it, and a minute. An instance whose clock is ahead
 //     of the others by up to a minute can open sessions that last as long as they say.
 //     One that is ahead by more ends the session early, by what is over the minute, and
-//     its tokens are refused from then on.
+//     its tokens are refused from then on. For a session of another system that
+//     session.Manager.Adopt moved, the mark that it has ended leaves as early, and a later
+//     run can move it again. End the session in the other system too, as Adopt asks, and
+//     no run finds it live.
 //   - The key of a token that Rotate or Rekey adds takes what the session has left, as
 //     the server says it. The clock of the instance that calls them has no part in it,
 //     so the store still knows the token when it is used again after it was replaced,
