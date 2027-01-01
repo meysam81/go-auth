@@ -77,8 +77,11 @@
 //     password".
 //  8. Proceed or Friction, match: the account checks, Succeeded, a rehash, which
 //     fails closed, the second factor, the session. The checks come only after a
-//     match, so a refusal tells a stranger nothing. An account refused here gets no
-//     Succeeded and no rehash.
+//     match, so a refusal tells a stranger nothing, unless the stranger set the
+//     password, as at a sign-up. So answer an account whose address is not verified as
+//     in step 7, call ChargeSources with matched true, and mail its link again within
+//     the budget of the address alone. An account refused here gets no Succeeded and no
+//     rehash.
 //  9. Ceiling or Closed: the same work and one answer for every input, status,
 //     body, headers and cookies alike. ChargeSources; set a random value in a
 //     __Host- cookie; write one queue row with its SHA-256, the subject, the

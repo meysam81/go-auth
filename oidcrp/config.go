@@ -34,7 +34,7 @@ type Config struct {
 	FlowTTL    time.Duration // 1 to 15 minutes
 	HandoffTTL time.Duration // 10 seconds to 2 minutes
 	// MetadataTTL is how long discovery and signing keys are reused, 1 minute to 24 hours: up
-	// to twice that when the clock steps back in between.
+	// to three times that when the clock steps back once in between.
 	MetadataTTL time.Duration
 	// ClockSkew is the tolerance on exp, iat and nbf, 1 second to 5 minutes. The
 	// provider writes iat after the now of Complete, so set it above the time a

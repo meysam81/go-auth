@@ -86,7 +86,9 @@
 // for MetadataTTL, and concurrent fetches are joined. MetadataTTL is therefore the
 // longest a withdrawn signing key stays trusted, while the clock does not step back. A
 // key set is read again before its age when no held key fits a token, at most
-// once a minute for each provider. While the last request for it failed, whichever
+// once a minute for each provider and URL, and for at most four URLs of one provider.
+// The client remembers 4096 such requests. One that is due and finds no room is an
+// infrastructure failure and no refusal. While the last request for it failed, whichever
 // provider made it, a token whose key the newest set lacks cannot be judged: it is an
 // infrastructure failure until a set has been read, and no refusal.
 //
@@ -95,7 +97,8 @@
 // keys. Those one provider asked for take at most 256 KiB of it; one document over that
 // is used and not kept, and is then read for every call. A provider over its share loses
 // its own documents, and when all is full the one that holds the most gives way, so no
-// provider drives out another that holds less. What is too old leaves with a later
+// provider drives out another that holds less. A document remembers eight providers that
+// use it: when more share one, it is not protected for the others. What is too old leaves with a later
 // call that reads or stores a document; reads sweep at most once a minute. A document in
 // flight is not counted: it is bounded by the cap of the body and by how many flows the
 // application lets begin.
@@ -195,6 +198,9 @@
 //   - A proven address is one the provider verified at some time.
 //   - A flow that was taken and then failed for an infrastructure reason is spent.
 //   - The age of a cached document is the distance between two instants the application
-//     passed. When its clock steps back after a fetch, a withdrawn signing key stays
-//     trusted for up to twice MetadataTTL.
+//     passed. When its clock steps back once after a fetch, a withdrawn signing key
+//     stays trusted for up to three times MetadataTTL.
+//   - 1024 providers that each name four URLs for their keys within a minute leave no room
+//     to read a key set again. Until the minute is over, a sign-in of another provider
+//     under a key it has just rotated to is an infrastructure failure.
 package oidcrp

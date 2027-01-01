@@ -36,6 +36,13 @@ type ImportRequest struct {
 // reaches every instance before any instance writes under it. Run Import on no
 // instance for which that does not hold.
 //
+// The store cannot see what becomes of the secret at its source: one that was spent
+// there after it was read is moved in and works again, and one that is spent here still
+// works there while its row stands. So make the move one unit of work: lock the old row,
+// require that it is still there, import, and delete the row. Where the source is another
+// database, delete the row first and then import: after a failure in between, its owner
+// asks for a new one.
+//
 // Import logs nothing: it moves a grant that exists and makes none.
 //
 // Move one secret in for exactly one subject: the store locks the subject and not
@@ -70,7 +77,7 @@ func (m *Manager) Import(ctx context.Context, st Importer, req ImportRequest, no
 		return broken(op, err)
 	}
 	if !ok {
-		return fmt.Errorf("token: %s: the token is not %d to %d printable ASCII bytes starting with Config.Prefix", op, minPresented, maxPresented)
+		return fmt.Errorf("token: %s: the token is not %d to %d printable ASCII bytes other than the space, starting with Config.Prefix", op, minPresented, maxPresented)
 	}
 	r := Record{
 		Digest:    digests[0], // of the active key

@@ -88,9 +88,9 @@ func settledTable() []settled {
 		{attempt.DecisionUnset, false, false, ""},
 		{attempt.DecisionUnset, true, false, ""},
 		{attempt.Proceed, false, true, "proceed"},
-		{attempt.Proceed, true, false, ""},
+		{attempt.Proceed, true, true, "proceed"},
 		{attempt.Friction, false, true, "friction"},
-		{attempt.Friction, true, false, ""},
+		{attempt.Friction, true, true, "friction"},
 		{attempt.Ceiling, false, true, "ceiling"},
 		{attempt.Ceiling, true, true, "ceiling"},
 		{attempt.Closed, false, true, "closed"},
@@ -99,6 +99,34 @@ func settledTable() []settled {
 		{attempt.Blocked, true, false, ""},
 		{attempt.Decision(200), false, false, ""},
 		{attempt.Decision(200), true, false, ""},
+	}
+}
+
+// The password matched and the application refused the attempt as a mismatch, because of its
+// own account checks. A count that differs from that of a mismatch would say so to whoever
+// reads their budget (CWE-204), and the event says what the answer does not.
+func TestChargeSources_RefusedMatchCountsAsAMismatch_CWE204(t *testing.T) {
+	t.Parallel()
+	for d, event := range map[attempt.Decision]string{attempt.Proceed: "proceed", attempt.Friction: "friction"} {
+		for _, client := range []netip.Addr{six, four} {
+			var made [2][]call
+			for i, matched := range []bool{false, true} {
+				r := newGuardRig(t)
+				if err := r.ChargeSources(t.Context(), r.store, client, d, matched, future); err != nil {
+					t.Fatalf("%s, matched %t: %v", event, matched, err)
+				}
+				want := counts{narrow: 1}
+				if client == six {
+					want.wide = 1
+				}
+				r.requireSpent(t, event, r.keysOf(client), want)
+				r.log.want(t, event, audit.PasswordRefused{Decision: event, Matched: matched})
+				made[i] = r.store.made()
+			}
+			if len(made[0]) != len(made[1]) {
+				t.Errorf("%s: a mismatch makes %d store calls, a refused match %d", event, len(made[0]), len(made[1]))
+			}
+		}
 	}
 }
 

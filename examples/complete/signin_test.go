@@ -249,11 +249,62 @@ func TestSignIn_RefusalOnlyAfterVerify(t *testing.T) {
 	t.Parallel()
 	pol := realHashing(t)
 	w := newWorld(t, withHashing(pol))
-	for code, a := range map[string]*account{codeDisabled: w.account(disabled), codeUnverified: w.account(unverified)} {
-		b := w.browser()
-		alike(t, code, b.post("/signin", signInBody{Address: "nobody-" + code + "@example.test", Typed: "wrong"}),
-			b.post("/signin", signInBody{Address: a.address, Typed: "wrong"}).refused(http.StatusUnauthorized, "wrong"))
-		a.password(b).refused(http.StatusForbidden, code)
+	a, b := w.account(disabled), w.browser()
+	alike(t, "disabled", b.post("/signin", signInBody{Address: "nobody@example.test", Typed: "wrong"}),
+		b.post("/signin", signInBody{Address: a.address, Typed: "wrong"}).refused(http.StatusUnauthorized, "wrong"))
+	a.password(b).refused(http.StatusForbidden, codeDisabled)
+}
+
+// The right password of an account whose address is not verified is a mismatch: in the answer,
+// in what is counted and charged, and in the row of the account. What is more goes to the
+// mailbox, within the budget of the address.
+func TestSignIn_UnverifiedAnswersAsMismatch_CWE204(t *testing.T) {
+	t.Parallel()
+	pol := realHashing(t)
+	w := newWorld(t, withHashing(pol), withLimits(func(l *limits) { l.LinkRecipient = attempt.Limit{Max: 1, Window: time.Hour} }))
+	older, err := seedRow("unused@example.test", []byte(newInput), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := w.account(unverified)
+	a.typed = newInput
+	a.set("password", older.Encoded) // it would be rehashed
+	before := a.user()
+	from := func() *browser { b := w.browser(); b.client = someClient(t).String() + ":1"; return b }
+	counted := func() int { return w.count("goauth_attempts WHERE n = 1") }
+
+	wrong := from().post("/signin", signInBody{Address: a.address, Typed: "wrong"}).refused(http.StatusUnauthorized, "wrong")
+	if !strings.Contains(string(wrong.body), "verified first") {
+		t.Errorf("the answer to everybody does not say that a new address is verified first: %s", wrong.body)
+	}
+	if n := w.count("mail_queue"); n != 0 {
+		t.Errorf("a wrong password queued %d letters", n)
+	}
+	refusals, counters := w.events(audit.KindPasswordRefused), counted()
+	alike(t, "the right password", wrong, a.password(from()))
+	if n := w.events(audit.KindPasswordRefused); n != 2*refusals || refusals != 1 {
+		t.Errorf("the sources were charged %d times and then %d, want once for each", refusals, n-refusals)
+	}
+	if n := w.events(audit.KindPasswordSucceeded); n != 0 {
+		t.Errorf("%d successes were counted", n)
+	}
+	// The pair and the network of the other client, less the identifier, which stands at two
+	// now, and the budget of the address for the letter. That of the network stays as it is.
+	if n := counted(); n != counters+1+1 {
+		t.Errorf("%d counters stand at one, want %d", n, counters+2)
+	}
+	if text := w.shared.log.String(); strings.Count(text, "matched=true") != 1 || strings.Count(text, "matched=false") != 1 {
+		t.Errorf("the log does not tell the right password from the wrong one: %s", text)
+	}
+	if a.user() != before || a.sessionsLeft() != 0 {
+		t.Error("the row of the account changed, or a session was minted")
+	}
+	if _, action := w.mailed("verify"); action != "" {
+		t.Errorf("the link names the action %q", action)
+	}
+	alike(t, "over the budget of the address", wrong, a.password(from()))
+	if sent := w.mails(); len(sent) != 0 {
+		t.Errorf("over the budget of the address %q was mailed", titles(sent))
 	}
 }
 

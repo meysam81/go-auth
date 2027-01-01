@@ -122,24 +122,25 @@ func (a *app) requestLink(kind string) func(ctx context.Context, q *request[addr
 		if !ok {
 			return nil, refuse(http.StatusUnprocessableEntity, "address", "This is no mail address.")
 		}
-		fromHere, _, err := a.spend(ctx, a.linkSource, source)
+		ok, _, err = a.spend(ctx, a.linkSource, source)
+		if err == nil && ok { // a source over its budget must not use up the one of an address
+			err = a.queueLink(ctx, kind, address)
+		}
 		if err != nil {
 			return nil, err
 		}
-		toThere := false
-		if fromHere { // a source over its budget must not use up the one of an address
-			if toThere, _, err = a.spend(ctx, a.linkRecipient, address); err != nil {
-				return nil, err
-			}
-		}
-		if toThere {
-			err = a.enqueue(ctx, a.db, letter{Kind: kind, Address: address, Send: true}, facts{})
-			if err != nil {
-				return nil, err
-			}
-		}
 		return accepted{Mailed: true, Text: textMailSent}, nil
 	}
+}
+
+// queueLink queues a mailed link within the budget of the address. Over it, it queues nothing
+// and says nothing.
+func (a *app) queueLink(ctx context.Context, kind, address string) error {
+	ok, _, err := a.spend(ctx, a.linkRecipient, address)
+	if err != nil || !ok {
+		return err
+	}
+	return a.enqueue(ctx, a.db, letter{Kind: kind, Address: address, Send: true}, facts{})
 }
 
 // verifyAddress marks the address that the link was mailed to. The write names it, so an

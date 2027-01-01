@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -305,17 +307,24 @@ func TestMigration_OperatorRecoveryReenrols(t *testing.T) {
 	})
 }
 
+// stands is the row of a session that the other system goes on holding.
+func (o oldSession) stands(context.Context) (oldSession, error) { return o, nil }
+
+// oldSessionOf is a session of the other system from a password an hour ago, and the browser
+// that holds its cookie.
+func (w *world) oldSessionOf(methods ...amr.Method) (*browser, oldSession) {
+	w.t.Helper()
+	at := w.now().Add(-time.Hour).Truncate(time.Microsecond).UTC()
+	cookie := rand.Text()
+	b := w.browser()
+	b.jar[sessionCookie] = cookie
+	return b, oldSession{Cookie: keyring.NewSecret(cookie), Methods: methods, AuthTime: at, CreatedAt: at, ExpiresAt: at.Add(12 * time.Hour)}
+}
+
 func TestBackfill_BelowFloorNotMoved(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	plain, factor := w.account(), w.account(withCode)
-	at := w.now().Add(-time.Hour).Truncate(time.Microsecond).UTC()
-	old := func(a *account, methods ...amr.Method) (*browser, *oldSession) {
-		cookie := rand.Text()
-		b := w.browser()
-		b.jar[sessionCookie] = cookie
-		return b, &oldSession{Cookie: keyring.NewSecret(cookie), Subject: a.id, Methods: methods, AuthTime: at, CreatedAt: at, ExpiresAt: at.Add(12 * time.Hour)}
-	}
 	for name, tc := range map[string]struct {
 		a       *account
 		methods []amr.Method
@@ -329,8 +338,8 @@ func TestBackfill_BelowFloorNotMoved(t *testing.T) {
 		"no method":                          {plain, nil, false},
 		"nobody":                             {&account{w: w, id: unknownSubject}, []amr.Method{amr.PWD}, false},
 	} {
-		b, s := old(tc.a, tc.methods...)
-		moved, err := w.app.backfill(t.Context(), s)
+		b, s := w.oldSessionOf(tc.methods...)
+		moved, err := w.app.backfill(t.Context(), tc.a.id, s.stands)
 		if err != nil || moved != tc.want || b.signedIn() != tc.want {
 			t.Errorf("%s: moved %t, %v; the cookie works: %t", name, moved, err, b.signedIn())
 			continue
@@ -338,10 +347,10 @@ func TestBackfill_BelowFloorNotMoved(t *testing.T) {
 		if !tc.want {
 			continue
 		}
-		if got := b.me(); !got.AuthTime.Equal(at) || !slices.Equal(got.Methods, tc.methods) {
+		if got := b.me(); !got.AuthTime.Equal(s.AuthTime) || !slices.Equal(got.Methods, tc.methods) {
 			t.Errorf("%s: AuthTime %v, methods %q", name, got.AuthTime, got.Methods)
 		}
-		if again, againErr := w.app.backfill(t.Context(), s); againErr != nil || again {
+		if again, againErr := w.app.backfill(t.Context(), tc.a.id, s.stands); againErr != nil || again {
 			t.Errorf("%s: moved a second time: %t, %v", name, again, againErr)
 		}
 	}
@@ -355,16 +364,10 @@ func TestBackfill_FactorEnrolledBetweenTheReadings(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	a := w.account()
-	at := w.now().Add(-time.Hour).Truncate(time.Microsecond).UTC()
-	cookie := rand.Text()
-	b := w.browser()
-	b.jar[sessionCookie] = cookie
+	b, old := w.oldSessionOf(amr.PWD)
 	enrolled := &account{w: w.another(), id: a.id}
 	w.after("FROM users", func() { withCode(enrolled) })
-	moved, err := w.app.backfill(t.Context(), &oldSession{
-		Cookie: keyring.NewSecret(cookie), Subject: a.id, Methods: []amr.Method{amr.PWD},
-		AuthTime: at, CreatedAt: at, ExpiresAt: at.Add(12 * time.Hour),
-	})
+	moved, err := w.app.backfill(t.Context(), a.id, old.stands)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,20 +468,13 @@ func TestBackfill_AfterAPromotionRevivesNoSignedOutSession_CWE613(t *testing.T) 
 	k2 := keyring.Key{ID: "k2", Secret: randomKey(), State: keyring.Active}
 	w := newWorld(t, ringOf(t, k1))
 	a := w.account()
-	at := w.now().Add(-time.Hour).Truncate(time.Microsecond).UTC()
-	cookie := rand.Text()
-	old := &oldSession{
-		Cookie: keyring.NewSecret(cookie), AuthTime: at, CreatedAt: at, ExpiresAt: at.Add(12 * time.Hour), Subject: a.id,
-		Methods: []amr.Method{amr.PWD},
-	}
-	b := w.browser()
-	b.jar[sessionCookie] = cookie
+	b, old := w.oldSessionOf(amr.PWD)
 	captured := b.copied()
-	if moved, err := w.app.backfill(t.Context(), old); err != nil || !moved || !b.signedIn() {
+	if moved, err := w.app.backfill(t.Context(), a.id, old.stands); err != nil || !moved || !b.signedIn() {
 		t.Fatalf("the first run: moved %t, %v", moved, err)
 	}
 	promoted, alone := w.anotherWith(ringOf(t, k2, k1)), w.anotherWith(ringOf(t, k2))
-	if moved, err := promoted.app.backfill(t.Context(), old); err != nil || moved {
+	if moved, err := promoted.app.backfill(t.Context(), a.id, old.stands); err != nil || moved {
 		t.Errorf("a session that was moved before is moved a second time: %t, %v", moved, err)
 	}
 	if !b.on(promoted).signedIn() {
@@ -486,11 +482,191 @@ func TestBackfill_AfterAPromotionRevivesNoSignedOutSession_CWE613(t *testing.T) 
 	}
 	b.on(promoted).post("/signout", struct{}{}).want(http.StatusOK)
 	for name, instance := range map[string]*world{"the old ring": w, "promoted": promoted, "the old key gone": alone} {
-		if moved, err := instance.app.backfill(t.Context(), old); err != nil || moved {
+		if moved, err := instance.app.backfill(t.Context(), a.id, old.stands); err != nil || moved {
 			t.Errorf("%s: a session that was signed out is moved again: %t, %v", name, moved, err)
 		}
 		if captured.on(instance).signedIn() {
 			t.Errorf("%s: the signed-out cookie is signed in again", name)
 		}
+	}
+}
+
+// watched is the row of an old session. What a test sets to run after a reading runs when that
+// reading has its answer, so it lies between it and what the move does next.
+type watched struct {
+	oldSession
+
+	gone  bool
+	reads int
+	after map[int]func()
+}
+
+func (r *watched) read(context.Context) (oldSession, error) {
+	r.reads++
+	if r.gone {
+		return oldSession{}, store.ErrNotFound
+	}
+	if do := r.after[r.reads]; do != nil {
+		do()
+	}
+	return r.oldSession, nil
+}
+
+// A session ends while it is moved, in both systems as the move guide asks: the old row goes,
+// and this system is told to end what it holds, which is nothing yet. The cookie does not work
+// afterwards. The end runs inside the move, when the old row has just been read (CWE-613).
+func TestBackfill_SessionEndedWhileItIsMoved_CWE613(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(w *world, a *account, b *browser){
+		"a sign-out": func(_ *world, _ *account, b *browser) {
+			b.copied().post("/signout", struct{}{}).want(http.StatusOK)
+		},
+		"a password reset": func(w *world, a *account, _ *browser) {
+			w.browser().post("/reset", resetBody{Link: a.resetLink(), Next: nextInput}).want(http.StatusOK)
+		},
+		"nothing": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			a := w.account()
+			b, old := w.oldSessionOf(amr.PWD)
+			row := &watched{oldSession: old}
+			if end != nil {
+				row.after = map[int]func(){1: func() { row.gone = true; end(w, a, b) }}
+			}
+			moved, err := w.app.backfill(t.Context(), a.id, row.read)
+			if want := end == nil; err != nil || moved != want || b.signedIn() != want {
+				t.Errorf("moved %t, %v, the cookie works: %t; want %t", moved, err, b.signedIn(), want)
+			}
+			if row.reads != 2 {
+				t.Errorf("the old row was read %d times, want before the move and after it", row.reads)
+			}
+			// No later run brings it back.
+			if again, err := w.app.backfill(t.Context(), a.id, old.stands); err != nil || again || b.signedIn() != (end == nil) {
+				t.Errorf("a second run: moved %t, %v, the cookie works: %t", again, err, b.signedIn())
+			}
+		})
+	}
+	t.Run("before its row is read", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t)
+		a := w.account()
+		b, old := w.oldSessionOf(amr.PWD)
+		moved, err := w.app.backfill(t.Context(), a.id, (&watched{oldSession: old, gone: true}).read)
+		if err != nil || moved || b.signedIn() || a.sessionsLeft() != 0 {
+			t.Errorf("moved %t, %v, the cookie works: %t", moved, err, b.signedIn())
+		}
+	})
+}
+
+// The password is reset here when the old row has been read, and the old system is told only
+// after the move. The stamp of the session is older than its row, so it does not name the new
+// password, and the cookie of whoever held the old one does not work (CWE-613).
+func TestBackfill_CredentialChangedAfterTheRowWasRead_CWE613(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a := w.account()
+	b, old := w.oldSessionOf(amr.PWD)
+	row := &watched{oldSession: old}
+	row.after = map[int]func(){1: func() {
+		w.browser().post("/reset", resetBody{Link: a.resetLink(), Next: nextInput}).want(http.StatusOK)
+	}}
+	moved, err := w.app.backfill(t.Context(), a.id, row.read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.signedIn() {
+		t.Errorf("moved %t: a session from before the reset is backed by the new password", moved)
+	}
+}
+
+// The old system does not answer after the move, and the run is being stopped. Whether the
+// session still stands there is not known, and no later run would ask: it ends.
+func TestBackfill_OldRowUnreadableAfterTheMove(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a := w.account()
+	b, old := w.oldSessionOf(amr.PWD)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	reads := 0
+	moved, err := w.app.backfill(ctx, a.id, func(ctx context.Context) (oldSession, error) {
+		reads++
+		if reads == 2 {
+			stop()
+		}
+		return old, ctx.Err()
+	})
+	if moved || !errors.Is(err, context.Canceled) || reads != 2 {
+		t.Errorf("moved %t, %v after %d readings", moved, err, reads)
+	}
+	if b.signedIn() || a.sessionsLeft() != 0 {
+		t.Error("a session that may have ended works")
+	}
+}
+
+// The account check refuses every sign-in of a blocked account and of one whose address is not
+// verified, and a revoke does not reach a session that was not moved yet. Adopt does not ask
+// the check and no request does later, so the move does (CWE-285).
+func TestBackfill_AccountThatMayNotSignInNotMoved_CWE285(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	for name, shut := range map[string]credential{codeDisabled: disabled, codeUnverified: unverified} {
+		a := w.account()
+		shut(a)
+		if _, err := w.app.sessions.RevokeSubject(t.Context(), w.app.sessionStore, a.id, "account_blocked", w.now()); err != nil {
+			t.Fatal(err)
+		}
+		b, old := w.oldSessionOf(amr.PWD)
+		if moved, err := w.app.backfill(t.Context(), a.id, old.stands); err != nil || moved || b.signedIn() || a.sessionsLeft() != 0 {
+			t.Errorf("%s: moved %t, %v, the cookie works: %t", name, moved, err, b.signedIn())
+		}
+	}
+}
+
+// The session ends in both systems while it is moved, and the answer to the commit that makes
+// it active is lost: Adopt reports an error, and the session works. No later run looks at it,
+// so this one reads the old row again all the same (CWE-613).
+func TestBackfill_AdoptFailsAfterItsCommit_CWE613(t *testing.T) {
+	t.Parallel()
+	for name, ends := range map[string]bool{"signed out": true, "still there": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			a := w.account()
+			b, old := w.oldSessionOf(amr.PWD)
+			row := &watched{oldSession: old}
+			if ends {
+				row.after = map[int]func(){1: func() {
+					row.gone = true
+					b.copied().post("/signout", struct{}{}).want(http.StatusOK)
+				}}
+			}
+			var conn int64
+			activated, lost := false, false
+			stop := w.w.on(func(s *step) error {
+				switch {
+				case lost || s.phase != ended:
+				case strings.HasPrefix(s.text, "UPDATE goauth_session") && strings.Contains(s.text, "state"):
+					conn, activated = s.conn, true
+				case activated && s.conn == conn && s.text == "COMMIT":
+					lost = true
+					return errInjected
+				}
+				return nil
+			})
+			moved, err := w.app.backfill(t.Context(), a.id, row.read)
+			stop()
+			if !lost {
+				t.Fatal("no answer to a commit was lost")
+			}
+			if moved || err == nil || row.reads != 2 {
+				t.Errorf("moved %t, %v after %d readings", moved, err, row.reads)
+			}
+			if b.signedIn() == ends {
+				t.Errorf("the cookie works: %t", ends)
+			}
+		})
 	}
 }

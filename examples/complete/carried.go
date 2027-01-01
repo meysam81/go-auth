@@ -9,6 +9,7 @@ import (
 	"github.com/meysam81/go-auth/v2/amr"
 	"github.com/meysam81/go-auth/v2/keyring"
 	"github.com/meysam81/go-auth/v2/session"
+	"github.com/meysam81/go-auth/v2/store"
 	"github.com/meysam81/go-auth/v2/totp"
 )
 
@@ -106,39 +107,75 @@ func (a *app) recoverAccount(ctx context.Context, subject string) error {
 // oldSession is a live session of the other system.
 type oldSession struct {
 	Cookie    keyring.Secret // its cookie value: 22 to 128 base64url characters go on working
-	Subject   string
 	Methods   []amr.Method
 	AuthTime  time.Time // of the original sign-in, never of the backfill
 	CreatedAt time.Time
 	ExpiresAt time.Time
 }
 
-// backfill moves a session, and reports false for one that is not moved: one whose proofs
-// the account no longer holds, and one that is weaker than a sign-in must be now. Nothing
-// asks later: Verify compares the stamp and never the strength, so a session from a password
-// alone would go on beside a second factor. It may run any number of times: one that was moved
-// before is not moved again, also when it was signed out here in between. Until every session
-// was moved, a sign-out and a change of a credential end the session in the old system too:
-// here nothing finds one that was not moved, and the next run would move it.
-func (a *app) backfill(ctx context.Context, old *oldSession) (bool, error) {
-	// The stamp is read first, as at a sign-in: a factor enrolled after it refuses the session.
-	stamp, err := a.sessions.Fingerprint(ctx, a, old.Subject)
+// oldRow reads one session of the other system as it is at the moment of the call, and answers
+// store.ErrNotFound for one that has ended there. What a list said earlier is no answer.
+type oldRow func(ctx context.Context) (oldSession, error)
+
+// backfill moves a session of a subject, and reports false for one that is not moved: one that
+// has ended in the old system, one of an account that may not sign in now, one whose proofs the
+// account no longer holds, and one that is weaker than a sign-in must be now. Nothing asks
+// later: Verify compares the stamp and never the strength or the account check, so a session
+// from a password alone would go on beside a second factor, and that of a blocked account too.
+//
+// It may run any number of times: one that was moved before is not moved again, also when it
+// was signed out here in between. Until every session was moved, a sign-out, a block and a
+// change of a credential end the session in the old system too: here nothing finds one that was
+// not moved, and the next run would move it.
+//
+// One can end while it is moved, in both systems, and here there is nothing to end yet. So the
+// stamp is read before the old row: a credential that changed since refuses the session. And
+// the old row is read again after the move: a session that was signed out meanwhile ends.
+// That holds while each of them ends in the old system first and here second: in the other
+// order the second reading can still find the row.
+func (a *app) backfill(ctx context.Context, subject string, row oldRow) (bool, error) {
+	stamp, err := a.sessions.Fingerprint(ctx, a, subject)
 	if err != nil {
 		return false, err
 	}
-	h, err := a.holdingsOf(ctx, old.Subject)
+	old, err := row(ctx)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// After the stamp, as at a sign-in: a factor enrolled in between refuses the session.
+	h, err := a.holdingsOf(ctx, subject)
 	if err != nil {
 		return false, err
 	}
 	held, ok := backing(&h, old.Methods)
-	if !ok || !policy.Backed(old.Methods, held, h.state) || !policy.Satisfies(old.Methods, h.state.Floor()) {
+	if !ok || h.user.refusedFor() != "" || !policy.Backed(old.Methods, held, h.state) || !policy.Satisfies(old.Methods, h.state.Floor()) {
 		return false, nil
 	}
 	// It is moved once, whatever became of it since and whichever keys the ring holds by then.
-	return a.sessions.Adopt(ctx, a.sessionStore, session.AdoptRequest{
-		Token: old.Cookie, Subject: old.Subject, Methods: old.Methods, Proofs: held, Since: stamp,
+	moved, err := a.sessions.Adopt(ctx, a.sessionStore, session.AdoptRequest{
+		Token: old.Cookie, Subject: subject, Methods: old.Methods, Proofs: held, Since: stamp,
 		AuthTime: old.AuthTime, CreatedAt: old.CreatedAt, ExpiresAt: old.ExpiresAt,
 	}, a.now())
+	if err == nil && !moved {
+		return false, nil
+	}
+	// After an error it is not known whether it was moved, and a later run answers false.
+	_, rowErr := row(ctx)
+	if rowErr == nil {
+		return moved, err
+	}
+	// A row that cannot be read may be gone, and no later run looks at a session that was moved.
+	// So it ends too, and its person signs in again.
+	ending, cancel := a.detached(ctx)
+	defer cancel()
+	endErr := a.sessions.End(ending, a.sessionStore, old.Cookie, a.now())
+	if errors.Is(rowErr, store.ErrNotFound) {
+		rowErr = nil
+	}
+	return false, errors.Join(err, rowErr, endErr)
 }
 
 // backing names the credentials behind the methods of an old session. The other system did

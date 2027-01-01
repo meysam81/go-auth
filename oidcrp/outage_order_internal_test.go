@@ -144,13 +144,6 @@ func TestCache_AnOutageOfASetThatIsNotHeld_CWE755(t *testing.T) {
 	if doc, err := ask("a", take("a"), serves(nil)); doc != nil || err != nil {
 		t.Errorf("after a set was read again: %v", err)
 	}
-	// With no room for one more floor nobody has noted what became of the last request.
-	for i := range maxFloors {
-		d.spend(floorKey{provider: strconv.Itoa(i)}, instant)
-	}
-	if doc, err := ask("new", tried, serves(nil)); doc != nil || !errors.Is(err, errNotRead) {
-		t.Errorf("without a floor of its own: %v", err)
-	}
 }
 
 // Whatever the order in which four sign-ins of three connections take a key set and ask

@@ -131,6 +131,26 @@ func TestCache_AUsedDocumentCountsForItsUser_CWE770(t *testing.T) {
 	}
 }
 
+// A document remembers eight providers. A ninth one uses it unprotected: it leaves with the
+// shares of the other eight.
+func TestCache_ADocumentRemembersEightProviders(t *testing.T) {
+	t.Parallel()
+	for users, stays := range map[int]bool{8: true, 9: false} {
+		d := newDocuments(1 << 40)
+		for i := range users {
+			d.keep(t, strconv.Itoa(i), "shared", 100)
+		}
+		for i := range users - 1 {
+			for j := range 5 {
+				d.keep(t, strconv.Itoa(i), strconv.Itoa(i)+"-"+strconv.Itoa(j), maxShare/4)
+			}
+		}
+		if d.keeps("shared") != stays {
+			t.Errorf("all but the last of %d users went over their shares: the document is held %t, want %t", users, !stays, stays)
+		}
+	}
+}
+
 // Only so many users are remembered, so that one URL named by every connection holds no
 // list of them all.
 func TestCache_UsersOfADocumentAreBounded_CWE770(t *testing.T) {

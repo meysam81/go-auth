@@ -1246,7 +1246,8 @@ the sign-in is not refused.
 3. An invalidated password is answered and counted exactly as `ErrMismatch`, at every decision: no
    `Succeeded`, sources charged, no step-up mail flagged, no rehash. Anything else confirms a leak.
 4. Apply every other account refusal only after a match: before it, the refusal tells a stranger the
-   account exists.
+   account exists. An account whose address is not verified is answered as a mismatch after one too: a
+   stranger may have set its password at a sign-up.
 5. Write `NewEncoded` after 3, 4 and `Succeeded` and before any second factor, while the password is in
    hand. Past the sign-in ceiling write nothing: a write there happens only for a right password.
 6. The rehash fails closed. Unless one row changed with no error, read string and version again, outside
@@ -1455,7 +1456,9 @@ both instants: issued before expiry, expiry after now and at most 30 days after 
    nothing. **No ring key is removed while a moved secret's plaintext source can still be
    read again.** **Residual:** an instance whose ring lacks the key of the first import does
    not see it, and a second import there lets a spent secret be used once more. A key that
-   reaches every instance before any instance writes under it prevents that. **One secret is moved in for exactly one subject**, a duty of the caller:
+   reaches every instance before any instance writes under it prevents that. **The import and the end of the source are one unit of work**, a duty of the caller: it locks the old
+   row, requires it still there, imports and deletes it (with two databases: delete first, then import).
+   Otherwise a secret that was spent in one system works in the other. **One secret is moved in for exactly one subject**, a duty of the caller:
    the lock is per subject, so two moves of one secret at once, for two subjects and under
    two active keys, do not see each other (measured on PostgreSQL 17.12, READ COMMITTED: two
    live records). Neither is granted while both are live and the ring holds both keys; once
@@ -1666,8 +1669,9 @@ a close at or before `now`, a `Peek` with a non-zero count breaking either, and 
 infrastructure failures: password sign-in is then unavailable, never unthrottled. A store error that
 carries a sentinel of any package but `store.ErrNotFound` is kept as text only, so a `Lift` that
 failed never reads as one that stands. The upper bounds
-keep a typing error from turning a budget off. `ChargeSources` refuses `DecisionUnset`, `Blocked`,
-a match at `Proceed`, `Friction` or `Closed`; it records `PasswordRefused` and never returns
+keep a typing error from turning a budget off. `ChargeSources` refuses `DecisionUnset`, `Blocked` and
+a match at `Closed`, where nothing was compared. A match at `Proceed` or `Friction` is one that the
+application refused after its own account checks and answers as a mismatch; it is charged like one. It records `PasswordRefused` and never returns
 `ErrExceeded`. `Succeeded` records `PasswordSucceeded` and resets the pair and identifier counts, not
 a mark or a source. `Lift` records `StepUpLifted`, removes the mark and resets the
 identifier and pair counts, each under every ring key and in that order: a failure part way returns
@@ -1716,7 +1720,11 @@ application test.
 7. `Proceed` or `Friction`, no match: `ChargeSources(matched=false)`, "wrong identifier or password".
 8. `Proceed` or `Friction`, match: account checks, `Succeeded`, the rehash write (which fails closed),
    second factor, mint. A refused account gets its refusal with no `Succeeded` and no rewrite. The
-   checks come only after a match, so a refusal tells a stranger nothing.
+   checks come only after a match, so a refusal tells a stranger nothing, unless the stranger set the
+   password, as at a sign-up. So an account whose address is not verified is answered as a mismatch:
+   `ChargeSources(matched=true)`, the words of step 7, and its verification link is mailed again. That
+   letter takes from the budget of the address alone. A budget of the network that asks would say to the
+   stranger, in the mail they get themselves, which answer was given.
 9. `Ceiling` or `Closed`: the same work and one answer (status, body, headers, cookies) for every
    input. `ChargeSources`; set a random value in a `__Host-` cookie; write one queue row with its
    SHA-256, the subject (the fixed one if none), the fingerprint, the password version, the compare
@@ -1803,7 +1811,8 @@ step-ups.
 `AttemptsExceeded` is emitted by a `Limiter` on every `ErrExceeded` (budget name only, never the key;
 the sentinel still matches when the event fails) and by the guard on `Blocked` (`pair` or `source`),
 `Ceiling` and `Closed` (`identifier`). `PasswordRefused` (an invalidated password is not matched;
-`Matched` at the ceiling says someone holds the password), `PasswordSucceeded`, `StepUpMarked` and
+`Matched` says someone holds the password: at the ceiling, and at `Proceed` and `Friction` of an account
+that is refused as a mismatch), `PasswordSucceeded`, `StepUpMarked` and
 `StepUpLifted` as above. Depends on the standard library, `keyring` and `audit`.
 
 Deliberately out: refunds, decrements and sliding windows; an in-memory production counter (a count
@@ -2817,8 +2826,18 @@ token of 128 random bits; it is no digest to look a token up by, and a token fro
 weaker source must not be adopted. Until every session was moved the application ends
 one in the other system as well, on a sign-out, a revoke and a change of a credential:
 `End` and `RevokeSubject` find none that was not moved, and the next run would move it.
-It checks neither strength nor admission: the
-application moves no session a sign-in would refuse.
+It ends it there first and here second. A session can also end in both systems during its
+move. So the application reads the fingerprint before the old row, and after a move that
+reported true or an error it reads the row again and ends the session here when the row is
+gone. In the other order `End` can come before the move and find nothing, and the second
+reading still finds the row. `Adopt` checks neither strength nor admission, and `Verify`
+never asks for admission: the application moves no session a sign-in would refuse, that of a
+blocked or unverified account included. **Residual:** a run that dies between `Adopt` and
+the second reading, or whose `End` fails there, leaves a session that was signed out in
+between, and no later run looks at it. Where the old store can hold a row locked, the
+application avoids it: it holds the old row locked from its reading until `Adopt` has
+returned. A sign-out then waits, deletes the row and ends the session in both systems, and
+no second reading is needed.
 
 `LiveSessions` reads the family per request; an application's cache in front of
 the per-request store states its bound as `lag`, evicts on revoke, never extends
@@ -3478,11 +3497,17 @@ which serves logs and the choice whether to retry.
   16 MiB together, weighed by what they hold, and at most 256 KiB for each provider
   that asked for them. A heavier document is used and not kept. A provider over its
   share loses its own; when the whole is full the provider that holds the most gives
-  way; a document two providers use leaves with neither of them alone. What is too
+  way; a document two providers use leaves with neither of them alone. A document
+  remembers eight providers: when more share it, the others are neither charged for it nor
+  protected, and it can leave while they use it, which costs them one more fetch. What is too
   old leaves with a later call that reads or stores a document; reads sweep at most once
   a minute.
 - An unfitting key set is refetched at most once a minute per provider and URL, so
-  one connection cannot spend another's refetch. While the last request for the set
+  one connection cannot spend another's refetch. The instants of these requests are kept
+  in a table of 4096 entries, of which one provider has at most 4: one is enough while the
+  URL of its key set stays, the others are for a URL that moves. A provider over its share
+  is the only one that waits. A refetch that is due and finds no room is an infrastructure
+  failure and no refusal, and an entry older than a minute takes no room. While the last request for the set
   failed, whichever connection made it, a token whose key the newest set lacks is an
   infrastructure failure and no refusal, until a set was read again; no request more is
   made for it. That is asked at the moment the sign-in wants another set, also when
@@ -3562,7 +3587,13 @@ Residuals:
 - The OAuth 2.0 profile has no signed statement or nonce.
 - A flow taken and then failed by infrastructure is spent.
 - The age of a document is a distance between two instants of the caller. When the clock
-  steps back after a fetch, a withdrawn key stays trusted for up to twice `MetadataTTL`.
+  steps back once after a fetch, a withdrawn key stays trusted for up to three times
+  `MetadataTTL`: for one lifetime before the step, and for two after it, while the clock
+  passes the instant of the fetch again (measured: 2 min 57 s at a lifetime of 1 min).
+- 1024 providers that each name four key-set URLs within a minute fill the table of
+  refetches. Until a minute has passed, a sign-in of another provider whose key is not in
+  the held set is then an infrastructure failure. The application limits how many sign-ins
+  begin.
 
 #### How it is proven
 
@@ -5430,7 +5461,11 @@ only, and fail over any other type.
 
 A nil client or a bad prefix is a constructor error; `{` and `}` are refused because they would move a
 key's cluster slot. `Counter` has no sweeper: keys expire. `CheckServer` asks every master of a cluster
-and every shard of a ring.
+and every shard of a ring that is up. It refuses a ring of which fewer shards could be asked than its
+options name, and one of which none could be asked. The client does not say how many shards a ring has once
+`SetAddrs` has changed them, so there one that is down can be passed over: such a ring is checked while all
+its shards are up, or each shard with a client of its own. A ring that `SetAddrs` left with fewer shards than
+its options name is refused although all of them are up.
 
 #### Invariants
 
@@ -5459,7 +5494,10 @@ and every shard of a ring.
    constant offset of the server's clock does not change it; for a step of that clock see the residuals.
    `Create` sets that of a family key once, from its `now`, with a margin of one minute. A creator whose
    clock is ahead of the others by more than the margin ends that session early, by the excess: it fails
-   closed. Every other key of the family takes the lifetime that the server says the family key has left, so
+   closed. For `Adopt` the same excess fails open: the mark that a moved session has ended leaves early too,
+   and a later run by a right clock moves the session again (measured: signed out, then moved and verified
+   8 min 55 s before its `ExpiresAt`, after a clock about ten minutes ahead). Where the session was ended in the
+   other system as well, as the move asks, no run finds it live there. Every other key of the family takes the lifetime that the server says the family key has left, so
    no index key ends before it, whatever the clock of the instance that rotates or re-keys: a token that such
    an instance issued is still known when it is used again after it was replaced, and ends the family, unless
    a re-key has dropped its row since. For a token that such an instance replaced, the table of `session`
@@ -5569,8 +5607,10 @@ the `RevokeSubject` as owed in that commit, retries it until it succeeds and run
 (`session`, application rule 4). Residuals: replication is asynchronous, so a failover can lose a revocation,
 a consumed flow or a counted attempt, make a replaced token current again, undo a re-key and bring back a family
 that a reuse ended (measured on 7.4.12 and 8.12.2 with a replica that was cut off and promoted;
-`min-replicas-to-write` makes a revoke fail only once no replica has answered for `min-replicas-max-lag`), and an
-application that cannot accept that keeps sessions in SQL; the
+`min-replicas-to-write` makes a revoke fail only once no replica has answered for `min-replicas-max-lag`);
+a restart from a snapshot that is older than the last writes undoes the same things (measured with a snapshot
+from before a revoke: the revoked session verified), so the server runs with `appendonly yes` and
+`appendfsync always`; an application that cannot accept that keeps sessions in SQL; the
 tombstone, the key names and the mark of an unfinished purge hold the subject id; a family key grows with its
 rotations, bounded by the rotation cap (at most 1,000,000), so the cap is set from the session and access
 token lifetimes; the rows a `Rekey` took stay in it, unusable, until the family goes (with 1,000,000 rotated
@@ -5808,7 +5848,10 @@ epoch, so a conversion run again cannot bring it back, and clears the value, whi
    the change a second step could begin again on the old credential, and after it a crash would leave the
    open ones.
 3. **Password sign-in** follows `attempt`'s numbered order; after a match: invalidation, account checks,
-   `Succeeded`, rehash, second factor, mint. The mailed step-up is redeemed by the same browser and
+   `Succeeded`, rehash, second factor, mint. An account whose address is not verified is a mismatch in the
+   answer and in the counts, or a sign-up followed by a sign-in would say whether the address had an account
+   (CWE-204). The event says that the password matched, the link is mailed again within the budget of the
+   address, and the text of a mismatch tells everybody that a new address is verified first. The mailed step-up is redeemed by the same browser and
    re-checks the stored password and the account, and a refusal lifts nothing. Where the password is
    the only factor and is shorter than today's minimum (chosen beside a second factor that is gone, or kept
    from an older system), the sign-in succeeds and the answer advises a longer one: the minimum binds when
@@ -5892,7 +5935,10 @@ Refresh rotation and JWTs, Redis and production concerns are not shown. A staged
 recovery exchange is stated and tested by `challenge`. There is no re-authentication request at a
 provider, so an account without a password proves a change with a user-verifying passkey, or first sets a
 password through a mailed link. A fault after a proof was spent costs the proof (6.13, rule 13). A message
-that is being sent while its account is erased still arrives.
+that is being sent while its account is erased still arrives. A sign-in with the right password of an
+unverified account makes two writes more than a mismatch, the budget of the address and the queued letter,
+and a stopwatch may see them. No answer and no budget of the network that asks differs, so nothing that a
+stranger reads from their own requests does.
 
 #### Proof
 
@@ -6037,8 +6083,8 @@ security fixes for twelve months from the `v2.0.0` release, with the end date st
   64 raw bytes (v2 writes 20). Recovery sheets are generated again, or verified by the application's own
   code until then. Stored token digests cannot be re-keyed, so reset and verification links in flight at
   the switch are requested again (their lifetimes were one and twenty-four hours); an application that
-  holds its own secrets in plaintext can move them in with `token.Manager.Import` and spend them until they
-  expire.
+  holds its own secrets in plaintext can move them in with `token.Manager.Import`, in one unit with the
+  deletion of the old row, and spend them until they expire.
 - **An account that had a second factor under v1 is answered as having one until it holds a v2 one.** A
   credential reader that finds no v2 secret answers "none held", the floor falls to `AnyFactor`, and the
   password alone signs in, after which an attacker who holds it can enrol a factor of their own. So an
@@ -6058,7 +6104,8 @@ security fixes for twelve months from the `v2.0.0` release, with the end date st
   live session in once (`session.Manager.Adopt`), with the methods and proofs that back it, so
   that cookies survive; a session whose proofs the application cannot name is not moved, nor one whose
   methods do not meet the present floor, since `Verify` never applies it
-  (`TestBackfill_BelowFloorNotMoved`). Access and refresh
+  (`TestBackfill_BelowFloorNotMoved`), nor one of an account that may not sign in, since `Verify` never asks
+  the account check (`TestBackfill_AccountThatMayNotSignInNotMoved_CWE285`). Access and refresh
   JWTs are not carried over. OpenID Connect flows in flight fail once.
   Federated identities are keyed by provider id, issuer and subject; a GitHub identity's issuer is
   `https://github.com/login/oauth`.
