@@ -26,7 +26,8 @@ set -euo pipefail
 
 # gremlins hands GOFLAGS to the tests of each mutant. -short leaves out the
 # tests that compare durations: they take minutes, and what else runs decides
-# them when several mutants run at once.
+# them when several mutants run at once. It also leaves out the runs at volume,
+# whose seconds would be paid once for every mutant.
 export GOWORK=off GOFLAGS=-short
 cd "$(dirname "$0")/.."
 tmp=
