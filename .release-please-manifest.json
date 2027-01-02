@@ -1,4 +1,4 @@
 {
   ".": "2.0.0-alpha.8",
-  "redisstore": "0.0.0"
+  "redisstore": "0.1.0"
 }
