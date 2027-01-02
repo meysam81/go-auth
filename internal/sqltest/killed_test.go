@@ -390,5 +390,8 @@ func TestKilled_LeavesWholeDecisions(t *testing.T) {
 		}
 		t.Logf("%s: %d kills; calls begun %v; cut inside %v; families %d, revoked %d", d.name, kills, tally, cut,
 			count(`SELECT count(*) FROM goauth_families`), count(`SELECT count(*) FROM goauth_families WHERE state = 3`))
+		if tally["adopt"] == 0 || len(cut) == 0 {
+			t.Errorf("%s: the kills prove nothing: calls begun %v, cut inside %v", d.name, tally, cut)
+		}
 	})
 }

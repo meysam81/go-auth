@@ -298,13 +298,12 @@ func ordersNeverMoved(t *testing.T, why string, st ordersStore, rings []*keyring
 // a session that has ended never comes back by a second move.
 func TestAdopt_EveryOrder_SQL(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("a run at volume is left to the tests without -short")
-	}
 	each(t, func(t *testing.T, d db) {
 		s := newStores(t, d.migrated(t, options{conns: 10}).handle(t)).sessions
 		ordersOrders(t, s)
-		ordersCrowd(t, s, 100)
+		if !testing.Short() {
+			ordersCrowd(t, s, 100) // a run at volume, left to the tests without -short
+		}
 		ordersLife(t, s)
 		ordersEdges(t, s)
 	})
@@ -317,7 +316,11 @@ func ordersEdges(t *testing.T, st ordersStore) {
 	rings := ordersRings(t)
 	first, second := ordersManager(t, rings[1]), ordersManager(t, rings[2])
 	ctx := context.Background()
-	for round := range 100 {
+	rounds := 100
+	if testing.Short() {
+		rounds = 3 // the volume is left to the tests without -short
+	}
+	for round := range rounds {
 		now := time.Now().Truncate(time.Microsecond)
 		cookie := rand.Text() + "-_"
 		reqs := []session.AdoptRequest{ordersRequest(t, first, "s-"+rand.Text(), cookie, now), ordersRequest(t, second, "s-"+rand.Text(), cookie, now)}

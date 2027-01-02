@@ -31,8 +31,8 @@ func TestKeys_UnderStress(t *testing.T) {
 	length := 3
 	if given := os.Getenv("GOAUTH_STRESS"); given != "" {
 		var err error
-		if length, err = strconv.Atoi(given); err != nil {
-			t.Fatal(err)
+		if length, err = strconv.Atoi(given); err != nil || length < 1 {
+			t.Fatalf("GOAUTH_STRESS is a number of seconds, one at least: %q (%v)", given, err)
 		}
 	}
 	w := newWireWith(t, oidcrp.OIDC, func(c *oidcrp.Config) { c.MetadataTTL = time.Minute }, boundsOf(500*time.Millisecond, 1<<20))
@@ -181,4 +181,7 @@ func TestKeys_UnderStress(t *testing.T) {
 	count, weight := w.client.Held()
 	t.Logf("accepted %d, no answer %d, rotated key refused (floor) %d, forged refused %d, key reads %d, held %d/%d",
 		accepted.Load(), outage.Load(), refusedRotated.Load(), refusedForged.Load(), w.seen("/keys"), count, weight)
+	if accepted.Load() == 0 || refusedForged.Load() == 0 {
+		t.Errorf("the run proves nothing: %d sign-ins accepted and %d forged ones refused", accepted.Load(), refusedForged.Load())
+	}
 }

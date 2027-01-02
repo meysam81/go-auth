@@ -30,4 +30,5 @@ func TestCookie_EndedAndNeverMadeAnswerAlike(t *testing.T) {
 	} {
 		alike(t, name, ask(never), ask(stale))
 	}
+	never.copied().get("/me").want(http.StatusUnauthorized)
 }

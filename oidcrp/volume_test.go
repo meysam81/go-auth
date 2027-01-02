@@ -113,7 +113,8 @@ func TestDiscovery_TenThousandHostileCalls(t *testing.T) { //nolint:paralleltest
 
 // Requests per minute: unknown key ids make one provider ask once a minute, and each
 // further provider that names the same URL once more.
-func TestKeys_ReadsPerMinute(t *testing.T) { //nolint:paralleltest // it counts requests per minute
+func TestKeys_ReadsPerMinute(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("a run at volume is left to the tests without -short")
 	}
@@ -144,7 +145,7 @@ func TestKeys_ReadsPerMinute(t *testing.T) { //nolint:paralleltest // it counts 
 		}
 		t.Logf("%d providers on one URL, %d sign-ins a minute: key reads per minute %v", providers, 30*providers, perMinute)
 		for _, n := range perMinute {
-			if n > providers+1 {
+			if n < 1 || n > providers+1 {
 				t.Errorf("%d reads in a minute for %d providers", n, providers)
 			}
 		}
