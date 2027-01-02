@@ -36,6 +36,9 @@
 // is active again. The store cannot detect this. A restart from a snapshot that is older
 // than the last writes undoes the same things.
 //
+// One loss it does detect. A Purge writes in two scripts, and when a failover or such a
+// restart loses the first before the second runs, it answers an error: see "Purge".
+//
 // What you can do:
 //
 //   - Run the server so that it keeps its data across a restart: appendonly yes and
@@ -43,8 +46,8 @@
 //   - Set min-replicas-to-write. While no replica has answered for
 //     min-replicas-max-lag seconds, a revoke then fails and says so. A revoke in the
 //     seconds before that still succeeds and can still be lost.
-//   - After a failover, repeat the revocations your application recorded, or end
-//     every session.
+//   - After a failover, repeat the revocations and the purges your application recorded,
+//     or end every session.
 //
 // The first two narrow the window and do not close it. Where a revocation must never
 // be lost, keep sessions in your database: implement session.Store there. Tokens,
@@ -206,6 +209,18 @@
 // then on no session of the subject is usable and none begins. The second erases them
 // and the mark. A Purge that failed is repeated: until then the mark holds the
 // subject's id. The tombstone holds it for good, so that Create refuses the subject.
+//
+// The second script looks for the tombstone first. It is not there when a failover or a
+// restart from an older snapshot lost the first script, or when something removed the key.
+// Then Purge erases nothing and answers an error that matches no sentinel, and until it is
+// repeated the subject can be signed in and sign in. The repeated Purge begins again and
+// erases every session of the subject, also one that began in between. It fails again only
+// when its own tombstone is lost in the same way.
+//
+// Purge a subject from one place at a time. When two overlap, the first script of one is
+// lost, the subject signs in before the other begins, and that other one then stops halfway,
+// the one that lost its script finds the tombstone of the other and answers nil, and no
+// later Purge finds the session that began in between.
 //
 // # The size of a session
 //

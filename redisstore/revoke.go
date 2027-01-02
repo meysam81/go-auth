@@ -72,11 +72,15 @@ redis.call('SADD', KEYS[3], ARGV[2])
 redis.call('SET', KEYS[2], ARGV[1])
 return members`)
 
-// purgeEndScript: KEYS subject, purging, then each family; ARGV subject. UNLINK
-// frees a large family in the background, where DEL holds the server for seconds.
+// purgeEndScript: KEYS subject, purging, purged, then each family; ARGV subject.
+// Without the tombstone the server has lost what purgeBegin wrote, as after a failover.
+// The subject may have signed in since, in a family that is not among the keys, so the
+// script leaves the set that names it. UNLINK frees a large family in the background,
+// where DEL holds the server for seconds.
 var purgeEndScript = newScript("purgeEnd", allowOOM, `
+if redis.call('EXISTS', KEYS[3]) == 0 then return redis.error_reply('LOST the tombstone of the subject') end
 redis.call('SREM', KEYS[2], ARGV[1])
-for i = 3, #KEYS do redis.call('UNLINK', KEYS[i]) end
+for i = 4, #KEYS do redis.call('UNLINK', KEYS[i]) end
 redis.call('UNLINK', KEYS[1])
 return 1`)
 
@@ -158,8 +162,10 @@ func (s *SessionStore) RevokeSubject(ctx context.Context, subject, except string
 
 // Purge erases the subject's families and leaves a tombstone, after which Create
 // answers [session.ErrPurged]. It writes in two scripts. After the first no family of
-// the subject is usable, so a Purge that failed leaves nobody signed in, and
-// repeating it completes the erasure.
+// the subject is usable, so a Purge that stops there leaves nobody signed in, and
+// repeating it completes the erasure. When the server loses the first before the second
+// runs, as in a failover, Purge erases nothing and fails with an error that matches no
+// sentinel. The subject can then be signed in, or sign in, until the caller repeats it.
 //
 // The tombstone, and the names of index keys until they expire, stay.
 func (s *SessionStore) Purge(ctx context.Context, subject string, now time.Time) (err error) {
@@ -175,7 +181,7 @@ func (s *SessionStore) Purge(ctx context.Context, subject string, now time.Time)
 		return err
 	}
 	var d decoder
-	keys := s.families(&d, v, []string{s.subjectKey(subject), s.purgingKey()})
+	keys := s.families(&d, v, []string{s.subjectKey(subject), s.purgingKey(), s.purgedKey(subject)})
 	if d.err != nil {
 		return d.err
 	}

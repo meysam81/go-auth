@@ -5498,6 +5498,10 @@ its options name is refused although all of them are up.
    and a later run by a right clock moves the session again (measured: signed out, then moved and verified
    8 min 55 s before its `ExpiresAt`, after a clock about ten minutes ahead). Where the session was ended in the
    other system as well, as the move asks, no run finds it live there. Every other key of the family takes the lifetime that the server says the family key has left, so
+   The second script looks for the tombstone first. When the server has lost it, and the mark with it, the
+   subject may have signed in since, in a family the script was not told of: it then writes nothing, `Purge` is
+   an infrastructure failure, and a repeat begins again and reaches that family too. It can fail so again only
+   when it loses its own tombstone between its own two scripts.
    no index key ends before it, whatever the clock of the instance that rotates or re-keys: a token that such
    an instance issued is still known when it is used again after it was replaced, and ends the family, unless
    a re-key has dropped its row since. For a token that such an instance replaced, the table of `session`
@@ -5610,7 +5614,11 @@ that a reuse ended (measured on 7.4.12 and 8.12.2 with a replica that was cut of
 `min-replicas-to-write` makes a revoke fail only once no replica has answered for `min-replicas-max-lag`);
 a restart from a snapshot that is older than the last writes undoes the same things (measured with a snapshot
 from before a revoke: the revoked session verified), so the server runs with `appendonly yes` and
-`appendfsync always`; an application that cannot accept that keeps sessions in SQL; the
+`appendfsync always`; after either the application repeats the revocations and the purges it recorded, or ends
+every session, and a `Purge` that lost its first script answers an error (rule 2); of two purges of one subject
+that overlap, one that lost its first script before a sign-in finds the tombstone of the other and answers nil,
+and when the other then stops half-way no later purge finds the family of that sign-in, so the application
+purges a subject from one place at a time; an application that cannot accept that keeps sessions in SQL; the
 tombstone, the key names and the mark of an unfinished purge hold the subject id; a family key grows with its
 rotations, bounded by the rotation cap (at most 1,000,000), so the cap is set from the session and access
 token lifetimes; the rows a `Rekey` took stay in it, unusable, until the family goes (with 1,000,000 rotated
