@@ -12,7 +12,8 @@ Newest first.
 No signature, no store method and no stored value changes.
 
 - `redisstore.SessionStore.Purge`, and so `session.Manager.Purge`, answers an error that matches no sentinel when the
-  server lost the first of its two scripts before the second ran, as in a failover. It answered nil, and when the subject
+  server lost the first of its two scripts before the second ran, as in a failover: when the tombstone is gone, or the
+  subject has a session that the first script did not see. It answered nil, and when the subject
   had signed in meanwhile, that session stayed usable and no later `Purge` or `RevokeSubject` found it. Repeat a `Purge`
   that failed, as before: it begins again and erases every session of the subject.
 

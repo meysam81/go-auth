@@ -5498,10 +5498,11 @@ its options name is refused although all of them are up.
    keep a revoke from ever running. `Purge` first writes the tombstone
    and marks the subject as being purged, then erases its families and the mark. While the mark stands no
    session of the subject is usable, so a purge that stops half-way leaves none, and a repeat completes it.
-   The second script looks for the tombstone first. When the server has lost it, and the mark with it, the
-   subject may have signed in since, in a family the script was not told of: it then writes nothing, `Purge` is
-   an infrastructure failure, and a repeat begins again and reaches that family too. It can fail so again only
-   when it loses its own tombstone between its own two scripts.
+   The second script first looks for the tombstone and reads the set again. When the tombstone is gone, or the set
+   names a family the first script did not answer, the server has lost the first script: the subject could sign
+   in, and another purge may have written the tombstone since. It then writes nothing, `Purge` is an
+   infrastructure failure, and a repeat begins again and reaches that family too. It can fail so again only when
+   the server loses its own first script before its second.
 3. **The session keyspace has one hash tag**, because a lookup by digest and a subject-wide revoke must be
    one step each. The cost is one shard for all sessions.
 4. Every check comes before the first write: Redis does not undo a script that fails halfway. A field that
@@ -5633,10 +5634,7 @@ that a reuse ended (measured on 7.4.12 and 8.12.2 with a replica that was cut of
 a restart from a snapshot that is older than the last writes undoes the same things (measured with a snapshot
 from before a revoke: the revoked session verified), so the server runs with `appendonly yes` and
 `appendfsync always`; after either the application repeats the revocations and the purges it recorded, or ends
-every session, and a `Purge` that lost its first script answers an error (rule 2); of two purges of one subject
-that overlap, one that lost its first script before a sign-in finds the tombstone of the other and answers nil,
-and when the other then stops half-way no later purge finds the family of that sign-in, so the application
-purges a subject from one place at a time; an application that cannot accept that keeps sessions in SQL; the
+every session, and a `Purge` that lost its first script answers an error (rule 2); an application that cannot accept that keeps sessions in SQL; the
 tombstone, the key names and the mark of an unfinished purge hold the subject id; a family key grows with its
 rotations, bounded by the rotation cap (at most 1,000,000), so the cap is set from the session and access
 token lifetimes; the rows a `Rekey` took stay in it, unusable, until the family goes (with 1,000,000 rotated
@@ -5653,7 +5651,7 @@ keys took 100 MB on 7.4.12 and 77 MB on 8.12.2). The rotation cap does not count
 holder of a session, whose refreshes are refused on the way or abandoned, can make the server keep until the
 session ends. They have no shorter life because the contract of `session` ends no pending rotation with its
 window, so its token must stay known; `List`, `RevokeSubject` and `Purge` each walk every session of the subject in one script while the
-server runs nothing else (at 10,000 sessions 0.14, 0.12 and 0.02 s at most, at 100,000 1.4, 1.0 and 0.2 s, on
+server runs nothing else (at 10,000 sessions 0.14, 0.12 and 0.06 s at most, at 100,000 1.4, 1.0 and 0.3 s, on
 Redis 7.4.12 and 8.12.2; past five seconds the server answers everyone else `BUSY`). The set holds the
 sign-ins of the last session lifetime and minute, and those of a clock that is wrong for as much longer
 (measured: 1,301 members at 1,300 sign-ins in that time), and nothing here limits them, so the application

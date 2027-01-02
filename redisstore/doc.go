@@ -212,15 +212,14 @@
 //
 // The second script looks for the tombstone first. It is not there when a failover or a
 // restart from an older snapshot lost the first script, or when something removed the key.
-// Then Purge erases nothing and answers an error that matches no sentinel, and until it is
-// repeated the subject can be signed in and sign in. The repeated Purge begins again and
-// erases every session of the subject, also one that began in between. It fails again only
-// when its own tombstone is lost in the same way.
-//
-// Purge a subject from one place at a time. When two overlap, the first script of one is
-// lost, the subject signs in before the other begins, and that other one then stops halfway,
-// the one that lost its script finds the tombstone of the other and answers nil, and no
-// later Purge finds the session that began in between.
+// It also reads again which sessions the subject has. One that the first script did not
+// answer began when Create should have refused it, so the first script was lost as well,
+// and the tombstone is that of another Purge. In both cases Purge erases nothing and answers
+// an error that matches no sentinel, and until it is repeated the subject can be signed in
+// and sign in. The repeated Purge begins again and erases every session of the subject, also
+// one that began in between. It fails again only when its own first script is lost in the
+// same way. A session that ends or goes in between fails no Purge, and neither does another
+// Purge of the subject.
 //
 // # The size of a session
 //
@@ -271,9 +270,9 @@
 //
 //	sessions   List   RevokeSubject  Purge
 //	1,000      14 ms  17 ms          under 10 ms
-//	10,000     0.14 s 0.12 s         0.02 s
-//	100,000    1.4 s  1.0 s          0.2 s
-//	1,000,000  13 s   11 s           2 s            (7.4.12 alone)
+//	10,000     0.14 s 0.12 s         0.06 s
+//	100,000    1.4 s  1.0 s          0.3 s
+//	1,000,000  13 s   11 s           4 s            (7.4.12 alone)
 //
 // After five seconds (busy-reply-threshold) the server answers every other client with
 // an error until the script ends.

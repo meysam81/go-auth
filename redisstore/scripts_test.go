@@ -615,7 +615,7 @@ func TestWrongType_FailsBeforeTheFirstWrite(t *testing.T) {
 	// family neither reads nor writes the hold.
 	replaced := map[string]bool{
 		"SessionStore.RevokeSubject revokeSubject key 1": true,
-		"SessionStore.Purge purgeBegin key 1":            true, "SessionStore.Purge purgeEnd key 0": true, "SessionStore.Purge purgeEnd key 2": true,
+		"SessionStore.Purge purgeBegin key 1":            true, "SessionStore.Purge purgeEnd key 2": true,
 		"SessionStore.Purge purgeEnd key 3": true,
 	}
 	for _, c := range calls(t, nil, &stores{}, at) {

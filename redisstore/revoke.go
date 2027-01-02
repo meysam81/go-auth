@@ -72,13 +72,20 @@ redis.call('SADD', KEYS[3], ARGV[2])
 redis.call('SET', KEYS[2], ARGV[1])
 return members`)
 
-// purgeEndScript: KEYS subject, purging, purged, then each family; ARGV subject.
-// Without the tombstone the server has lost what purgeBegin wrote, as after a failover.
-// The subject may have signed in since, in a family that is not among the keys, so the
-// script leaves the set that names it. UNLINK frees a large family in the background,
+// purgeEndScript: KEYS subject, purging, purged, then each family; ARGV subject, what a
+// family key begins with. Without the tombstone the server has lost what purgeBegin wrote,
+// as after a failover. So it has when the set names a family that was not passed: the
+// tombstone is then that of another purge, which began after the sign-in. The script
+// leaves the set, which is all that leads to that family. One that was passed and has left
+// the set since is no matter. UNLINK frees a large family in the background,
 // where DEL holds the server for seconds.
 var purgeEndScript = newScript("purgeEnd", allowOOM, `
 if redis.call('EXISTS', KEYS[3]) == 0 then return redis.error_reply('LOST the tombstone of the subject') end
+local passed = {}
+for i = 4, #KEYS do passed[KEYS[i]] = true end
+for _, id in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do
+  if not passed[ARGV[2] .. id] then return redis.error_reply('LOST the first script: the subject has a session that began after it') end
+end
 redis.call('SREM', KEYS[2], ARGV[1])
 for i = 4, #KEYS do redis.call('UNLINK', KEYS[i]) end
 redis.call('UNLINK', KEYS[1])
@@ -165,7 +172,7 @@ func (s *SessionStore) RevokeSubject(ctx context.Context, subject, except string
 // the subject is usable, so a Purge that stops there leaves nobody signed in, and
 // repeating it completes the erasure. When the server loses the first before the second
 // runs, as in a failover, Purge erases nothing and fails with an error that matches no
-// sentinel. The subject can then be signed in, or sign in, until the caller repeats it.
+// sentinel, also when another Purge of the subject has written the tombstone since. The subject can then be signed in, or sign in, until the caller repeats it.
 //
 // The tombstone, and the names of index keys until they expire, stay.
 func (s *SessionStore) Purge(ctx context.Context, subject string, now time.Time) (err error) {
@@ -185,7 +192,7 @@ func (s *SessionStore) Purge(ctx context.Context, subject string, now time.Time)
 	if d.err != nil {
 		return d.err
 	}
-	_, err = purgeEndScript.run(ctx, s.client, keys, subject)
+	_, err = purgeEndScript.run(ctx, s.client, keys, subject, s.familyKey(""))
 	return err
 }
 
