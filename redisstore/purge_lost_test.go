@@ -61,26 +61,66 @@ func TestPurge_FirstScriptLostByTheServer_CWE613(t *testing.T) {
 // finds the tombstone that the other wrote after the sign-in. If it took that for its own, it
 // would remove the mark and the set, and when the other stops halfway no later Purge would
 // find the session that began in between (CWE-613).
+//
+// The set is ordered by the end of its sessions, so the new one comes last, first and alone:
+// whichever place the second script passes over, one of these sees it.
 func TestPurge_FirstScriptLostWhileAnotherPurgeBegins_CWE613(t *testing.T) {
 	t.Parallel()
 	s := newStores(t)
+	for what, tc := range map[string]struct {
+		before int // sessions when the purge begins
+		opened time.Time
+	}{
+		"a session that ends after the one before it":  {1, at.Add(time.Hour)},
+		"a session that ends before the one before it": {1, at.Add(-time.Hour)},
+		"the first session of the subject":             {0, at},
+	} {
+		subject := name(t, "sub-")
+		var fams []*family
+		for range tc.before {
+			fams = append(fams, s.active(t, subject, at))
+		}
+		w := between(1, func() {
+			if err := s.admin.Del(t.Context(), s.sessions.purgedKey(subject), s.sessions.purgingKey()).Err(); err != nil {
+				t.Fatal(err)
+			}
+			fams = append(fams, s.active(t, subject, tc.opened))
+			s.stopPurge(t, subject, at)
+		})
+		infrastructure(t, what+": a purge that finds the tombstone of another", s.sessions.Purge(w.in(t.Context()), subject, at))
+		if !s.marked(t, subject) {
+			t.Errorf("%s: the mark of the purge that stopped is gone", what)
+		}
+		if err := s.sessions.Purge(t.Context(), subject, at); err != nil {
+			t.Errorf("%s: Purge again: %v", what, err)
+		}
+		s.purged(t, subject, fams...)
+	}
+}
+
+// A purge that is refused has written nothing. Were the mark gone, the sessions would be
+// usable again by a Purge that only answered an error (CWE-613).
+func TestPurge_RefusedForItsTombstoneKeepsTheMark_CWE613(t *testing.T) {
+	t.Parallel()
+	s := newStores(t)
 	subject := name(t, "sub-")
-	fams := []*family{s.active(t, subject, at)}
+	f := s.active(t, subject, at)
+	var before image
 	w := between(1, func() {
-		if err := s.admin.Del(t.Context(), s.sessions.purgedKey(subject), s.sessions.purgingKey()).Err(); err != nil {
+		if err := s.admin.Del(t.Context(), s.sessions.purgedKey(subject)).Err(); err != nil {
 			t.Fatal(err)
 		}
-		fams = append(fams, s.active(t, subject, at))
-		s.stopPurge(t, subject, at)
+		before = s.image(t)
 	})
-	infrastructure(t, "a purge that finds the tombstone of another", s.sessions.Purge(w.in(t.Context()), subject, at))
-	if !s.marked(t, subject) {
-		t.Error("the mark of the purge that stopped is gone")
+	infrastructure(t, "a purge without its tombstone", s.sessions.Purge(w.in(t.Context()), subject, at))
+	s.unchanged(t, "a purge without its tombstone", before)
+	if !s.marked(t, subject) || s.held(t, f.head()) {
+		t.Error("the mark is gone, or the session is usable")
 	}
 	if err := s.sessions.Purge(t.Context(), subject, at); err != nil {
 		t.Errorf("Purge again: %v", err)
 	}
-	s.purged(t, subject, fams...)
+	s.purged(t, subject, f)
 }
 
 // Only a session that began fails a purge. One that the first script answered and that is
