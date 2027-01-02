@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.0.0-alpha.9](https://github.com/meysam81/go-auth/compare/v2.0.0-alpha.8...v2.0.0-alpha.9) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* close what the sixth review round found in the purge of the Redis store, the example's sign-in and the stated limits ([#215](https://github.com/meysam81/go-auth/issues/215))
+
+### Bug Fixes
+
+* close what the sixth review round found in the purge of the Redis store, the example's sign-in and the stated limits ([#215](https://github.com/meysam81/go-auth/issues/215)) ([597030a](https://github.com/meysam81/go-auth/commit/597030a063550cab4d95406237d7883a46959ec9))
+
+
+### Tests
+
+* pin hostile providers, every order of Adopt, killed processes and answers that must look alike ([#213](https://github.com/meysam81/go-auth/issues/213)) ([b139ae0](https://github.com/meysam81/go-auth/commit/b139ae09b3e9caaccfab6be63a9e06aa4e0cdfea))
+
 ## [2.0.0-alpha.8](https://github.com/meysam81/go-auth/compare/v2.0.0-alpha.7...v2.0.0-alpha.8) (2027-01-01)
 
 
