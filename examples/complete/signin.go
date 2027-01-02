@@ -28,7 +28,9 @@ const (
 	// For everybody, since only the owner of a new address may learn that it is not verified.
 	textWrong      = "Wrong address or password. A new address is verified first: open the link that was mailed to it."
 	textSecondStep = "That did not work. Try again, or sign in from the start."
-	textCheckMail  = "There were many attempts to sign in to this account. If the password was right, a link is on its way: open it in this browser."
+	// For everybody too. No link is mailed to an address that is not verified, for an account
+	// that is blocked, past the stop or over the budget of the letters.
+	textCheckMail  = "There were many attempts to sign in to this account. If the password was right and the address is verified, a link may be on its way: open it in this browser."
 	textKeyRefused = "This passkey cannot sign you in."
 	textKeySecond  = "Sign in with your password first, then use this passkey."
 )
@@ -106,14 +108,10 @@ func (a *app) signInWithPassword(ctx context.Context, q *request[signInBody]) (a
 			Version: known.Version, Since: since, Compared: compared.UTC(), Short: short,
 		})
 	}
-	code := ""
-	if matched {
-		code = u.refusedFor()
-	}
 	// 7. An account whose address is not verified is a mismatch too, in the answer and in the
-	// counts. Its password may be one that a stranger chose at a sign-up a moment ago: any other
+	// counts, also when it is blocked. Its password may be one that a stranger chose at a sign-up a moment ago: any other
 	// answer tells them that the address had no account before (CWE-204).
-	if !matched || code == codeUnverified {
+	if !matched || !u.Verified {
 		err = a.guard.ChargeSources(ctx, a.unbound.counters, client, gate.Decision, matched, compared) // the log has the truth
 		if err != nil {
 			return nil, err
@@ -130,7 +128,7 @@ func (a *app) signInWithPassword(ctx context.Context, q *request[signInBody]) (a
 	}
 	// 8. Why an account is refused is told only to someone who has its password, and such an
 	// account gets no success and no rehash.
-	if code != "" {
+	if code := u.refusedFor(); code != "" {
 		return nil, refusedAccount(code)
 	}
 	err = a.guard.Succeeded(ctx, a.unbound.counters, address, client)
