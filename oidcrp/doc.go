@@ -204,7 +204,9 @@
 //     stays trusted for up to three times MetadataTTL.
 //   - A step back of less than a minute makes the minute between two early reads of a key
 //     set last for up to two: a sign-in that finds no room for its read is an infrastructure
-//     failure for as long. A step of a minute or more ends that minute at once.
+//     failure for as long. A step of less than two minutes can make it last for up to three.
+//     A longer one ends it for the next call, unless none comes before the clock is within a
+//     minute of that read again.
 //   - The minute between two early reads holds for calls whose now is less than a minute
 //     apart. [Client.Complete] is given its now before it asks anybody, so the now of a
 //     sign-in that has lasted for a minute is that old when it reads the key set. Such a

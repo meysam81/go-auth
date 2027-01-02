@@ -263,8 +263,9 @@ func (d *documents) spend(key floorKey, now time.Time) spent {
 
 // lift drops the floors that are a minute old: they hold nobody back, and take no room
 // from a provider that needs one. The age is a distance. So a clock that steps back by less
-// than a minute keeps a floor for up to two, and a now from before the floor by a minute or
-// more drops it. The caller holds the lock.
+// than a minute keeps a floor for up to two, one that steps back by less than two can keep
+// it for up to three, and a now from before the floor by a minute or more drops it. The
+// caller holds the lock.
 func (d *documents) lift(now time.Time) {
 	for k, last := range d.floors {
 		if apart(now, last.asked) >= refetchFloor {

@@ -37,7 +37,8 @@
 // than the last writes undoes the same things.
 //
 // One loss it does detect. A Purge writes in two scripts, and when a failover or such a
-// restart loses the first before the second runs, it answers an error: see "Purge".
+// restart loses the first before the second runs, it answers an error, unless another Purge
+// has written the tombstone again and no session began in between: see "Purge".
 //
 // What you can do:
 //
@@ -215,11 +216,12 @@
 // It also reads again which sessions the subject has. One that the first script did not
 // answer began when Create should have refused it, so the first script was lost as well,
 // and the tombstone is that of another Purge. In both cases Purge erases nothing and answers
-// an error that matches no sentinel, and until it is repeated the subject can be signed in
-// and sign in. The repeated Purge begins again and erases every session of the subject, also
-// one that began in between. It fails again only when its own first script is lost in the
-// same way. A session that ends or goes in between fails no Purge, and neither does another
-// Purge of the subject.
+// an error that matches no sentinel. In the first case the subject can be signed in and sign
+// in until it is repeated, unless the mark is still there. In the second the mark and the
+// tombstone of the other Purge hold them out. The repeated Purge begins again and erases
+// every session of the subject, also one that began in between. It fails again only when its
+// own first script is lost in the same way. A session that ends or goes in between fails no
+// Purge, and neither does another Purge of the subject.
 //
 // # The size of a session
 //

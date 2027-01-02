@@ -172,7 +172,9 @@ func (s *SessionStore) RevokeSubject(ctx context.Context, subject, except string
 // the subject is usable, so a Purge that stops there leaves nobody signed in, and
 // repeating it completes the erasure. When the server loses the first before the second
 // runs, as in a failover, Purge erases nothing and fails with an error that matches no
-// sentinel, also when another Purge of the subject has written the tombstone since. The subject can then be signed in, or sign in, until the caller repeats it.
+// sentinel, also when another Purge has written the tombstone since and a session has begun
+// in between. Unless that other one holds them out, the subject can then be signed in, or
+// sign in, until the caller repeats it.
 //
 // The tombstone, and the names of index keys until they expire, stay.
 func (s *SessionStore) Purge(ctx context.Context, subject string, now time.Time) (err error) {

@@ -3596,7 +3596,9 @@ Residuals:
   passes the instant of the fetch again (measured: 2 min 57 s at a lifetime of 1 min).
 - The minute between two refetches is such a distance too. A step back of less than a minute
   makes it last for up to two, and as long a refetch that finds no room stays an
-  infrastructure failure; a step of a minute or more ends it at once.
+  infrastructure failure. A step of less than two minutes can make it last for up to three.
+  A longer one ends it for the next call, unless none comes before the clock is within a
+  minute of that refetch again.
 - `Complete` is given its `now` before it asks anybody. That of a sign-in which has lasted for
   a minute is that old when it wants the key set again, so it refetches although another
   sign-in just did, and so does the next one after it: a provider that delays its own answers
@@ -5634,7 +5636,9 @@ that a reuse ended (measured on 7.4.12 and 8.12.2 with a replica that was cut of
 a restart from a snapshot that is older than the last writes undoes the same things (measured with a snapshot
 from before a revoke: the revoked session verified), so the server runs with `appendonly yes` and
 `appendfsync always`; after either the application repeats the revocations and the purges it recorded, or ends
-every session, and a `Purge` that lost its first script answers an error (rule 2); an application that cannot accept that keeps sessions in SQL; the
+every session, and a `Purge` that lost its first script answers an error, unless another purge has written the
+tombstone again and no session began in between (rule 2); an application that cannot accept that keeps sessions
+in SQL; the
 tombstone, the key names and the mark of an unfinished purge hold the subject id; a family key grows with its
 rotations, bounded by the rotation cap (at most 1,000,000), so the cap is set from the session and access
 token lifetimes; the rows a `Rekey` took stay in it, unusable, until the family goes (with 1,000,000 rotated
