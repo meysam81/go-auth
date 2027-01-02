@@ -38,7 +38,8 @@
 //
 // One loss it does detect. A Purge writes in two scripts, and when a failover or such a
 // restart loses the first before the second runs, it answers an error, unless another Purge
-// has written the tombstone again and no session began in between: see "Purge".
+// has written the tombstone again and no session that began in between is still there: see
+// "Purge".
 //
 // What you can do:
 //

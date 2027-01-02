@@ -5637,8 +5637,8 @@ a restart from a snapshot that is older than the last writes undoes the same thi
 from before a revoke: the revoked session verified), so the server runs with `appendonly yes` and
 `appendfsync always`; after either the application repeats the revocations and the purges it recorded, or ends
 every session, and a `Purge` that lost its first script answers an error, unless another purge has written the
-tombstone again and no session began in between (rule 2); an application that cannot accept that keeps sessions
-in SQL; the
+tombstone again and no session that began in between is still there (rule 2); an application that cannot accept
+that keeps sessions in SQL; the
 tombstone, the key names and the mark of an unfinished purge hold the subject id; a family key grows with its
 rotations, bounded by the rotation cap (at most 1,000,000), so the cap is set from the session and access
 token lifetimes; the rows a `Rekey` took stay in it, unusable, until the family goes (with 1,000,000 rotated
