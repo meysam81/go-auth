@@ -244,6 +244,9 @@ func FuzzPasswordGuard_AgainstModel(f *testing.F) {
 	f.Add([]byte{1, 1, 1, 17, 17, 33, 33, 6, 1, 17, 33})
 	f.Add([]byte{0, 0, 16, 16, 32, 32, 14, 0, 16, 32, 6, 5, 0, 3, 0, 4, 0})
 	f.Add([]byte{7, 23, 39, 55, 71, 87, 103, 119, 135, 0, 2, 18, 34, 22, 0, 30, 0})
+	// A right password that is refused as a mismatch, at every decision, and stale decisions.
+	f.Add([]byte{129, 129, 145, 145, 161, 161, 129, 129, 145, 145, 161, 161, 3, 129})
+	f.Add([]byte{2, 34, 66, 98, 130, 162, 194, 226, 10, 42, 74, 106})
 	rs := newRings(f)
 	ids := []string{who, "nobody@example.com"}
 	marks := make(map[string]string) // the store key of each identifier's mark
@@ -258,8 +261,9 @@ func FuzzPasswordGuard_AgainstModel(f *testing.F) {
 	steps := []time.Duration{time.Minute, 20 * time.Minute, 61 * time.Minute, 3 * time.Hour, -time.Minute, -time.Hour, 91 * day, time.Microsecond}
 	f.Fuzz(func(t *testing.T, ops []byte) {
 		store := &probeStore{}
+		events := &recorder{store: store}
 		g := newGuard(t, attempt.PasswordConfig{
-			Ring: rs.phase2, Audit: audit.Discard(), Name: "sign-in",
+			Ring: rs.phase2, Audit: events, Name: "sign-in",
 			Pair:         attempt.Limit{Max: 2, Window: 15 * time.Minute},
 			Identifier:   attempt.Thresholds{Friction: 2, Ceiling: 4, Stop: 7, Window: 2 * time.Hour},
 			SourceNarrow: attempt.Limit{Max: 3, Window: time.Hour},
@@ -289,13 +293,14 @@ func FuzzPasswordGuard_AgainstModel(f *testing.F) {
 				if gate.Decision != want.Decision || !gate.RetryAt.Equal(want.RetryAt) {
 					t.Fatalf("op %d: Gate = %+v, want %+v", i, gate, want)
 				}
-				if kind == 1 && gate.Decision != attempt.Blocked {
-					settled("ChargeSources", g.ChargeSources(ctx, store, c.addr, gate.Decision, false, now), m.charge(c, now))
+				if kind == 1 && gate.Decision != attempt.Blocked && gate.Decision != attempt.DecisionUnset {
+					charge(t, g, m, store, events, c, gate.Decision, op&128 != 0, now, i)
 				}
-			case 2: // a charge of which one hit fails
+			case 2: // a charge under any decision, a stale one, of which one hit may fail
 				m.failAt = int(op / 8 % 4)
 				store.fail = failCall(m.failAt, errStore)
-				settled("ChargeSources", g.ChargeSources(ctx, store, c.addr, attempt.Ceiling, true, now), m.charge(c, now))
+				d := []attempt.Decision{attempt.Proceed, attempt.Friction, attempt.Ceiling, attempt.Closed}[op/32%4]
+				charge(t, g, m, store, events, c, d, op&128 != 0, now, i)
 			case 3:
 				settled("Succeeded", g.Succeeded(ctx, store, id, c.addr), true)
 				delete(m.windows, id)
@@ -325,4 +330,36 @@ func FuzzPasswordGuard_AgainstModel(f *testing.F) {
 			}
 		}
 	})
+}
+
+// charge settles an attempt that did not sign in, against the model: a match is
+// counted as a mismatch is, and only Closed takes none.
+func charge(t *testing.T, g *attempt.PasswordGuard, m *model, store *probeStore, events *recorder,
+	c modelClient, d attempt.Decision, matched bool, now time.Time, i int,
+) {
+	t.Helper()
+	events.events() // forget what came before
+	calls := len(store.made())
+	err := g.ChargeSources(t.Context(), store, c.addr, d, matched, now)
+	if d == attempt.Closed && matched {
+		if recorded := events.events(); err == nil || len(recorded) != 0 || len(store.made()) != calls {
+			t.Fatalf("op %d: a match at Closed: error = %v, events %+v, %d calls", i, err, recorded, len(store.made())-calls)
+		}
+		return
+	}
+	if ok := m.charge(c, now); (err == nil) != ok {
+		t.Fatalf("op %d, ChargeSources(%d, %t): error = %v, want success %v", i, d, matched, err, ok)
+	}
+	name := map[attempt.Decision]string{attempt.Proceed: "proceed", attempt.Friction: "friction", attempt.Ceiling: "ceiling", attempt.Closed: "closed"}[d]
+	got := events.events()
+	if len(got) != 1 || got[0] != (audit.PasswordRefused{Decision: name, Matched: matched}) {
+		t.Fatalf("op %d: events of the charge = %+v", i, got)
+	}
+	want := 1
+	if c.wide != "" {
+		want = 2
+	}
+	if made := store.made()[calls:]; len(made) != want {
+		t.Fatalf("op %d, ChargeSources(%d, %t): calls = %+v", i, d, matched, made)
+	}
 }
