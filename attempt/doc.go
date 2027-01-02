@@ -80,8 +80,8 @@
 //     match, so a refusal tells a stranger nothing, unless the stranger set the
 //     password, as at a sign-up. So answer an account whose address is not verified as
 //     in step 7, call ChargeSources with matched true, and mail its link again within
-//     the budget of the address alone. An account refused here gets no Succeeded and no
-//     rehash.
+//     the budget of the address alone. The writes of that letter show to a stopwatch.
+//     An account refused here gets no Succeeded and no rehash.
 //  9. Ceiling or Closed: the same work and one answer for every input, status,
 //     body, headers and cookies alike. ChargeSources; set a random value in a
 //     __Host- cookie; write one queue row with its SHA-256, the subject, the
@@ -254,7 +254,8 @@
 //     whose mail opens elsewhere copies the link, or resets the password.
 //   - Someone who holds the password can void the owner's pending link with a new
 //     one, as often as the mail budget allows. Anyone who knows an address can
-//     spend the budget of its reset mails.
+//     spend the budget of its reset mails, and that of its verification mails: the
+//     owner of an address that is not verified gets no link for as long as they go on.
 //   - Friction is known before the compare. An application that asks for it only
 //     afterwards has added a notice and not a gate.
 package attempt

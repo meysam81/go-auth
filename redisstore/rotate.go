@@ -119,7 +119,10 @@ func (p *place) forget(node string) { p.node, p.cursor, p.left = node, "", nil }
 // and returns how many it dropped, also beside an error. It scans the family keys on
 // the one node that holds them and runs one script for each family, so a family that
 // rotates meanwhile is never held up. While a cluster moves the sessions to another node
-// it can pass over some, without an error; a later call erases those.
+// it can pass over some, without an error; a later call erases those. So it can when a
+// failover or a restart puts another server behind the client between two pages. The place
+// below is kept then, unless the address of the node has changed, which that of a client of
+// redis.NewFailoverClient never does.
 //
 // A call that fails, or that its deadline cuts off, leaves its place in the store, and the
 // next one goes on there, so calls of which none is ever finished still reach every family:

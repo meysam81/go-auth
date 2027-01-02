@@ -35,6 +35,10 @@ func (s *SessionStore) node(ctx context.Context) (*redis.Client, error) {
 // options name, because one of them is down, and a ring of which none could be asked.
 // Call it at start.
 //
+// It does not ask whether the server keeps its writes across a restart, nor whether it is a
+// replica, which refuses every write. Both are the application's: see "What a failover
+// loses" and "What the application keeps" in the package comment.
+//
 // The client does not say how many shards a ring has once SetAddrs has changed them, so
 // there one that is down can be passed over without an error. Check such a ring while all
 // its shards are up, or check each shard with a client of its own. A ring that SetAddrs

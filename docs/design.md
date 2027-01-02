@@ -1723,8 +1723,10 @@ application test.
    checks come only after a match, so a refusal tells a stranger nothing, unless the stranger set the
    password, as at a sign-up. So an account whose address is not verified is answered as a mismatch:
    `ChargeSources(matched=true)`, the words of step 7, and its verification link is mailed again. That
-   letter takes from the budget of the address alone. A budget of the network that asks would say to the
-   stranger, in the mail they get themselves, which answer was given.
+   letter takes from the budget of the address alone, which whoever knows the address can spend first: the
+   owner gets no verification link for as long as they go on. A budget of the network that asks would say to the
+   stranger, in the mail they get themselves, which answer was given. The writes of the letter show to a
+   stopwatch.
 9. `Ceiling` or `Closed`: the same work and one answer (status, body, headers, cookies) for every
    input. `ChargeSources`; set a random value in a `__Host-` cookie; write one queue row with its
    SHA-256, the subject (the fixed one if none), the fingerprint, the password version, the compare
@@ -3503,8 +3505,10 @@ which serves logs and the choice whether to retry.
   old leaves with a later call that reads or stores a document; reads sweep at most once
   a minute.
 - An unfitting key set is refetched at most once a minute per provider and URL, so
-  one connection cannot spend another's refetch. The instants of these requests are kept
-  in a table of 4096 entries, of which one provider has at most 4: one is enough while the
+  one connection cannot spend another's refetch. The minute goes by the instants the
+  callers pass (see the residuals). The instants of these requests are kept
+  in a table of 4096 entries, each with a provider id of at most 64 bytes and a URL of at
+  most 2048 and with no other bound in bytes, of which one provider has at most 4: one is enough while the
   URL of its key set stays, the others are for a URL that moves. A provider over its share
   is the only one that waits. A refetch that is due and finds no room is an infrastructure
   failure and no refusal, and an entry older than a minute takes no room. While the last request for the set
@@ -3590,9 +3594,20 @@ Residuals:
   steps back once after a fetch, a withdrawn key stays trusted for up to three times
   `MetadataTTL`: for one lifetime before the step, and for two after it, while the clock
   passes the instant of the fetch again (measured: 2 min 57 s at a lifetime of 1 min).
+- The minute between two refetches is such a distance too. A step back of less than a minute
+  makes it last for up to two, and as long a refetch that finds no room stays an
+  infrastructure failure; a step of a minute or more ends it at once.
+- `Complete` is given its `now` before it asks anybody. That of a sign-in which has lasted for
+  a minute is that old when it wants the key set again, so it refetches although another
+  sign-in just did, and so does the next one after it: a provider that delays its own answers
+  has a key set, also that of another provider which it names, read as often as such sign-ins
+  are made. In the same way a `now` that is `MetadataTTL` or more from that of a cached document
+  has the document read again. What comes before the refetch is at most three requests, each
+  within the `Timeout` of `Config.HTTP` (at most 60 s), and the flow store and the resolver,
+  which only the context and the application bound.
 - 1024 providers that each name four key-set URLs within a minute fill the table of
-  refetches. Until a minute has passed, a sign-in of another provider whose key is not in
-  the held set is then an infrastructure failure. The application limits how many sign-ins
+  refetches, for as long as they ask again each minute. Meanwhile a sign-in of another
+  provider whose key is not in the held set is an infrastructure failure. The application limits how many sign-ins
   begin.
 
 #### How it is proven
@@ -5460,7 +5475,8 @@ func CheckServer(ctx context.Context, c redis.UniversalClient) error
 only, and fail over any other type.
 
 A nil client or a bad prefix is a constructor error; `{` and `}` are refused because they would move a
-key's cluster slot. `Counter` has no sweeper: keys expire. `CheckServer` asks every master of a cluster
+key's cluster slot. `Counter` has no sweeper: keys expire. `CheckServer` asks neither whether the server keeps
+its writes nor whether it is a replica: both are the application's. It asks every master of a cluster
 and every shard of a ring that is up. It refuses a ring of which fewer shards could be asked than its
 options name, and one of which none could be asked. The client does not say how many shards a ring has once
 `SetAddrs` has changed them, so there one that is down can be passed over: such a ring is checked while all
@@ -5482,6 +5498,10 @@ its options name is refused although all of them are up.
    keep a revoke from ever running. `Purge` first writes the tombstone
    and marks the subject as being purged, then erases its families and the mark. While the mark stands no
    session of the subject is usable, so a purge that stops half-way leaves none, and a repeat completes it.
+   The second script looks for the tombstone first. When the server has lost it, and the mark with it, the
+   subject may have signed in since, in a family the script was not told of: it then writes nothing, `Purge` is
+   an infrastructure failure, and a repeat begins again and reaches that family too. It can fail so again only
+   when it loses its own tombstone between its own two scripts.
 3. **The session keyspace has one hash tag**, because a lookup by digest and a subject-wide revoke must be
    one step each. The cost is one shard for all sessions.
 4. Every check comes before the first write: Redis does not undo a script that fails halfway. A field that
@@ -5498,10 +5518,6 @@ its options name is refused although all of them are up.
    and a later run by a right clock moves the session again (measured: signed out, then moved and verified
    8 min 55 s before its `ExpiresAt`, after a clock about ten minutes ahead). Where the session was ended in the
    other system as well, as the move asks, no run finds it live there. Every other key of the family takes the lifetime that the server says the family key has left, so
-   The second script looks for the tombstone first. When the server has lost it, and the mark with it, the
-   subject may have signed in since, in a family the script was not told of: it then writes nothing, `Purge` is
-   an infrastructure failure, and a repeat begins again and reaches that family too. It can fail so again only
-   when it loses its own tombstone between its own two scripts.
    no index key ends before it, whatever the clock of the instance that rotates or re-keys: a token that such
    an instance issued is still known when it is used again after it was replaced, and ends the family, unless
    a re-key has dropped its row since. For a token that such an instance replaced, the table of `session`
@@ -5516,7 +5532,9 @@ its options name is refused although all of them are up.
    it was in, in the store, so the next call goes on there and then over all families once. Each family is reached
    within the commands of one pass, about one for a family, however few of them one call has the time for (measured
    on 8.12.2 with 100,000 families and a deadline of one second: all were reached in 15 calls on a single node and in 9
-   on a cluster of one). The place is the instance's own and is lost with it.
+   on a cluster of one). The place is the instance's own and is lost with it. It belongs to one server: when a
+   failover or a restart puts another behind the client between two pages, a sweep can pass over families, and a
+   later one erases what is left.
 9. A script error or timeout is an infrastructure failure; after a timeout the request counts as failed.
    A constructor refuses a client that ignores the deadline of a context where its options show it:
    without `ContextTimeoutEnabled`, go-redis's default, or with a read or write timeout of -2, which
@@ -5651,7 +5669,10 @@ mark is there, and some of these calls can succeed: in three runs with the slot 
 was held; the cause of the difference was not established. `Create`, `Rotate`, `Rekey` and `Purge` failed in
 all three. So a slot move is a maintenance window. The calls complete when they are repeated after the move,
 and a purge is repeated then; `EraseSuccessors` can pass over families that are on the other node, without an
-error, and a later sweep erases what is left (measured on two masters, 8.12.2, with go-redis 9.24.1).
+error, and a later sweep erases what is left (measured on two masters, 8.12.2, with go-redis 9.24.1). A failover
+and a restart that put another server behind the client between two scans do the same. The place kept between
+calls is dropped only when the address of the node has changed, and a client of `redis.NewFailoverClient`
+shows one address for every server.
 
 #### How it is proven
 
@@ -5856,8 +5877,8 @@ epoch, so a conversion run again cannot bring it back, and clears the value, whi
    the change a second step could begin again on the old credential, and after it a crash would leave the
    open ones.
 3. **Password sign-in** follows `attempt`'s numbered order; after a match: invalidation, account checks,
-   `Succeeded`, rehash, second factor, mint. An account whose address is not verified is a mismatch in the
-   answer and in the counts, or a sign-up followed by a sign-in would say whether the address had an account
+   `Succeeded`, rehash, second factor, mint. An account whose address is not verified, blocked or not, is a mismatch
+   in the answer and in the counts, or a sign-up followed by a sign-in would say whether the address had an account
    (CWE-204). The event says that the password matched, the link is mailed again within the budget of the
    address, and the text of a mismatch tells everybody that a new address is verified first. The mailed step-up is redeemed by the same browser and
    re-checks the stored password and the account, and a refusal lifts nothing. Where the password is
@@ -5945,8 +5966,14 @@ provider, so an account without a password proves a change with a user-verifying
 password through a mailed link. A fault after a proof was spent costs the proof (6.13, rule 13). A message
 that is being sent while its account is erased still arrives. A sign-in with the right password of an
 unverified account makes two writes more than a mismatch, the budget of the address and the queued letter,
-and a stopwatch may see them. No answer and no budget of the network that asks differs, so nothing that a
-stranger reads from their own requests does.
+and a stopwatch sees them. Whoever signs up with an address and then signs in with the password they chose
+tells in a few sign-ins, by time alone, whether the address was free or taken: on PostgreSQL 17 the medians were
+29 to 32 ms for a free address and 18 to 20 ms for a taken one, and one sign-in of each told them apart 85 to 91
+times in 100 (two runs on a busy machine, 2,000 sign-ins of each kind, a password hash that costs next to nothing,
+and no letter sent meanwhile). The answers, their headers and the budgets of the network that asks do not differ.
+The budget of the address is five letters an hour, for sign-ups, resets and verification links together. A
+stranger who knows an address can spend it first in each hour, and its owner gets no verification link for as
+long as they go on.
 
 #### Proof
 

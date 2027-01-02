@@ -294,6 +294,12 @@
 // holds the server and the ring, so give the calls of a minute the time of a pass, or make
 // them more often. The place is kept in the [SessionStore] and lost with it.
 //
+// The place means something to one server only. When a failover or a restart puts another
+// server behind the client between two pages, a sweep can pass over sessions without an
+// error, and a later sweep erases those. A call begins again when the address of
+// the node has changed since the last one. A client of redis.NewFailoverClient shows one
+// address for every server, so there the place of an earlier call is used on the new one.
+//
 // # Moving the sessions to another node of a cluster
 //
 // All sessions are in one slot. From the moment that slot is marked as moving to another
@@ -317,7 +323,8 @@
 // EraseSuccessors reads the keys of one node, the one that has the slot as far as the
 // client knows. It can pass over sessions that are on the other node, during the move and
 // until the client has read the slots again, and it reports no error. A later sweep
-// erases what it passed over.
+// erases what it passed over. A failover and a restart have the same effect without a move:
+// see "Sweeping the sealed successors".
 //
 // Measured on two masters, Redis 8.12.2 with go-redis 9.24.1, with the slot only marked
 // and with a part of the keys moved: each of these calls failed or did all of its work,
