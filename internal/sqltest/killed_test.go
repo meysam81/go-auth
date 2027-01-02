@@ -194,8 +194,7 @@ func ordersWork(t *testing.T, address, material string) {
 
 // Calls are killed at random points. What the database holds afterwards is whole
 // decisions only.
-func TestKilled_LeavesWholeDecisions(t *testing.T) {
-	t.Parallel()
+func TestKilled_LeavesWholeDecisions(t *testing.T) { //nolint:paralleltest // it starts 600 processes, which would starve the tests beside it
 	if address := os.Getenv(killedAt); address != "" {
 		ordersWork(t, address, os.Getenv(killedRing))
 		return
