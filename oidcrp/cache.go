@@ -29,7 +29,9 @@ const (
 	// take of them, so that one which names a new URL for its keys at every sign-in closes
 	// the table to nobody but itself. Only a key set is asked for again before its age, so a
 	// provider whose URL stays needs one floor in a minute; the others are for a URL that
-	// moves. It takes maxFloors/maxOwnFloors providers, 1024, to fill the table.
+	// moves. It takes maxFloors/maxOwnFloors providers, 1024, to fill the table, and they
+	// keep it full for as long as they ask again each minute. A floor holds the id of a
+	// provider and a URL of at most maxEndpoint bytes; nothing else bounds the bytes.
 	maxFloors    = 4 * maxDocuments
 	maxOwnFloors = 4
 )
@@ -237,7 +239,10 @@ const (
 	floorOpened
 )
 
-// spend opens the floor of key once a minute. The caller holds the lock.
+// spend opens the floor of key once a minute, by the instants of the callers. A call whose
+// now is a minute or more from the instant of a floor, such as a sign-in that has lasted
+// that long, lifts that floor and opens its own, which the next call lifts again. The
+// caller holds the lock.
 func (d *documents) spend(key floorKey, now time.Time) spent {
 	d.lift(now)
 	if _, ok := d.floors[key]; ok {
@@ -257,7 +262,10 @@ func (d *documents) spend(key floorKey, now time.Time) spent {
 }
 
 // lift drops the floors that are a minute old: they hold nobody back, and take no room
-// from a provider that needs one. The caller holds the lock.
+// from a provider that needs one. The age is a distance. So a clock that steps back by less
+// than a minute keeps a floor for up to two, one that steps back by less than two can keep
+// it for up to three, and a now from before the floor by a minute or more drops it. The
+// caller holds the lock.
 func (d *documents) lift(now time.Time) {
 	for k, last := range d.floors {
 		if apart(now, last.asked) >= refetchFloor {

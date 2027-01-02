@@ -7,13 +7,23 @@ prereleases of v2, then [from v1 to v2](#from-v1-to-v2).
 
 Newest first.
 
+### A purge that a failover cut in two
+
+No signature, no store method and no stored value changes.
+
+- `redisstore.SessionStore.Purge`, and so `session.Manager.Purge`, answers an error that matches no sentinel when the
+  server lost the first of its two scripts before the second ran, as in a failover: when the tombstone is gone, or the
+  subject has a session that the first script did not see. It answered nil, and when the subject
+  had signed in meanwhile, that session stayed usable and no later `Purge` or `RevokeSubject` found it. Repeat a `Purge`
+  that failed, as before: it begins again and erases every session of the subject.
+
 ### A key set that was not asked for, and a right password that is refused
 
 No signature, no store method and no stored value changes.
 
-- `oidcrp`: a provider has its key sets read again early at most four times a minute, each URL once. A sign-in that
-  wants one more is an outage, where the set was read again before. One that finds the table of all providers full is an
-  outage too, where it was `ErrInvalidCallback` with a `signature` refusal in the log.
+- `oidcrp`: a provider has its key sets read again early at most four times a minute, each URL once, by the instants
+  you pass. A sign-in that wants one more is an outage, where the set was read again before. One that finds the table of
+  all providers full is an outage too, where it was `ErrInvalidCallback` with a `signature` refusal in the log.
 - `redisstore.CheckServer` refuses a ring of which it could ask no shard. It passed one whose options name no shard
   while all that `SetAddrs` had added were down.
 - `attempt.PasswordGuard.ChargeSources` takes `matched` as true at `Proceed` and `Friction`, where it was an error: for a

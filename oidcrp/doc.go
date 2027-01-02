@@ -87,7 +87,9 @@
 // longest a withdrawn signing key stays trusted, while the clock does not step back. A
 // key set is read again before its age when no held key fits a token, at most
 // once a minute for each provider and URL, and for at most four URLs of one provider.
-// The client remembers 4096 such requests. One that is due and finds no room is an
+// That minute goes by the now that the callers pass: see "Limits". The client remembers
+// 4096 such requests, each with a provider id of at most 64 bytes and a URL of at most 2048,
+// and promises no other bound in bytes for them. One that is due and finds no room is an
 // infrastructure failure and no refusal. While the last request for it failed, whichever
 // provider made it, a token whose key the newest set lacks cannot be judged: it is an
 // infrastructure failure until a set has been read, and no refusal.
@@ -200,7 +202,22 @@
 //   - The age of a cached document is the distance between two instants the application
 //     passed. When its clock steps back once after a fetch, a withdrawn signing key
 //     stays trusted for up to three times MetadataTTL.
+//   - A step back of less than a minute makes the minute between two early reads of a key
+//     set last for up to two: a sign-in that finds no room for its read is an infrastructure
+//     failure for as long. A step of less than two minutes can make it last for up to three.
+//     A longer one ends it for the next call, unless none comes before the clock is within a
+//     minute of that read again.
+//   - The minute between two early reads holds for calls whose now is less than a minute
+//     apart. [Client.Complete] is given its now before it asks anybody, so the now of a
+//     sign-in that has lasted for a minute is that old when it reads the key set. Such a
+//     sign-in reads it again although another one just did, and so does the next one after
+//     it: a provider that delays its own answers has a key set, also that of another provider
+//     which it names, read as often as such sign-ins are made. In the same way a now that is
+//     MetadataTTL or more from that of a cached document has the document read again.
+//     Before the early read come at most three requests, for the discovery document, the
+//     tokens and the key set, each within the Timeout of Config.HTTP, and the flow store and
+//     the resolver, which only the context and the application bound.
 //   - 1024 providers that each name four URLs for their keys within a minute leave no room
-//     to read a key set again. Until the minute is over, a sign-in of another provider
-//     under a key it has just rotated to is an infrastructure failure.
+//     to read a key set again, for as long as they ask again each minute. Meanwhile a sign-in
+//     of another provider under a key it has just rotated to is an infrastructure failure.
 package oidcrp

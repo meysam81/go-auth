@@ -398,6 +398,25 @@ func TestSignIn_RehashLosesToReset(t *testing.T) {
 	c.password(w.browser()).want(http.StatusOK)
 }
 
+// A stranger signed up with a free address, and the account was blocked before anybody
+// verified it. Its password is the stranger's, so it is a mismatch as well: that the account is
+// closed would tell them that the address had none before (CWE-204).
+func TestSignIn_BlockedAndUnverifiedAnswersAsMismatch_CWE204(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a := w.account(unverified, disabled)
+	b := w.browser()
+	wrong := b.post("/signin", signInBody{Address: a.address, Typed: "wrong"}).refused(http.StatusUnauthorized, "wrong")
+	charged := w.events(audit.KindPasswordRefused)
+	alike(t, "the right password", wrong, a.password(b))
+	if n := w.events(audit.KindPasswordRefused) - charged; n != 1 {
+		t.Errorf("the right password charged the sources %d times, want once", n)
+	}
+	if sent := w.mails(); len(sent) != 0 {
+		t.Errorf("a blocked account is mailed %q", titles(sent))
+	}
+}
+
 func TestSignIn_CeilingWritesNothing(t *testing.T) {
 	t.Parallel()
 	pol := realHashing(t)
@@ -446,6 +465,34 @@ func TestSignIn_CeilingSameWritesForMatchWrongAndUnknown(t *testing.T) {
 	}
 	if ran := pol.take(); len(ran) != 3 {
 		t.Errorf("the policy ran %q, want one derivation for each", ran)
+	}
+}
+
+// Past the ceiling one sentence goes to everybody, so it promises no link: each of these
+// gives the right password and is mailed nothing.
+func TestSignIn_CeilingPromisesNoLink(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, withLimits(lowCeiling), withLimits(func(l *limits) { l.StepUpMail = attempt.Limit{Max: 1, Window: time.Hour} }))
+	mailed := w.account()
+	mailed.mailedStepUp(w.browser())
+	stopped := w.account()
+	w.climb(stopped.address, w.app.cfg.Limits.Identifier.Stop)
+	open, closed := w.account(unverified), w.account(disabled)
+	w.climb(open.address, 2)
+	w.climb(closed.address, 2)
+	for what, a := range map[string]*account{
+		"an address that is not verified": open, "a blocked account": closed, "an account past the stop": stopped,
+		"an account over the budget of its letters": mailed,
+	} {
+		b := w.browser()
+		b.client = someClient(t).String() + ":1"
+		got := into[signedIn](a.password(b).want(http.StatusOK))
+		if sent := w.mails(); len(sent) != 0 {
+			t.Errorf("%s is mailed %q", what, titles(sent))
+		}
+		if got.CheckMail == "" || strings.Contains(got.CheckMail, "is on its way") {
+			t.Errorf("%s is mailed nothing and told %q", what, got.CheckMail)
+		}
 	}
 }
 

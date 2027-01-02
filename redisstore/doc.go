@@ -36,6 +36,11 @@
 // is active again. The store cannot detect this. A restart from a snapshot that is older
 // than the last writes undoes the same things.
 //
+// One loss it does detect. A Purge writes in two scripts, and when a failover or such a
+// restart loses the first before the second runs, it answers an error, unless another Purge
+// has written the tombstone again and no session that began in between is still there: see
+// "Purge".
+//
 // What you can do:
 //
 //   - Run the server so that it keeps its data across a restart: appendonly yes and
@@ -43,8 +48,8 @@
 //   - Set min-replicas-to-write. While no replica has answered for
 //     min-replicas-max-lag seconds, a revoke then fails and says so. A revoke in the
 //     seconds before that still succeeds and can still be lost.
-//   - After a failover, repeat the revocations your application recorded, or end
-//     every session.
+//   - After a failover, repeat the revocations and the purges your application recorded,
+//     or end every session.
 //
 // The first two narrow the window and do not close it. Where a revocation must never
 // be lost, keep sessions in your database: implement session.Store there. Tokens,
@@ -207,6 +212,18 @@
 // and the mark. A Purge that failed is repeated: until then the mark holds the
 // subject's id. The tombstone holds it for good, so that Create refuses the subject.
 //
+// The second script looks for the tombstone first. It is not there when a failover or a
+// restart from an older snapshot lost the first script, or when something removed the key.
+// It also reads again which sessions the subject has. One that the first script did not
+// answer began when Create should have refused it, so the first script was lost as well,
+// and the tombstone is that of another Purge. In both cases Purge erases nothing and answers
+// an error that matches no sentinel. In the first case the subject can be signed in and sign
+// in until it is repeated, unless the mark is still there. In the second the mark and the
+// tombstone of the other Purge hold them out. The repeated Purge begins again and erases
+// every session of the subject, also one that began in between. It fails again only when its
+// own first script is lost in the same way. A session that ends or goes in between fails no
+// Purge, and neither does another Purge of the subject.
+//
 // # The size of a session
 //
 // A session is one hash that keeps the digest of every refresh token it had, because
@@ -256,9 +273,9 @@
 //
 //	sessions   List   RevokeSubject  Purge
 //	1,000      14 ms  17 ms          under 10 ms
-//	10,000     0.14 s 0.12 s         0.02 s
-//	100,000    1.4 s  1.0 s          0.2 s
-//	1,000,000  13 s   11 s           2 s            (7.4.12 alone)
+//	10,000     0.14 s 0.12 s         0.06 s
+//	100,000    1.4 s  1.0 s          0.3 s
+//	1,000,000  13 s   11 s           4 s            (7.4.12 alone)
 //
 // After five seconds (busy-reply-threshold) the server answers every other client with
 // an error until the script ends.
@@ -278,6 +295,12 @@
 // (measured on 8.12.2). Until a session is reached its live token can be read by whoever
 // holds the server and the ring, so give the calls of a minute the time of a pass, or make
 // them more often. The place is kept in the [SessionStore] and lost with it.
+//
+// The place means something to one server only. When a failover or a restart puts another
+// server behind the client between two pages, a sweep can pass over sessions without an
+// error, and a later sweep erases those. A call begins again when the address of
+// the node has changed since the last one. A client of redis.NewFailoverClient shows one
+// address for every server, so there the place of an earlier call is used on the new one.
 //
 // # Moving the sessions to another node of a cluster
 //
@@ -302,7 +325,8 @@
 // EraseSuccessors reads the keys of one node, the one that has the slot as far as the
 // client knows. It can pass over sessions that are on the other node, during the move and
 // until the client has read the slots again, and it reports no error. A later sweep
-// erases what it passed over.
+// erases what it passed over. A failover and a restart have the same effect without a move:
+// see "Sweeping the sealed successors".
 //
 // Measured on two masters, Redis 8.12.2 with go-redis 9.24.1, with the slot only marked
 // and with a part of the keys moved: each of these calls failed or did all of its work,

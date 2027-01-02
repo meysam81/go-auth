@@ -296,8 +296,7 @@ func ordersNeverMoved(t *testing.T, why string, st ordersStore, rings []*keyring
 
 // Whatever competes with the move of a session, at each point of it, leaves one winner, and
 // a session that has ended never comes back by a second move.
-func TestAdopt_EveryOrder_SQL(t *testing.T) {
-	t.Parallel()
+func TestAdopt_EveryOrder_SQL(t *testing.T) { //nolint:paralleltest // its crowds would starve the tests beside it
 	each(t, func(t *testing.T, d db) {
 		s := newStores(t, d.migrated(t, options{conns: 10}).handle(t)).sessions
 		ordersOrders(t, s)

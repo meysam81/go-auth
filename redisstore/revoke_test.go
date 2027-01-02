@@ -358,9 +358,9 @@ func TestPurge_UnlinksAndNeverDeletes(t *testing.T) { //nolint:paralleltest // i
 			t.Fatal(err)
 		}
 	})
-	want := append(make([]string, 0, 5+len(fams)),
+	want := append(make([]string, 0, 7+len(fams)),
 		"zrange "+s.sessions.subjectKey(subject), "sadd "+s.sessions.purgingKey(), "set "+s.sessions.purgedKey(subject),
-		"srem "+s.sessions.purgingKey(), "unlink "+s.sessions.subjectKey(subject),
+		"exists "+s.sessions.purgedKey(subject), "zrange "+s.sessions.subjectKey(subject), "srem "+s.sessions.purgingKey(), "unlink "+s.sessions.subjectKey(subject),
 	)
 	for _, f := range fams {
 		want = append(want, "unlink "+s.sessions.familyKey(f.rec.Family))
